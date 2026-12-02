@@ -53,6 +53,22 @@
         android:defaultValue="12"
         />
 
+    <ListPreference
+        android:key="preference_ultra_detail_color_profile"
+        android:title="@string/preference_ultra_detail_color_profile"
+        android:summary="%s"
+        android:entries="@array/preference_ultra_detail_color_profile_entries"
+        android:entryValues="@array/preference_ultra_detail_color_profile_values"
+        android:defaultValue="sony_standard"
+        />
+
+    <SwitchPreference
+        android:key="preference_ultra_detail_save_dng"
+        android:title="@string/preference_ultra_detail_save_dng"
+        android:summary="@string/preference_ultra_detail_save_dng_summary"
+        android:defaultValue="false"
+        />
+
     <!--  if we move this to another PreferenceGroup, we should update code to remove this Preference -->
     <ListPreference
         android:key="preference_raw"

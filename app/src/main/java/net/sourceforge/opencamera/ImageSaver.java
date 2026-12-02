@@ -760,10 +760,39 @@ public class ImageSaver extends Thread {
                 Bitmap bitmap = null;
                 Bitmap rotatedBitmap = null;
                 File tempJpeg = null;
+                File tempDng = null;
                 try {
+                    android.content.SharedPreferences sharedPreferences =
+                            android.preference.PreferenceManager.getDefaultSharedPreferences(main_activity);
+                    String colorProfilePref = sharedPreferences.getString(
+                            PreferenceKeys.UltraDetailColorProfilePreferenceKey, "sony_standard");
+                    int colorProfile = net.sourceforge.opencamera.ultraraw.UltraRawProcessor
+                            .colorProfileFromPreference(colorProfilePref);
+                    boolean saveLinearDng = sharedPreferences.getBoolean(
+                            PreferenceKeys.UltraDetailSaveDngPreferenceKey, false);
+
+                    final int rotDeg = resolveUltraDetailRotationDegrees(meta.jpegOrientation);
+                    java.text.SimpleDateFormat df = new java.text.SimpleDateFormat(
+                            "yyyy:MM:dd HH:mm:ss", Locale.US);
+                    String dt = df.format(current_date);
+
+                    String dngPath = null;
+                    if (saveLinearDng) {
+                        tempDng = File.createTempFile("ultra_detail_", ".dng", main_activity.getCacheDir());
+                        dngPath = tempDng.getAbsolutePath();
+                    }
+
                     double[] timingsMs = new double[7];
                     bitmap = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.processBatchToBitmap(
-                            nativeBatchHandle, meta, timingsMs);
+                            nativeBatchHandle,
+                            meta,
+                            colorProfile,
+                            dngPath,
+                            rotDeg,
+                            Build.MANUFACTURER,
+                            Build.MODEL,
+                            dt,
+                            timingsMs);
                     if (bitmap == null) {
                         Log.e(TAG, "Ultra Detail native processing returned null bitmap");
                         return;
@@ -773,7 +802,6 @@ public class ImageSaver extends Thread {
                     // Physically rotate bitmap upright (e.g., 4096x3072 -> 3072x4096 for portrait)
                     // so every gallery, messenger, desktop viewer, and thumbnail displays upright
                     // without relying on EXIF orientation tags.
-                    final int rotDeg = resolveUltraDetailRotationDegrees(meta.jpegOrientation);
                     Bitmap outputBitmap = bitmap;
                     if (rotDeg != 0) {
                         Matrix m = new Matrix();
@@ -798,9 +826,6 @@ public class ImageSaver extends Thread {
                         exif.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER);
                         exif.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL);
                         exif.setAttribute(ExifInterface.TAG_SOFTWARE, "Open Camera OMT Ultra Detail");
-                        java.text.SimpleDateFormat df = new java.text.SimpleDateFormat(
-                                "yyyy:MM:dd HH:mm:ss", Locale.US);
-                        String dt = df.format(current_date);
                         exif.setAttribute(ExifInterface.TAG_DATETIME, dt);
                         exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, dt);
                         exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, dt);
@@ -907,6 +932,77 @@ public class ImageSaver extends Thread {
                         Log.e(TAG, "Ultra Detail failed to write output file/uri");
                     }
 
+                    // Optionally publish the 16-bit Linear DNG alongside the JPEG
+                    if (tempDng != null && tempDng.exists() && tempDng.length() > 1024) {
+                        Uri dngUri = null;
+                        File dngFile = null;
+                        try {
+                            if (storageUtils.isUsingSAF()) {
+                                dngUri = storageUtils.createOutputMediaFileSAF(
+                                        StorageUtils.MEDIA_TYPE_IMAGE, suffix, "dng", current_date);
+                            } else if (MainActivity.useScopedStorage()) {
+                                String dngName = storageUtils.createMediaFilename(
+                                        StorageUtils.MEDIA_TYPE_IMAGE, suffix, 0, ".dng", current_date);
+                                ContentValues dcv = new ContentValues();
+                                dcv.put(MediaStore.Images.Media.DISPLAY_NAME, dngName);
+                                dcv.put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng");
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    dcv.put(MediaStore.Images.Media.RELATIVE_PATH, storageUtils.getSaveRelativeFolder());
+                                    dcv.put(MediaStore.Images.Media.IS_PENDING, 1);
+                                }
+                                dngUri = main_activity.getContentResolver().insert(
+                                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, dcv);
+                            } else {
+                                dngFile = storageUtils.createOutputMediaFile(
+                                        StorageUtils.MEDIA_TYPE_IMAGE, suffix, "dng", current_date);
+                            }
+
+                            OutputStream dngOut = null;
+                            boolean wroteDng = false;
+                            try {
+                                if (dngUri != null) {
+                                    dngOut = main_activity.getContentResolver().openOutputStream(dngUri);
+                                } else if (dngFile != null) {
+                                    dngOut = new FileOutputStream(dngFile);
+                                }
+                                if (dngOut != null) {
+                                    byte[] buf = new byte[131072];
+                                    try (java.io.FileInputStream fis = new java.io.FileInputStream(tempDng)) {
+                                        int n;
+                                        while ((n = fis.read(buf)) > 0) {
+                                            dngOut.write(buf, 0, n);
+                                            wroteDng = true;
+                                        }
+                                    }
+                                    dngOut.flush();
+                                }
+                            } finally {
+                                if (dngOut != null) {
+                                    try {
+                                        dngOut.close();
+                                    } catch (IOException ignored) {
+                                    }
+                                }
+                            }
+                            if (dngUri != null && MainActivity.useScopedStorage()
+                                    && !storageUtils.isUsingSAF() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                ContentValues doneDng = new ContentValues();
+                                doneDng.put(MediaStore.Images.Media.IS_PENDING, 0);
+                                main_activity.getContentResolver().update(dngUri, doneDng, null, null);
+                            }
+                            if (wroteDng) {
+                                if (dngFile != null) {
+                                    storageUtils.broadcastFile(dngFile, true, false, false, false, null);
+                                } else if (dngUri != null) {
+                                    storageUtils.broadcastUri(dngUri, true, false, false, false, false);
+                                }
+                                Log.i(TAG, "Saved 16-bit Linear DNG (" + tempDng.length() + " bytes)");
+                            }
+                        } catch (Throwable dngErr) {
+                            Log.w(TAG, "Failed saving 16-bit Linear DNG: " + dngErr.getMessage());
+                        }
+                    }
+
                     // Build lightweight upright thumbnail for gallery button
                     final int outW = outputBitmap.getWidth();
                     final int outH = outputBitmap.getHeight();
@@ -940,6 +1036,10 @@ public class ImageSaver extends Thread {
                     if (tempJpeg != null && tempJpeg.exists()) {
                         //noinspection ResultOfMethodCallIgnored
                         tempJpeg.delete();
+                    }
+                    if (tempDng != null && tempDng.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tempDng.delete();
                     }
                     synchronized (ImageSaver.this) {
                         if (n_real_images_to_save > 0) {

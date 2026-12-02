@@ -15,6 +15,12 @@ constexpr int CFA_GRBG = 1;
 constexpr int CFA_GBRG = 2;
 constexpr int CFA_BGGR = 3;
 
+// Built-in Linear-RAW Color Science / Film Simulation Profiles
+constexpr int COLOR_PROFILE_SONY_STANDARD  = 0;
+constexpr int COLOR_PROFILE_CLASSIC_CHROME = 1;
+constexpr int COLOR_PROFILE_RICH_WARM      = 2;
+constexpr int COLOR_PROFILE_MONOCHROME     = 3;
+
 struct UltraRawMetadata {
     int width = 0;
     int height = 0;
@@ -101,6 +107,8 @@ struct PipelineConfig {
     float exposureBoost = 1.44f;
     float targetMidtoneLinear = 0.185f;
     float shadowRecoveryStrength = 0.44f;
+    // Active color science / film simulation profile (COLOR_PROFILE_*)
+    int colorProfile = COLOR_PROFILE_SONY_STANDARD;
 };
 
 // Returns CFA channel index: 0=R, 1=Gr, 2=Gb, 3=B for Bayer pixel (x, y)
@@ -243,6 +251,18 @@ void applyColorScienceAndToneMap(
         const UltraRawMetadata& meta,
         const PipelineConfig& cfg,
         std::vector<uint32_t>& outArgb8888);
+
+// Export 12-frame merged, super-resolved, CA/RL-corrected linear RGB as a 16-bit Linear DNG (DNG 1.4)
+bool writeLinearDng16(
+        const char* outputPath,
+        const std::vector<float>& rgbLinear,
+        const UltraRawMetadata& meta,
+        int orientationDegrees,
+        const char* make,
+        const char* model,
+        const char* dateTimeOriginal,
+        float focalLengthMm,
+        float fNumber);
 
 } // namespace ultraraw
 

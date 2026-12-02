@@ -820,7 +820,12 @@
 
     <string name="photo_mode_ultra_detail">Ultra Detail</string>
     <string name="preference_ultra_detail_frames">Ultra Detail RAW frames</string>
-    <string name="preference_ultra_detail_frames_summary">Number of RAW frames merged in Ultra Detail mode (default 10; 3–7s background processing)</string>
+    <string name="preference_ultra_detail_frames_summary">Number of RAW frames merged in Ultra Detail mode (default 12; 2.5–4s GPU processing)</string>
+    <string name="preference_ultra_detail_color_profile">Ultra Detail color profile</string>
+    <string name="preference_ultra_detail_save_dng">Save 16-bit Linear DNG</string>
+    <string name="preference_ultra_detail_save_dng_summary">Export 12-frame merged HDR linear RGB as 16-bit DNG alongside JPEG (~75 MB/photo, for Lightroom)</string>
+    <string name="ultra_detail_color_profile_title">Color Profile</string>
+    <string name="ultra_detail_dng_title">16-bit Linear DNG</string>
     <string name="ultra_detail_processing">Processing Ultra Detail RAW…</string>
     <string name="ultra_detail_saved">Ultra Detail saved</string>
 

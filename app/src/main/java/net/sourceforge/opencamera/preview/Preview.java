@@ -6673,10 +6673,13 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
 
             boolean has_capture_rate_factor = Math.abs(applicationInterface.getVideoCaptureRateFactor() - 1.0f) > 1.0e-5f;
             String pref_dynamic_range = applicationInterface.getVideoDynamicRangePref();
+            String pref_video_log = android.preference.PreferenceManager
+                    .getDefaultSharedPreferences(getContext())
+                    .getString(net.sourceforge.opencamera.PreferenceKeys.VideoLogPreferenceKey, "off");
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     && ProMediaCodecVideoRecorder.shouldUseFor(using_android_l, video_high_speed,
-                            has_capture_rate_factor, profile, pref_dynamic_range)) {
-                if (startProMediaCodecVideoRecording(profile, pref_dynamic_range, max_filesize_restart)) {
+                            has_capture_rate_factor, profile, pref_dynamic_range, pref_video_log)) {
+                if (startProMediaCodecVideoRecording(profile, pref_dynamic_range, pref_video_log, max_filesize_restart)) {
                     return;
                 }
                 if (MyDebug.LOG) {
@@ -7069,8 +7072,9 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
 
     @RequiresApi(api = Build.VERSION_CODES.Q)
     private boolean startProMediaCodecVideoRecording(final VideoProfile profile, final String pref_dynamic_range,
-            final boolean max_filesize_restart) {
+            final String pref_video_log, final boolean max_filesize_restart) {
         ProMediaCodecVideoRecorder local_pro = new ProMediaCodecVideoRecorder(profile, pref_dynamic_range);
+        local_pro.setVideoLogProfile(pref_video_log);
         this.camera_controller.unlock();
         local_pro.setOnInfoListener(new ProMediaCodecVideoRecorder.InfoListener() {
             @Override
@@ -7135,7 +7139,8 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 local_pro.setOutputFile(videoFileInfo.video_pfd_saf.getFileDescriptor());
             }
             local_pro.setOrientationHint(getImageVideoRotation());
-            if (persistent_video_surface != null && persistent_video_surface.isValid()) {
+            if (!VideoLogGlPipeline.isLogProfile(pref_video_log)
+                    && persistent_video_surface != null && persistent_video_surface.isValid()) {
                 local_pro.setPersistentInputSurface(persistent_video_surface);
             }
             local_pro.prepare();

@@ -85,6 +85,10 @@ public class PreferenceKeys {
 
     public static final String UltraDetailFramesPreferenceKey = "preference_ultra_detail_frames";
 
+    public static final String UltraDetailColorProfilePreferenceKey = "preference_ultra_detail_color_profile";
+
+    public static final String UltraDetailSaveDngPreferenceKey = "preference_ultra_detail_save_dng";
+
     public static final String IsVideoPreferenceKey = "is_video";
 
     public static final String ExposurePreferenceKey = "preference_exposure";

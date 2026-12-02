@@ -55,7 +55,41 @@ public final class UltraRawProcessor {
         return nativeGetFrameCount(handle);
     }
 
+    public static final int COLOR_PROFILE_SONY_STANDARD  = 0;
+    public static final int COLOR_PROFILE_CLASSIC_CHROME = 1;
+    public static final int COLOR_PROFILE_RICH_WARM      = 2;
+    public static final int COLOR_PROFILE_MONOCHROME     = 3;
+
+    public static int colorProfileFromPreference(String prefValue) {
+        if (prefValue == null) return COLOR_PROFILE_SONY_STANDARD;
+        switch (prefValue) {
+            case "classic_chrome":
+                return COLOR_PROFILE_CLASSIC_CHROME;
+            case "rich_warm":
+                return COLOR_PROFILE_RICH_WARM;
+            case "monochrome":
+                return COLOR_PROFILE_MONOCHROME;
+            default:
+                return COLOR_PROFILE_SONY_STANDARD;
+        }
+    }
+
     public static Bitmap processBatchToBitmap(long handle, UltraRawMetadata meta, double[] outTimingsMs) {
+        return processBatchToBitmap(
+                handle, meta, COLOR_PROFILE_SONY_STANDARD,
+                null, 0, null, null, null, outTimingsMs);
+    }
+
+    public static Bitmap processBatchToBitmap(
+            long handle,
+            UltraRawMetadata meta,
+            int colorProfile,
+            String dngOutputPath,
+            int orientationDegrees,
+            String make,
+            String model,
+            String dateTimeOriginal,
+            double[] outTimingsMs) {
         if (handle == 0L || meta == null || !nativeLoaded) return null;
         int[] argb = nativeProcessBatch(
                 handle,
@@ -71,6 +105,14 @@ public final class UltraRawProcessor {
                 meta.iso,
                 meta.exposureTimeNs,
                 meta.postRawSensitivityBoost,
+                colorProfile,
+                dngOutputPath,
+                orientationDegrees,
+                make,
+                model,
+                dateTimeOriginal,
+                meta.focalLength,
+                meta.aperture,
                 outTimingsMs);
         if (argb == null || argb.length != meta.width * meta.height) {
             Log.e(TAG, "nativeProcessBatch returned null or mismatched pixel count");
@@ -107,6 +149,14 @@ public final class UltraRawProcessor {
             int iso,
             long exposureTimeNs,
             float postRawSensitivityBoost,
+            int colorProfile,
+            String dngOutputPath,
+            int orientationDegrees,
+            String make,
+            String model,
+            String dateTimeOriginal,
+            float focalLengthMm,
+            float fNumber,
             double[] outTimingsMs);
     private static native void nativeReleaseBatch(long handle);
 }

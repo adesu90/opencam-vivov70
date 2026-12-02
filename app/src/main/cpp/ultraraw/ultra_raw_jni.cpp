@@ -162,6 +162,14 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
         jint iso,
         jlong exposureTimeNs,
         jfloat postRawSensitivityBoost,
+        jint colorProfile,
+        jstring dngOutputPath,
+        jint orientationDegrees,
+        jstring makeStr,
+        jstring modelStr,
+        jstring dateTimeStr,
+        jfloat focalLengthMm,
+        jfloat fNumber,
         jdoubleArray outTimingsMs) {
     if (handle == 0) return nullptr;
     auto* batch = reinterpret_cast<NativeRawBatch*>(handle);
@@ -217,6 +225,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     }
 
     ultraraw::PipelineConfig cfg;
+    cfg.colorProfile = static_cast<int>(colorProfile);
     ultraraw::StageTimingsMs timings;
     const size_t numFrames = batch->frames.size();
 
@@ -360,7 +369,25 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
             linearRgb, meta.width, meta.height, meta, cfg, &timings.rlUsedGpu);
     timings.edgeRestoreMs = elapsedMs(tStage);
 
-    // 6. Mirrorless Color Science (Micro-Dehaze + 3-Scale 3D Pop + Wide AgX/Filmic + Subtractive Depth)
+    // 5.5 Optional 16-bit Linear DNG Export (Samsung Expert RAW / Apple ProRAW style)
+    //     Saves the 12-frame merged, super-resolved, CA/RL-corrected HDR linear RGB before tone mapping
+    if (dngOutputPath != nullptr) {
+        const char* pathC = env->GetStringUTFChars(dngOutputPath, nullptr);
+        if (pathC != nullptr && pathC[0] != '\0') {
+            const char* makeC = makeStr ? env->GetStringUTFChars(makeStr, nullptr) : nullptr;
+            const char* modelC = modelStr ? env->GetStringUTFChars(modelStr, nullptr) : nullptr;
+            const char* dtC = dateTimeStr ? env->GetStringUTFChars(dateTimeStr, nullptr) : nullptr;
+            ultraraw::writeLinearDng16(
+                    pathC, linearRgb, meta, static_cast<int>(orientationDegrees),
+                    makeC, modelC, dtC, static_cast<float>(focalLengthMm), static_cast<float>(fNumber));
+            if (makeC) env->ReleaseStringUTFChars(makeStr, makeC);
+            if (modelC) env->ReleaseStringUTFChars(modelStr, modelC);
+            if (dtC) env->ReleaseStringUTFChars(dateTimeStr, dtC);
+        }
+        if (pathC) env->ReleaseStringUTFChars(dngOutputPath, pathC);
+    }
+
+    // 6. Mirrorless Color Science (Micro-Dehaze + 3-Scale 3D Pop + Wide AgX/Filmic + Film Profile)
     tStage = Clock::now();
     std::vector<uint32_t> argbPixels;
     ultraraw::applyColorScienceAndToneMap(linearRgb, meta, cfg, argbPixels);

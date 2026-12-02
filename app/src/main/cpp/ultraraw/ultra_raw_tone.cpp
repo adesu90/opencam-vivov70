@@ -746,7 +746,43 @@ void applyColorScienceAndToneMap(
     downsample2xFloat(l3, w3, h3, numThreads, l4, w4, h4);
     downsample2xFloat(l4, w4, h4, numThreads, l5, w5, h5);
 
-    // Step 3: Gentle chroma-only denoise in deep shadows (Y < 0.045) — zero luminance touch
+    // Step 2.5: Auto Low-Light / Night Mode Enhancement
+    // Activates smoothly from ISO 320 -> 2400+ (and on long exposures >= 0.5s):
+    //   - 4-neighbor impulse / hot-pixel suppression (zero effect on real stars or edges)
+    //   - ISO-adaptive 5x5 Gaussian chroma denoiser in opponent Cr/Cb space (zero luminance smear)
+    //   - High-ISO fine-texture guard so sensor grain is never over-sharpened
+    const float lowLightFactor = smoothstep(320.0f, 2400.0f, static_cast<float>(meta.iso));
+    const bool isLongExposure = (meta.exposureTimeNs >= 500000000LL);
+    if (lowLightFactor > 0.10f || isLongExposure) {
+        std::vector<float> hpCopy(srgbLin);
+        parallelFor(1, H - 1, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const size_t row = static_cast<size_t>(y) * W;
+                const size_t rowUp = static_cast<size_t>(y - 1) * W;
+                const size_t rowDn = static_cast<size_t>(y + 1) * W;
+                for (int x = 1; x < W - 1; ++x) {
+                    const size_t idx = (row + x) * 3;
+                    const size_t iL = (row + x - 1) * 3;
+                    const size_t iR = (row + x + 1) * 3;
+                    const size_t iU = (rowUp + x) * 3;
+                    const size_t iD = (rowDn + x) * 3;
+                    for (int c = 0; c < 3; ++c) {
+                        const float v = hpCopy[idx + c];
+                        const float n0 = hpCopy[iL + c];
+                        const float n1 = hpCopy[iR + c];
+                        const float n2 = hpCopy[iU + c];
+                        const float n3 = hpCopy[iD + c];
+                        const float maxN = std::max(std::max(n0, n1), std::max(n2, n3));
+                        if (v > maxN * 2.2f + 0.03f) {
+                            srgbLin[idx + c] = 0.25f * (n0 + n1 + n2 + n3);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Step 3: Chroma-only denoise (deep shadow clean at base ISO; ISO-adaptive 5x5 at night)
     std::vector<float> shadowCr(N), shadowCb(N);
     parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
         for (int y = yBegin; y < yEnd; ++y) {
@@ -763,13 +799,30 @@ void applyColorScienceAndToneMap(
         }
     });
 
-    // Step 4: 3-scale 3D pop + shadow chroma clean + AgX/filmic highlight roll-off + subtractive color depth
+    std::vector<float> smoothCr, smoothCb;
+    const bool useNightChroma = (lowLightFactor > 0.05f);
+    if (useNightChroma) {
+        std::vector<float> tmpC;
+        const float chromaSigma = 1.45f + 1.15f * lowLightFactor;
+        gaussianBlur5x5(shadowCr, tmpC, smoothCr, W, H, chromaSigma, numThreads);
+        gaussianBlur5x5(shadowCb, tmpC, smoothCb, W, H, chromaSigma, numThreads);
+    }
+    const float chromaCeiling = 0.045f + 0.42f * lowLightFactor;
+    const float chromaMaxBlend = 0.65f + 0.27f * lowLightFactor;
+
+    // Step 4: 3-scale 3D pop + chroma clean + AgX/filmic highlight roll-off + Film Simulation profile
     outArgb8888.resize(N);
-    const float ft = cfg.fineTextureStrength;
-    const float lc = cfg.localContrastStrength;
+    const int colorProfile = cfg.colorProfile;
+    const float ft = cfg.fineTextureStrength * (1.0f - 0.40f * lowLightFactor);
+    const float lc = cfg.localContrastStrength * (1.0f - 0.22f * lowLightFactor);
     const float gd = cfg.globalDepthStrength;
     const float cd = cfg.colorDepthStrength;
-    const float comp = cfg.highlightCompression;
+    const float comp = (colorProfile == COLOR_PROFILE_CLASSIC_CHROME)
+            ? (cfg.highlightCompression + 0.06f)
+            : cfg.highlightCompression;
+    const float effectiveShadowLiftEv = (colorProfile == COLOR_PROFILE_RICH_WARM)
+            ? (shadowLiftEv + 0.12f)
+            : ((colorProfile == COLOR_PROFILE_CLASSIC_CHROME) ? (shadowLiftEv * 0.78f) : shadowLiftEv);
 
     parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
         for (int y = yBegin; y < yEnd; ++y) {
@@ -789,21 +842,27 @@ void applyColorScienceAndToneMap(
                 float b = srgbLin[idx + 2];
                 const float lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
 
-                // Clean shadow color noise only when lum < 0.045 (0 effect on midtones/highlights/edges)
-                if (lum < 0.045f) {
-                    const int xm1 = clampIdx(x - 1, W - 1);
-                    const int xp1 = clampIdx(x + 1, W - 1);
-                    const float avgCr = 0.2f * (shadowCr[i]
-                            + shadowCr[static_cast<size_t>(ym1) * W + x]
-                            + shadowCr[static_cast<size_t>(yp1) * W + x]
-                            + shadowCr[row + xm1] + shadowCr[row + xp1]);
-                    const float avgCb = 0.2f * (shadowCb[i]
-                            + shadowCb[static_cast<size_t>(ym1) * W + x]
-                            + shadowCb[static_cast<size_t>(yp1) * W + x]
-                            + shadowCb[row + xm1] + shadowCb[row + xp1]);
-                    const float blend = (0.045f - lum) / 0.045f;
-                    const float newCr = shadowCr[i] + blend * 0.65f * (avgCr - shadowCr[i]);
-                    const float newCb = shadowCb[i] + blend * 0.65f * (avgCb - shadowCb[i]);
+                // Clean chroma noise (deep shadows at base ISO; shadows + midtones at high ISO night)
+                if (lum < chromaCeiling) {
+                    float avgCr, avgCb;
+                    if (useNightChroma) {
+                        avgCr = smoothCr[i];
+                        avgCb = smoothCb[i];
+                    } else {
+                        const int xm1 = clampIdx(x - 1, W - 1);
+                        const int xp1 = clampIdx(x + 1, W - 1);
+                        avgCr = 0.2f * (shadowCr[i]
+                                + shadowCr[static_cast<size_t>(ym1) * W + x]
+                                + shadowCr[static_cast<size_t>(yp1) * W + x]
+                                + shadowCr[row + xm1] + shadowCr[row + xp1]);
+                        avgCb = 0.2f * (shadowCb[i]
+                                + shadowCb[static_cast<size_t>(ym1) * W + x]
+                                + shadowCb[static_cast<size_t>(yp1) * W + x]
+                                + shadowCb[row + xm1] + shadowCb[row + xp1]);
+                    }
+                    const float blend = (chromaCeiling - lum) / chromaCeiling;
+                    const float newCr = shadowCr[i] + blend * chromaMaxBlend * (avgCr - shadowCr[i]);
+                    const float newCb = shadowCb[i] + blend * chromaMaxBlend * (avgCb - shadowCb[i]);
                     r = std::max(0.0f, lum + newCr);
                     b = std::max(0.0f, lum + newCb);
                     g = std::max(0.0f, (lum - 0.2126f * r - 0.0722f * b) / 0.7152f);
@@ -818,10 +877,10 @@ void applyColorScienceAndToneMap(
                 float totalLogBoost = 0.0f;
                 // Natural mirrorless shadow recovery (Sony DRO / Fujifilm DR style): lifts dark foreground
                 // shadows smoothly under bright skies while protecting deep true blacks & unclipped highlights!
-                if (shadowLiftEv > 0.0f) {
+                if (effectiveShadowLiftEv > 0.0f) {
                     const float shadowMask = (1.0f - smoothstep(0.02f, 0.26f, lum))
                                            * smoothstep(0.0005f, 0.010f, lum);
-                    totalLogBoost += shadowLiftEv * shadowMask;
+                    totalLogBoost += effectiveShadowLiftEv * shadowMask;
                 }
                 if (ft > 0.0f) {
                     const float fineDetail = logLuma[i] - fineBlur[i];
@@ -861,12 +920,90 @@ void applyColorScienceAndToneMap(
                 g *= lumRatio;
                 b *= lumRatio;
 
-                // Sony A6000 (BIONZ X Standard) Color Science:
-                // - Clean cobalt sky blues with subtle polarizer-like luminance density
-                // - Natural deep emerald-pine foliage greens (removes muddy yellow-olive cast)
-                // - Rich terracotta/reds with skin-tone protection
-                // - Subtractive midtone depth without neon clipping
-                if (cd > 0.0f && mappedLum > 0.015f && mappedLum < 0.90f) {
+                // Color Science / Film Simulation Profile (processed in linear space before sRGB)
+                if (colorProfile == COLOR_PROFILE_MONOCHROME) {
+                    // Leica Monochrom / Acros-inspired B&W:
+                    // Orange-yellow filter luminance mix darkens blue skies & gives luminous skin
+                    const float monoRaw = std::max(0.0f, 0.36f * r + 0.56f * g + 0.08f * b);
+                    // Crisp silver-gelatin S-curve contrast with deep blacks
+                    const float mono = std::max(0.0f, std::min(1.0f,
+                            monoRaw * (0.94f + 0.14f * smoothstep(0.18f, 0.72f, monoRaw))
+                            - 0.008f * (1.0f - smoothstep(0.0f, 0.12f, monoRaw))));
+                    r = mono;
+                    g = mono;
+                    b = mono;
+                } else if (colorProfile == COLOR_PROFILE_CLASSIC_CHROME) {
+                    // Fujifilm Classic Chrome documentary look:
+                    // - Muted earthy greens, cool cyan-leaning sky, rich rust/crimson reds
+                    // - Slightly deeper shadows & subtle matte highlight ceiling
+                    if (mappedLum > 0.015f && mappedLum < 0.92f) {
+                        const float maxC = std::max(r, std::max(g, b));
+                        const float minC = std::min(r, std::min(g, b));
+                        const float sat = (maxC > 1e-4f) ? ((maxC - minC) / maxC) : 0.0f;
+                        if (sat > 0.05f) {
+                            if (b > r && b > g) {
+                                // Cool teal-cyan documentary sky
+                                const float blueDom = std::min(1.0f, (b - std::max(r, g)) / std::max(1e-4f, b));
+                                const float skyMask = smoothstep(0.08f, 0.40f, mappedLum) * blueDom;
+                                r *= (1.0f - 0.07f * skyMask);
+                                g *= (1.0f + 0.02f * skyMask);
+                                b *= (1.0f - 0.02f * skyMask);
+                            } else if (g > r && g > b) {
+                                // Muted earthy sage-olive foliage
+                                const float greenDom = std::min(1.0f, (g - std::max(r, b)) / std::max(1e-4f, g));
+                                const float folMask = smoothstep(0.03f, 0.30f, mappedLum) * greenDom;
+                                const float desatG = 0.24f * folMask;
+                                r = r + desatG * (mappedLum - r);
+                                g = g + desatG * (mappedLum - g);
+                                b = b + desatG * (mappedLum - b);
+                            } else if (r > g && r > b) {
+                                // Deep editorial crimson / rust reds
+                                const float redDom = std::min(1.0f, (r - g) / std::max(1e-4f, r));
+                                const float redMask = smoothstep(0.16f, 0.55f, redDom)
+                                                    * (1.0f - smoothstep(0.65f, 0.88f, mappedLum));
+                                r *= (1.0f + 0.055f * redMask);
+                                g *= (1.0f - 0.025f * redMask);
+                                b *= (1.0f - 0.020f * redMask);
+                            }
+                        }
+                        // Global Classic Chrome restrained saturation (~0.88x) + subtle shadow density
+                        const float curLum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                        const float ccSat = 0.88f;
+                        r = std::max(0.0f, curLum + (r - curLum) * ccSat);
+                        g = std::max(0.0f, curLum + (g - curLum) * ccSat);
+                        b = std::max(0.0f, curLum + (b - curLum) * ccSat);
+                    }
+                    // Subtle matte shadow punch + soft highlight roll-off
+                    const float shPunch = 1.0f - 0.06f * (1.0f - smoothstep(0.02f, 0.16f, mappedLum));
+                    r *= shPunch;
+                    g *= shPunch;
+                    b *= shPunch;
+                } else if (colorProfile == COLOR_PROFILE_RICH_WARM) {
+                    // Kodak Portra / Golden-Hour look:
+                    // - Creamy warm golden midtones & highlights, flattering natural skin
+                    // - Organic soft vibrance, gentle warm shadows
+                    const float warmMask = smoothstep(0.04f, 0.55f, mappedLum);
+                    r *= (1.0f + 0.045f * warmMask);
+                    g *= (1.0f + 0.012f * warmMask);
+                    b *= (1.0f - 0.045f * warmMask);
+                    if (cd > 0.0f && mappedLum > 0.015f && mappedLum < 0.90f) {
+                        const float maxC = std::max(r, std::max(g, b));
+                        const float minC = std::min(r, std::min(g, b));
+                        const float sat = (maxC > 1e-4f) ? ((maxC - minC) / maxC) : 0.0f;
+                        const float midMask = smoothstep(0.02f, 0.16f, mappedLum)
+                                            * (1.0f - smoothstep(0.62f, 0.88f, mappedLum));
+                        const float vib = (cd * 0.82f) * midMask * (1.0f - 0.50f * sat);
+                        const float curLum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                        r = std::max(0.0f, curLum + (r - curLum) * (1.0f + vib));
+                        g = std::max(0.0f, curLum + (g - curLum) * (1.0f + vib));
+                        b = std::max(0.0f, curLum + (b - curLum) * (1.0f + vib));
+                    }
+                } else if (cd > 0.0f && mappedLum > 0.015f && mappedLum < 0.90f) {
+                    // Default: Sony A6000 (BIONZ X Standard) Color Science:
+                    // - Clean cobalt sky blues with subtle polarizer-like luminance density
+                    // - Natural deep emerald-pine foliage greens (removes muddy yellow-olive cast)
+                    // - Rich terracotta/reds with skin-tone protection
+                    // - Subtractive midtone depth without neon clipping
                     const float maxC = std::max(r, std::max(g, b));
                     const float minC = std::min(r, std::min(g, b));
                     const float sat = (maxC > 1e-4f) ? ((maxC - minC) / maxC) : 0.0f;
@@ -877,7 +1014,6 @@ void applyColorScienceAndToneMap(
                         if (b > r && b > g) {
                             const float blueDom = std::min(1.0f, (b - std::max(r, g)) / std::max(1e-4f, b));
                             const float skyMask = smoothstep(0.08f, 0.35f, mappedLum) * blueDom;
-                            // Slight polarizer luminance density + crisp cobalt richness
                             const float skyDensity = 1.0f - 0.055f * skyMask;
                             r *= skyDensity;
                             g *= skyDensity;
@@ -913,13 +1049,15 @@ void applyColorScienceAndToneMap(
                 }
 
                 // AgX-style soft highlight desaturation near white -> natural lens highlight roll-off
-                const float maxC = std::max(r, std::max(g, b));
-                if (maxC > 0.78f) {
-                    const float t = std::min(1.0f, (maxC - 0.78f) / 0.55f);
-                    const float desat = t * t * 0.50f;
-                    r = r + desat * (mappedLum - r);
-                    g = g + desat * (mappedLum - g);
-                    b = b + desat * (mappedLum - b);
+                if (colorProfile != COLOR_PROFILE_MONOCHROME) {
+                    const float maxC = std::max(r, std::max(g, b));
+                    if (maxC > 0.78f) {
+                        const float t = std::min(1.0f, (maxC - 0.78f) / 0.55f);
+                        const float desat = t * t * 0.50f;
+                        r = r + desat * (mappedLum - r);
+                        g = g + desat * (mappedLum - g);
+                        b = b + desat * (mappedLum - b);
+                    }
                 }
 
                 const uint8_t R = linearToSrgb8(r);

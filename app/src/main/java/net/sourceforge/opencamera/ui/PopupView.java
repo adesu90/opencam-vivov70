@@ -227,6 +227,47 @@ public class PopupView extends LinearLayout {
             if( MyDebug.LOG )
                 Log.d(TAG, "PopupView time 7: " + (System.nanoTime() - debug_time));
 
+            if( !preview.isVideo() && photo_mode == MyApplicationInterface.PhotoMode.UltraDetail ) {
+                // Quick Film Simulation / Color Profile selector (processed in linear RAW)
+                final List<String> profile_labels = Arrays.asList("Sony", "Chrome", "Warm", "Mono");
+                final List<String> profile_values = Arrays.asList("sony_standard", "classic_chrome", "rich_warm", "monochrome");
+                String cur_profile_val = sharedPreferences.getString(
+                        PreferenceKeys.UltraDetailColorProfilePreferenceKey, "sony_standard");
+                int cur_profile_idx = profile_values.indexOf(cur_profile_val);
+                String cur_profile_label = (cur_profile_idx >= 0) ? profile_labels.get(cur_profile_idx) : "Sony";
+                addTitleToPopup(getResources().getString(R.string.ultra_detail_color_profile_title));
+                addButtonOptionsToPopup(profile_labels, -1, -1, "", cur_profile_label, 4, "TEST_COLOR_PROFILE", new ButtonOptionsPopupListener() {
+                    @Override
+                    public void onClick(String option) {
+                        int idx = profile_labels.indexOf(option);
+                        if( idx >= 0 ) {
+                            SharedPreferences.Editor editor = sharedPreferences.edit();
+                            editor.putString(PreferenceKeys.UltraDetailColorProfilePreferenceKey, profile_values.get(idx));
+                            editor.apply();
+                            preview.showToast(null, getResources().getString(R.string.ultra_detail_color_profile_title) + ": " + option);
+                            main_activity.getMainUI().destroyPopup();
+                        }
+                    }
+                });
+
+                // Quick 16-bit Linear DNG toggle (Expert RAW / ProRAW style)
+                final List<String> dng_labels = Arrays.asList("Off", "On (DNG+JPG)");
+                boolean cur_dng = sharedPreferences.getBoolean(
+                        PreferenceKeys.UltraDetailSaveDngPreferenceKey, false);
+                addTitleToPopup(getResources().getString(R.string.ultra_detail_dng_title));
+                addButtonOptionsToPopup(dng_labels, -1, -1, "", cur_dng ? "On (DNG+JPG)" : "Off", 2, "TEST_ULTRA_DNG", new ButtonOptionsPopupListener() {
+                    @Override
+                    public void onClick(String option) {
+                        boolean enable = option.startsWith("On");
+                        SharedPreferences.Editor editor = sharedPreferences.edit();
+                        editor.putBoolean(PreferenceKeys.UltraDetailSaveDngPreferenceKey, enable);
+                        editor.apply();
+                        preview.showToast(null, getResources().getString(R.string.ultra_detail_dng_title) + ": " + option);
+                        main_activity.getMainUI().destroyPopup();
+                    }
+                });
+            }
+
             if( !preview.isVideo() && photo_mode == MyApplicationInterface.PhotoMode.NoiseReduction ) {
                 if( MyDebug.LOG )
                     Log.d(TAG, "add noise reduction options");

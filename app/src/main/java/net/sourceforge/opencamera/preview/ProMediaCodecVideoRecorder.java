@@ -55,6 +55,7 @@ public class ProMediaCodecVideoRecorder {
 
     private final VideoProfile profile;
     private final String dynamicRange; // "off", "hlg10", "hdr10"
+    private String videoLogProfile = "off";
 
     private String outputFilePath;
     private FileDescriptor outputFd;
@@ -69,7 +70,9 @@ public class ProMediaCodecVideoRecorder {
 
     private MediaCodec videoCodec;
     private Surface inputSurface;
+    private Surface encoderWindowSurface;
     private Surface persistentInputSurface;
+    private VideoLogGlPipeline logGlPipeline;
     private MediaCodec audioCodec;
     private AudioRecord audioRecord;
     private MediaMuxer muxer;
@@ -120,22 +123,38 @@ public class ProMediaCodecVideoRecorder {
         this.dynamicRange = dynamicRange == null ? "off" : dynamicRange;
     }
 
+    public void setVideoLogProfile(String logProfile) {
+        this.videoLogProfile = logProfile == null ? "off" : logProfile;
+    }
+
     /**
      * Returns true when this direct MediaCodec recorder should be used for the given profile.
-     * Scoped to Camera2 normal-speed MP4 HEVC/H.264 recordings at >30fps or 10-bit HDR.
+     * Scoped to Camera2 normal-speed MP4 HEVC/H.264 recordings at >30fps, 10-bit HDR, or GPU Log.
      */
     public static boolean shouldUseFor(boolean usingCamera2, boolean videoHighSpeed,
             boolean hasCaptureRateFactor, VideoProfile profile, String dynamicRange) {
+        return shouldUseFor(usingCamera2, videoHighSpeed, hasCaptureRateFactor, profile, dynamicRange, "off");
+    }
+
+    public static boolean shouldUseFor(boolean usingCamera2, boolean videoHighSpeed,
+            boolean hasCaptureRateFactor, VideoProfile profile, String dynamicRange, String videoLogProfile) {
         if (profile == null) {
             return false;
         }
         return shouldUseFor(Build.VERSION.SDK_INT, usingCamera2, videoHighSpeed, hasCaptureRateFactor,
-                profile.fileFormat, profile.videoCodec, profile.videoFrameRate, dynamicRange);
+                profile.fileFormat, profile.videoCodec, profile.videoFrameRate, dynamicRange, videoLogProfile);
     }
 
     public static boolean shouldUseFor(int sdkInt, boolean usingCamera2, boolean videoHighSpeed,
             boolean hasCaptureRateFactor, int fileFormat, int videoCodec, int videoFrameRate,
             String dynamicRange) {
+        return shouldUseFor(sdkInt, usingCamera2, videoHighSpeed, hasCaptureRateFactor,
+                fileFormat, videoCodec, videoFrameRate, dynamicRange, "off");
+    }
+
+    public static boolean shouldUseFor(int sdkInt, boolean usingCamera2, boolean videoHighSpeed,
+            boolean hasCaptureRateFactor, int fileFormat, int videoCodec, int videoFrameRate,
+            String dynamicRange, String videoLogProfile) {
         if (sdkInt < Build.VERSION_CODES.Q) {
             return false;
         }
@@ -151,7 +170,8 @@ public class ProMediaCodecVideoRecorder {
             return false;
         }
         boolean is10Bit = dynamicRange != null && !dynamicRange.equals("off");
-        return is10Bit || videoFrameRate > 30;
+        boolean isGpuLog = VideoLogGlPipeline.isLogProfile(videoLogProfile);
+        return is10Bit || videoFrameRate > 30 || isGpuLog;
     }
 
     /**
@@ -309,7 +329,8 @@ public class ProMediaCodecVideoRecorder {
                 ? MediaFormat.MIMETYPE_VIDEO_HEVC
                 : MediaFormat.MIMETYPE_VIDEO_AVC;
         final boolean isHevc = MediaFormat.MIMETYPE_VIDEO_HEVC.equals(videoMime);
-        final boolean is10Bit = !dynamicRange.equals("off");
+        final boolean useLogGl = VideoLogGlPipeline.isLogProfile(videoLogProfile);
+        final boolean is10Bit = !useLogGl && !dynamicRange.equals("off");
 
         int hwMaxBitrate = queryHardwareMaxBitrate(videoMime);
         int targetBitrate = computeSafeTargetBitrate(profile.videoBitRate, hwMaxBitrate);
@@ -370,7 +391,13 @@ public class ProMediaCodecVideoRecorder {
                 videoCodec.reset();
                 videoCodec.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             }
-            if (persistentInputSurface != null && persistentInputSurface.isValid()) {
+            if (useLogGl) {
+                encoderWindowSurface = videoCodec.createInputSurface();
+                logGlPipeline = new VideoLogGlPipeline(
+                        encoderWindowSurface, profile.videoFrameWidth, profile.videoFrameHeight, videoLogProfile);
+                logGlPipeline.prepare();
+                inputSurface = logGlPipeline.getCameraInputSurface();
+            } else if (persistentInputSurface != null && persistentInputSurface.isValid()) {
                 videoCodec.setInputSurface(persistentInputSurface);
                 inputSurface = persistentInputSurface;
             } else {
@@ -490,6 +517,10 @@ public class ProMediaCodecVideoRecorder {
         isRecording = false;
         stopRequested = true;
 
+        if (logGlPipeline != null) {
+            logGlPipeline.stopRendering();
+        }
+
         try {
             if (videoCodec != null) {
                 videoCodec.signalEndOfInputStream();
@@ -553,6 +584,22 @@ public class ProMediaCodecVideoRecorder {
             }
             audioCodec = null;
         }
+        boolean inputOwnedByGl = false;
+        if (logGlPipeline != null) {
+            inputOwnedByGl = (inputSurface != null && inputSurface == logGlPipeline.getCameraInputSurface());
+            try {
+                logGlPipeline.release();
+            } catch (Throwable ignored) {
+            }
+            logGlPipeline = null;
+        }
+        if (encoderWindowSurface != null) {
+            try {
+                encoderWindowSurface.release();
+            } catch (Throwable ignored) {
+            }
+            encoderWindowSurface = null;
+        }
         if (videoCodec != null) {
             try {
                 videoCodec.stop();
@@ -565,7 +612,7 @@ public class ProMediaCodecVideoRecorder {
             videoCodec = null;
         }
         if (inputSurface != null) {
-            if (inputSurface != persistentInputSurface) {
+            if (!inputOwnedByGl && inputSurface != persistentInputSurface) {
                 try {
                     inputSurface.release();
                 } catch (Throwable ignored) {
