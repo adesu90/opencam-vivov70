@@ -2151,16 +2151,12 @@ public class DrawPreview {
             }
 
             if( preview.supportsZoom() && show_zoom_pref && preview.isPreviewStarted() ) {
-                // don't show if preview not started - otherwise if we're not waiting on UI thread for preview to start (see wait_until_started in
-                // Preview and CameraController), we may see incorrect zoom being shown until preview has started, as in Preview.setupCamera() we only
-                // set the default zoom for CameraController once preview has started
-                float zoom_ratio = preview.getZoomRatio();
-                // only show when actually zoomed in - or out!
-                // but only show if zoomed in by at least 1.1x, to avoid showing when only very slightly
-                // zoomed in - otherwise on devices that support zooming out to ultrawide, it's hard to
-                // zoom back to exactly 1.0x
-                //if( zoom_ratio < 1.0f - 1.0e-5f || zoom_ratio > 1.0f + 1.0e-5f ) {
-                if( zoom_ratio < 1.0f - 1.0e-5f || zoom_ratio > 1.1f - 1.0e-5f ) {
+                // Show true effective zoom (accounts for .6x / 1x / 3x / 10..100x lenses)
+                float raw_zoom_ratio = preview.getZoomRatio();
+                float zoom_ratio = (main_activity.getMainUI() != null)
+                        ? main_activity.getMainUI().getEffectiveZoomRatio()
+                        : raw_zoom_ratio;
+                if( raw_zoom_ratio < 1.0f - 1.0e-5f || raw_zoom_ratio > 1.1f - 1.0e-5f ) {
                     // Convert the dps to pixels, based on density scale
                     p.setTextSize(14 * scale_font + 0.5f); // convert dps to pixels
                     p.setTextAlign(Paint.Align.CENTER);
@@ -2170,6 +2166,7 @@ public class DrawPreview {
                         preview.getView().getLocationOnScreen(prevLoc);
                         int minControlTop = Integer.MAX_VALUE;
                         int[] checkIds = new int[] {
+                                R.id.oneui_zoom_pill_scroll,
                                 R.id.oneui_zoom_pill,
                                 R.id.oneui_quick_drawer,
                                 R.id.zoom_seekbar,
@@ -2194,7 +2191,10 @@ public class DrawPreview {
                             }
                         }
                     }
-                    applicationInterface.drawTextWithBackground(canvas, p, getContext().getResources().getString(R.string.zoom) + ": " + zoom_ratio +"x", Color.WHITE, Color.BLACK, canvas.getWidth() / 2, zoom_text_y, MyApplicationInterface.Alignment.ALIGNMENT_BOTTOM, ybounds_text, MyApplicationInterface.Shadow.SHADOW_OUTLINE);
+                    String zoomText = (zoom_ratio >= 9.95f)
+                            ? String.valueOf(Math.round(zoom_ratio))
+                            : String.format(java.util.Locale.US, "%.1f", zoom_ratio);
+                    applicationInterface.drawTextWithBackground(canvas, p, getContext().getResources().getString(R.string.zoom) + ": " + zoomText + "x", Color.WHITE, Color.BLACK, canvas.getWidth() / 2, zoom_text_y, MyApplicationInterface.Alignment.ALIGNMENT_BOTTOM, ybounds_text, MyApplicationInterface.Shadow.SHADOW_OUTLINE);
                 }
             }
 

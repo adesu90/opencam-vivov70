@@ -425,17 +425,28 @@
         android:visibility="visible"
         app:srcCompat="@drawable/iso_icon" />
 
-    <!-- Samsung One UI Zoom Preset Lens Pill (0.6x · 1x · 2x · 5x) -->
-    <LinearLayout
-        android:id="@+id/oneui_zoom_pill"
+    <!-- Samsung One UI Scrollable Zoom Preset Pill (0.6 · 1 · 2 · 3 · 5 · 10 · 20 · 50 · 100) -->
+    <HorizontalScrollView
+        android:id="@+id/oneui_zoom_pill_scroll"
         android:layout_width="wrap_content"
         android:layout_height="@dimen/oneui_zoom_pill_height"
         android:background="@drawable/oneui_pill_surface"
-        android:gravity="center"
-        android:orientation="horizontal"
+        android:fadingEdgeLength="14dp"
+        android:fillViewport="false"
+        android:overScrollMode="never"
         android:paddingLeft="4dp"
         android:paddingRight="4dp"
-        android:visibility="gone" />
+        android:requiresFadingEdge="horizontal"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/oneui_zoom_pill"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
 
     <!-- Samsung One UI 4-dot Quick Controls Drawer Entry Button (right side of context row) -->
     <ImageButton

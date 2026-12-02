@@ -35,6 +35,7 @@ public final class UltraRawMetadata {
     public final float focalLength;
     public final int jpegOrientation;
     public final float postRawSensitivityBoost;
+    public final float digitalZoomCropFactor;
 
     public UltraRawMetadata(
             int width,
@@ -56,7 +57,7 @@ public final class UltraRawMetadata {
             int jpegOrientation) {
         this(width, height, cfaPattern, blackLevel, whiteLevel, wbGains, sensorToSrgb,
                 noiseS, noiseO, lscMap, lscWidth, lscHeight, iso, exposureTimeNs,
-                aperture, focalLength, jpegOrientation, 1.0f);
+                aperture, focalLength, jpegOrientation, 1.0f, 1.0f);
     }
 
     public UltraRawMetadata(
@@ -78,6 +79,31 @@ public final class UltraRawMetadata {
             float focalLength,
             int jpegOrientation,
             float postRawSensitivityBoost) {
+        this(width, height, cfaPattern, blackLevel, whiteLevel, wbGains, sensorToSrgb,
+                noiseS, noiseO, lscMap, lscWidth, lscHeight, iso, exposureTimeNs,
+                aperture, focalLength, jpegOrientation, postRawSensitivityBoost, 1.0f);
+    }
+
+    public UltraRawMetadata(
+            int width,
+            int height,
+            int cfaPattern,
+            float[] blackLevel,
+            float whiteLevel,
+            float[] wbGains,
+            float[] sensorToSrgb,
+            float[] noiseS,
+            float[] noiseO,
+            float[] lscMap,
+            int lscWidth,
+            int lscHeight,
+            int iso,
+            long exposureTimeNs,
+            float aperture,
+            float focalLength,
+            int jpegOrientation,
+            float postRawSensitivityBoost,
+            float digitalZoomCropFactor) {
         this.width = width;
         this.height = height;
         this.cfaPattern = cfaPattern;
@@ -96,6 +122,7 @@ public final class UltraRawMetadata {
         this.focalLength = focalLength;
         this.jpegOrientation = jpegOrientation;
         this.postRawSensitivityBoost = Math.max(0.5f, Math.min(8.0f, postRawSensitivityBoost));
+        this.digitalZoomCropFactor = Math.max(1.0f, Math.min(100.0f, digitalZoomCropFactor));
     }
 
     @RequiresApi(api = Build.VERSION_CODES.LOLLIPOP)
@@ -234,10 +261,43 @@ public final class UltraRawMetadata {
             }
         }
 
+        float digitalCrop = 1.0f;
+        if (result != null) {
+            float requestedZoom = 1.0f;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Float zr = result.get(CaptureResult.CONTROL_ZOOM_RATIO);
+                if (zr != null && zr > 0f) {
+                    requestedZoom = zr;
+                }
+            }
+            if (requestedZoom == 1.0f) {
+                android.graphics.Rect active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+                android.graphics.Rect crop = result.get(CaptureResult.SCALER_CROP_REGION);
+                if (active != null && crop != null && crop.width() > 0 && active.width() > crop.width()) {
+                    requestedZoom = (float) active.width() / (float) crop.width();
+                }
+            }
+            // Determine the optical zoom factor of the actual physical sensor that delivered RAW_SENSOR
+            float sensorOpticalZoom = 1.0f;
+            float[] baseFls = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+            float baseFl = (baseFls != null && baseFls.length > 0 && baseFls[0] > 0f) ? baseFls[0] : 5.56f;
+            if (focalLen < baseFl * 0.60f) {
+                sensorOpticalZoom = 0.6f; // Ultrawide physical sensor
+            } else if (focalLen > baseFl * 1.80f) {
+                sensorOpticalZoom = 3.0f; // Telephoto 3x physical sensor
+            }
+            if (requestedZoom > sensorOpticalZoom * 1.03f) {
+                digitalCrop = Math.max(1.0f, Math.min(100.0f, requestedZoom / sensorOpticalZoom));
+            }
+            android.util.Log.i("UltraRawMetadata", "ULTRA_RAW_ZOOM requested=" + requestedZoom + "x focal=" + focalLen
+                    + "mm (base=" + baseFl + "mm) sensorOpt=" + sensorOpticalZoom
+                    + "x -> digitalCrop=" + digitalCrop + "x");
+        }
+
         return new UltraRawMetadata(
                 width, height, cfa, black, white, wb, ccm,
                 noiseS, noiseO, lscArr, lscW, lscH,
-                iso, expNs, aperture, focalLen, jpegOrientation, postRawBoost);
+                iso, expNs, aperture, focalLen, jpegOrientation, postRawBoost, digitalCrop);
     }
 
     @RequiresApi(api = Build.VERSION_CODES.LOLLIPOP)

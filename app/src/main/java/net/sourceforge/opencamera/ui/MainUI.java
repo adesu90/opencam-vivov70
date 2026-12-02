@@ -114,6 +114,15 @@ public class MainUI {
     private final List<TextView> oneui_zoom_chips = new ArrayList<>();
     private final List<Float> oneui_zoom_chip_ratios = new ArrayList<>();
     private final List<Integer> oneui_zoom_chip_indices = new ArrayList<>();
+    private final List<Integer> oneui_optical_lens_cam_ids = new ArrayList<>();
+    private final List<Float> oneui_preset_sensor_zooms = new ArrayList<>();
+    private boolean oneui_optical_lens_mode = false;
+    private int oneui_superzoom_cam_id = -1;
+    private int oneui_pending_zoom_cam_id = -1;
+    private float oneui_pending_zoom_ratio = -1f;
+    private float oneui_selected_effective_zoom = 1.0f;
+    private float oneui_current_lens_base_ratio = 1.0f;
+    private int oneui_cached_camera_id = -1;
     private int oneui_cached_zoom_max = -1;
     private float oneui_cached_min_zoom_ratio = -1f;
 
@@ -559,7 +568,7 @@ public class MainUI {
             View videoSnap = main_activity.findViewById(R.id.take_photo_when_video_recording);
             View cancelPano = main_activity.findViewById(R.id.cancel_panorama);
             View exposureBtn = main_activity.findViewById(R.id.exposure);
-            View zoomPill = main_activity.findViewById(R.id.oneui_zoom_pill);
+            View zoomPill = main_activity.findViewById(R.id.oneui_zoom_pill_scroll);
             View quickToggle = main_activity.findViewById(R.id.oneui_quick_drawer_toggle);
             View quickDrawer = main_activity.findViewById(R.id.oneui_quick_drawer);
             View zoomSeek = main_activity.findViewById(R.id.zoom_seekbar);
@@ -690,9 +699,11 @@ public class MainUI {
                 if (zoomPill != null) {
                     RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) zoomPill.getLayoutParams();
                     clearRelativeRules(lp);
+                    lp.width = RelativeLayout.LayoutParams.WRAP_CONTENT;
                     lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
-                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
-                    lp.setMargins(0, 0, 0, context_bottom + dp(4));
+                    lp.addRule(RelativeLayout.RIGHT_OF, R.id.exposure);
+                    lp.addRule(RelativeLayout.LEFT_OF, R.id.oneui_quick_drawer_toggle);
+                    lp.setMargins(dp(8), 0, dp(8), context_bottom + dp(4));
                     zoomPill.setLayoutParams(lp);
                     setViewRotation(zoomPill, ui_rotation);
                 }
@@ -1499,95 +1510,223 @@ public class MainUI {
         return chip;
     }
 
-    /** Populates Samsung One UI zoom preset chips (e.g. 0.6x · 1x · 2x · 5x) from real camera zoom steps. */
+    /** Populates clean 1-tap physical-lens zoom presets (0.6 · 1 · 2 · 3 · 5 · 10 · 20 · 50 · 100). */
     public void updateZoomPresets() {
+        android.widget.HorizontalScrollView scroll = main_activity.findViewById(R.id.oneui_zoom_pill_scroll);
         LinearLayout pill = main_activity.findViewById(R.id.oneui_zoom_pill);
-        if (pill == null) {
+        if (pill == null || scroll == null) {
             return;
         }
         final Preview preview = main_activity.getPreview();
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
         boolean showZoom = prefs.getBoolean(PreferenceKeys.ShowZoomSliderControlsPreferenceKey, true);
-        if (preview == null || !preview.supportsZoom() || !showZoom || inImmersiveMode()
+        if (preview == null || !showZoom || inImmersiveMode()
                 || !(show_gui_photo && show_gui_video)) {
-            pill.setVisibility(View.GONE);
+            scroll.setVisibility(View.GONE);
             return;
         }
         if (preview.getCameraController() == null) {
             return;
         }
-        int maxZoom = preview.getMaxZoom();
-        float minRatio = preview.getMinZoomRatio();
-        if (maxZoom <= 0) {
-            pill.setVisibility(View.GONE);
+
+        final int curCamId = preview.getCameraId();
+        // Apply pending sensor zoom once the newly selected physical lens finishes opening
+        if (oneui_pending_zoom_ratio > 0f && curCamId == oneui_pending_zoom_cam_id
+                && preview.supportsZoom() && preview.getMaxZoom() > 0) {
+            float targetSensorZoom = oneui_pending_zoom_ratio;
+            oneui_pending_zoom_ratio = -1f;
+            oneui_pending_zoom_cam_id = -1;
+            int idx = findClosestZoomIndex(preview, preview.getMaxZoom(), targetSensorZoom);
+            preview.zoomTo(idx, false, false);
+        }
+
+        net.sourceforge.opencamera.cameracontroller.CameraControllerManager camMgr = preview.getCameraControllerManager();
+        boolean isBackCam = (camMgr.getFacing(curCamId) == CameraController.Facing.FACING_BACK);
+        List<Integer> backCamIds = new ArrayList<>();
+        if (isBackCam && camMgr instanceof net.sourceforge.opencamera.cameracontroller.CameraControllerManager2) {
+            int nCams = camMgr.getNumberOfCameras();
+            for (int i = 0; i < nCams; i++) {
+                if (camMgr.getFacing(i) == CameraController.Facing.FACING_BACK) {
+                    backCamIds.add(i);
+                }
+            }
+        }
+
+        if (backCamIds.size() >= 2) {
+            scroll.setVisibility(View.VISIBLE);
+            View switchMultiCam = main_activity.findViewById(R.id.switch_multi_camera);
+            if (switchMultiCam != null) {
+                switchMultiCam.setVisibility(View.GONE);
+            }
+            final net.sourceforge.opencamera.cameracontroller.CameraControllerManager2 mgr2 =
+                    (net.sourceforge.opencamera.cameracontroller.CameraControllerManager2) camMgr;
+
+            // Identify physical Ultrawide (.6x), Main (1x), and Telephoto (3x) back cameras
+            int mainCamId = backCamIds.get(0);
+            float mainEqFl = mgr2.getEquivalentFocalLength35mm(mainCamId);
+            if (mainEqFl <= 0f) mainEqFl = 24.0f;
+            int ultraCamId = -1;
+            int teleCamId = -1;
+            float teleBaseRatio = 3.0f;
+            for (int cid : backCamIds) {
+                float fl = mgr2.getEquivalentFocalLength35mm(cid);
+                float r = (fl > 0f) ? (fl / mainEqFl) : 1.0f;
+                if (r < 0.78f) {
+                    ultraCamId = cid;
+                } else if (r > 1.8f) {
+                    teleCamId = cid;
+                    teleBaseRatio = Math.round(r);
+                }
+            }
+
+            // Track base optical ratio of whichever physical lens is currently open
+            if (curCamId == ultraCamId) {
+                oneui_current_lens_base_ratio = 0.6f;
+            } else if (curCamId == teleCamId) {
+                oneui_current_lens_base_ratio = teleBaseRatio;
+            } else {
+                oneui_current_lens_base_ratio = 1.0f;
+            }
+
+            if (!oneui_optical_lens_mode || oneui_cached_camera_id != curCamId || oneui_zoom_chips.isEmpty()) {
+                oneui_optical_lens_mode = true;
+                oneui_cached_camera_id = curCamId;
+                oneui_zoom_chips.clear();
+                oneui_zoom_chip_ratios.clear();
+                oneui_zoom_chip_indices.clear();
+                oneui_optical_lens_cam_ids.clear();
+                oneui_preset_sensor_zooms.clear();
+                pill.removeAllViews();
+
+                final float[] presets = new float[] { 0.6f, 1.0f, 2.0f, 3.0f, 5.0f, 10.0f, 20.0f, 50.0f, 100.0f };
+                for (final float effRatio : presets) {
+                    final int targetCamId;
+                    final float baseOptical;
+                    if (effRatio < 0.9f) {
+                        if (ultraCamId < 0) continue;
+                        targetCamId = ultraCamId;
+                        baseOptical = 0.6f;
+                    } else if (effRatio < teleBaseRatio - 0.1f || teleCamId < 0) {
+                        targetCamId = mainCamId;
+                        baseOptical = 1.0f;
+                    } else {
+                        targetCamId = teleCamId;
+                        baseOptical = teleBaseRatio;
+                    }
+                    final float sensorZoom = Math.max(1.0f, effRatio / baseOptical);
+
+                    TextView chip = new TextView(main_activity);
+                    LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, dp(30));
+                    clp.setMargins(dp(2), 0, dp(2), 0);
+                    chip.setLayoutParams(clp);
+                    chip.setMinWidth(dp(34));
+                    chip.setPadding(dp(7), 0, dp(7), 0);
+                    chip.setGravity(Gravity.CENTER);
+                    chip.setSingleLine(true);
+                    chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                    chip.setFontFeatureSettings("tnum");
+                    chip.setText(formatZoomLabel(effRatio, false));
+                    chip.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            if (preview.getCameraController() == null || preview.isOpeningCamera()) {
+                                return;
+                            }
+                            oneui_selected_effective_zoom = effRatio;
+                            if (preview.getCameraId() == targetCamId) {
+                                if (preview.supportsZoom() && preview.getMaxZoom() > 0) {
+                                    float hwMax = preview.getMaxZoomRatio();
+                                    float hwTarget = Math.min(hwMax, sensorZoom);
+                                    int idx = findClosestZoomIndex(preview, preview.getMaxZoom(), hwTarget);
+                                    preview.zoomTo(idx, false, true);
+                                }
+                                updateZoomPresetSelection(effRatio);
+                            } else if (preview.canSwitchCamera()) {
+                                main_activity.closePopup();
+                                oneui_pending_zoom_cam_id = targetCamId;
+                                oneui_pending_zoom_ratio = sensorZoom;
+                                updateZoomPresetSelection(effRatio);
+                                main_activity.userSwitchToCamera(targetCamId, null);
+                            }
+                        }
+                    });
+                    pill.addView(chip);
+                    oneui_zoom_chips.add(chip);
+                    oneui_zoom_chip_ratios.add(effRatio);
+                    oneui_zoom_chip_indices.add(0);
+                    oneui_optical_lens_cam_ids.add(targetCamId);
+                    oneui_preset_sensor_zooms.add(sensorZoom);
+                }
+            }
+            // Keep selected highlight aligned with either user's tapped preset or current lens zoom
+            float curEff = getEffectiveZoomRatio();
+            if (Math.abs(oneui_selected_effective_zoom - curEff) < 0.25f
+                    || oneui_selected_effective_zoom > curEff * 1.15f) {
+                updateZoomPresetSelection(oneui_selected_effective_zoom);
+            } else {
+                oneui_selected_effective_zoom = curEff;
+                updateZoomPresetSelection(curEff);
+            }
             return;
         }
-        pill.setVisibility(View.VISIBLE);
-        if (maxZoom != oneui_cached_zoom_max || Math.abs(minRatio - oneui_cached_min_zoom_ratio) > 0.01f
+
+        // Front / single-lens camera fallback: standard 1-tap preset chips
+        if (!preview.supportsZoom() || preview.getMaxZoom() <= 0) {
+            scroll.setVisibility(View.GONE);
+            return;
+        }
+        int maxZoom = preview.getMaxZoom();
+        float minRatio = preview.getMinZoomRatio();
+        float maxRatio = preview.getMaxZoomRatio();
+        scroll.setVisibility(View.VISIBLE);
+        oneui_current_lens_base_ratio = 1.0f;
+        if (oneui_optical_lens_mode || oneui_cached_camera_id != curCamId || maxZoom != oneui_cached_zoom_max
+                || Math.abs(minRatio - oneui_cached_min_zoom_ratio) > 0.01f
                 || oneui_zoom_chips.isEmpty()) {
+            oneui_optical_lens_mode = false;
+            oneui_cached_camera_id = curCamId;
             oneui_cached_zoom_max = maxZoom;
             oneui_cached_min_zoom_ratio = minRatio;
             oneui_zoom_chips.clear();
             oneui_zoom_chip_ratios.clear();
             oneui_zoom_chip_indices.clear();
+            oneui_optical_lens_cam_ids.clear();
+            oneui_preset_sensor_zooms.clear();
             pill.removeAllViews();
 
-            float maxRatio = preview.getMaxZoomRatio();
-            List<Float> targetRatios = new ArrayList<>();
-            if (minRatio < 0.92f) {
-                targetRatios.add(minRatio);
-            }
-            targetRatios.add(1.0f);
-            if (maxRatio >= 2.0f) {
-                targetRatios.add(2.0f);
-            }
-            if (maxRatio >= 5.0f) {
-                targetRatios.add(5.0f);
-            } else if (maxRatio >= 3.0f) {
-                targetRatios.add(3.0f);
-            }
-
+            final float[] presets = new float[] { 0.6f, 1.0f, 2.0f, 3.0f, 5.0f, 10.0f };
             int lastIndex = -1;
-            for (float target : targetRatios) {
+            for (final float target : presets) {
+                if (target < minRatio - 0.05f || target > maxRatio + 0.05f) continue;
                 int bestIdx = findClosestZoomIndex(preview, maxZoom, target);
-                if (bestIdx == lastIndex) {
-                    continue;
-                }
+                if (bestIdx == lastIndex) continue;
                 lastIndex = bestIdx;
                 final int zoomIndex = bestIdx;
-                final float actualRatio = preview.getZoomRatio(bestIdx);
                 TextView chip = new TextView(main_activity);
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(34), dp(30));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, dp(30));
                 clp.setMargins(dp(2), 0, dp(2), 0);
                 chip.setLayoutParams(clp);
+                chip.setMinWidth(dp(34));
+                chip.setPadding(dp(7), 0, dp(7), 0);
                 chip.setGravity(Gravity.CENTER);
+                chip.setSingleLine(true);
                 chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
                 chip.setFontFeatureSettings("tnum");
-                chip.setText(formatZoomLabel(actualRatio, false));
+                chip.setText(formatZoomLabel(target, false));
                 chip.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        if (preview.getCameraController() == null) {
-                            return;
-                        }
-                        int cur = preview.getCameraController().getZoom();
-                        if (Math.abs(cur - zoomIndex) <= 1) {
-                            // Tapping the already-active lens toggles fine zoom slider capsule (One UI pattern)
-                            oneui_zoom_slider_expanded = !oneui_zoom_slider_expanded;
-                            if (oneui_zoom_slider_expanded) {
-                                closeOneUiQuickDrawer();
-                                closeExposureUI();
-                            }
-                            syncZoomSliderVisibility();
-                        } else {
-                            preview.zoomTo(zoomIndex, true, true);
-                            updateZoomPresetSelection();
-                        }
+                        if (preview.getCameraController() == null) return;
+                        oneui_selected_effective_zoom = target;
+                        preview.zoomTo(zoomIndex, false, true);
+                        updateZoomPresetSelection(target);
                     }
                 });
                 pill.addView(chip);
                 oneui_zoom_chips.add(chip);
-                oneui_zoom_chip_ratios.add(actualRatio);
+                oneui_zoom_chip_ratios.add(target);
                 oneui_zoom_chip_indices.add(zoomIndex);
             }
         }
@@ -1609,23 +1748,28 @@ public class MainUI {
 
     private static String formatZoomLabel(float ratio, boolean active) {
         String s;
-        if (Math.abs(ratio - Math.round(ratio)) < 0.08f) {
+        if (ratio >= 9.95f || Math.abs(ratio - Math.round(ratio)) < 0.08f) {
             s = String.valueOf(Math.round(ratio));
         } else {
             s = String.format(java.util.Locale.US, "%.1f", ratio);
-            if (s.startsWith("0.")) {
-                s = s.substring(1); // ".6" style like Samsung One UI
-            }
         }
         return active ? (s + "x") : s;
     }
 
     private void updateZoomPresetSelection() {
         Preview preview = main_activity.getPreview();
-        if (preview == null || preview.getCameraController() == null || oneui_zoom_chips.isEmpty()) {
+        if (preview == null || preview.getCameraController() == null) {
             return;
         }
-        float curRatio = preview.getZoomRatio();
+        updateZoomPresetSelection(preview.getZoomRatio());
+    }
+
+    private void updateZoomPresetSelection(float curRatio) {
+        if (oneui_zoom_chips.isEmpty()) {
+            return;
+        }
+        int activeColor = ContextCompat.getColor(main_activity, R.color.oneui_accent_amber);
+        int normalColor = ContextCompat.getColor(main_activity, R.color.oneui_text_primary);
         int bestChip = 0;
         float bestDiff = Float.MAX_VALUE;
         for (int i = 0; i < oneui_zoom_chip_ratios.size(); i++) {
@@ -1635,15 +1779,24 @@ public class MainUI {
                 bestChip = i;
             }
         }
-        int activeColor = ContextCompat.getColor(main_activity, R.color.oneui_accent_amber);
-        int normalColor = ContextCompat.getColor(main_activity, R.color.oneui_text_primary);
         for (int i = 0; i < oneui_zoom_chips.size(); i++) {
             TextView chip = oneui_zoom_chips.get(i);
             boolean isSelected = (i == bestChip);
             chip.setBackgroundResource(isSelected ? R.drawable.oneui_zoom_chip_selected : 0);
             chip.setTextColor(isSelected ? activeColor : normalColor);
             chip.setTypeface(null, isSelected ? Typeface.BOLD : Typeface.NORMAL);
-            chip.setText(formatZoomLabel(isSelected ? curRatio : oneui_zoom_chip_ratios.get(i), isSelected));
+            chip.setText(formatZoomLabel(oneui_zoom_chip_ratios.get(i), isSelected));
+        }
+        final android.widget.HorizontalScrollView scroll = main_activity.findViewById(R.id.oneui_zoom_pill_scroll);
+        final TextView activeChip = oneui_zoom_chips.get(bestChip);
+        if (scroll != null && activeChip != null) {
+            scroll.post(new Runnable() {
+                @Override
+                public void run() {
+                    int targetX = activeChip.getLeft() - (scroll.getWidth() - activeChip.getWidth()) / 2;
+                    scroll.smoothScrollTo(Math.max(0, targetX), 0);
+                }
+            });
         }
     }
 
@@ -1707,17 +1860,11 @@ public class MainUI {
     }
 
     private void syncZoomSliderVisibility() {
+        // Zoom is controlled cleanly via 1-tap preset chips (0.6..100); keep legacy slider hidden.
         View zoomSeek = main_activity.findViewById(R.id.zoom_seekbar);
-        if (zoomSeek == null) {
-            return;
+        if (zoomSeek != null) {
+            zoomSeek.setVisibility(View.GONE);
         }
-        Preview preview = main_activity.getPreview();
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
-        boolean allow = prefs.getBoolean(PreferenceKeys.ShowZoomSliderControlsPreferenceKey, true)
-                && preview != null && preview.supportsZoom()
-                && !inImmersiveMode() && !oneui_quick_drawer_open && !isExposureUIOpen() && !popupIsOpen()
-                && oneui_zoom_slider_expanded;
-        zoomSeek.setVisibility(allow ? View.VISIBLE : View.INVISIBLE);
         syncFocusSliderPosition();
     }
 
@@ -4379,7 +4526,42 @@ public class MainUI {
         }
     }
 
+    public float getEffectiveZoomRatio() {
+        Preview preview = main_activity.getPreview();
+        if (preview == null || preview.getCameraController() == null) {
+            return 1.0f;
+        }
+        float rawZoom = preview.supportsZoom() ? preview.getZoomRatio() : 1.0f;
+        if (oneui_optical_lens_mode) {
+            float eff = oneui_current_lens_base_ratio * rawZoom;
+            // If user selected 50x or 100x on 3x Telephoto (beyond hardware 10x = 30x), report selected target
+            if (oneui_selected_effective_zoom > eff * 1.15f && rawZoom >= 9.5f) {
+                return oneui_selected_effective_zoom;
+            }
+            return eff;
+        }
+        return rawZoom;
+    }
+
+    /** Returns the desired sensor-relative crop factor for Ultra Detail RAW (supports 50x / 100x on 3x Tele). */
+    public float getDesiredSensorDigitalCrop() {
+        if (oneui_optical_lens_mode && oneui_current_lens_base_ratio > 0f) {
+            return Math.max(1.0f, oneui_selected_effective_zoom / oneui_current_lens_base_ratio);
+        }
+        return 1.0f;
+    }
+
+    public void onZoomChanged() {
+        updateZoomPresetSelection();
+    }
+
     public void onZoomSetup() {
+        Preview preview = main_activity.getPreview();
+        if (preview != null && preview.getCameraController() != null) {
+            Log.i(TAG, "onZoomSetup camId=" + preview.getCameraId()
+                    + " maxZoom=" + preview.getMaxZoom()
+                    + " range=" + preview.getMinZoomRatio() + ".." + preview.getMaxZoomRatio());
+        }
         updateZoomPresets();
         syncZoomSliderVisibility();
     }

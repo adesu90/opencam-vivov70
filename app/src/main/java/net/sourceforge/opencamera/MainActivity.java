@@ -1675,7 +1675,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                 }
             }
 
-            mainUI.changeSeekbar(R.id.zoom_seekbar, -change); // seekbar is opposite direction to zoom array
+            mainUI.changeSeekbar(R.id.zoom_seekbar, change); // left = zoom out, right = zoom in
         }
     }
 
@@ -7011,7 +7011,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                                                               // listener when setting up the progress bar to match the
                                                               // existing state
                 zoomSeekBar.setMax(preview.getMaxZoom());
-                zoomSeekBar.setProgress(preview.getMaxZoom() - preview.getCameraController().getZoom());
+                zoomSeekBar.setProgress(preview.getCameraController().getZoom());
                 zoomSeekBar.setOnSeekBarChangeListener(new OnSeekBarChangeListener() {
                     private long last_haptic_time;
 
@@ -7019,13 +7019,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                     public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                         if (MyDebug.LOG)
                             Log.d(TAG, "zoom onProgressChanged: " + progress);
-                        // note we zoom even if !fromUser, as various other UI controls (multitouch,
-                        // volume key zoom)
-                        // indirectly set zoom via this method, from setting the zoom slider
-                        // if hasSmoothZoom()==true, then the preview already handled zooming to the
-                        // current value
                         if (!preview.hasSmoothZoom()) {
-                            int new_zoom_factor = preview.getMaxZoom() - progress;
+                            int new_zoom_factor = progress;
                             if (fromUser && preview.getCameraController() != null) {
                                 float old_zoom_ratio = preview.getZoomRatio();
                                 float new_zoom_ratio = preview.getZoomRatio(new_zoom_factor);
@@ -7034,6 +7029,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                                 }
                             }
                             preview.zoomTo(new_zoom_factor, false, true);
+                            mainUI.onZoomChanged();
                         }
                     }
 

@@ -815,6 +815,47 @@ public class ImageSaver extends Thread {
                         }
                     }
 
+                    // Apply exact digital zoom crop so zoomed Ultra Detail RAW captures (e.g. 2x, 5x, 10x..100x)
+                    // match the viewfinder framing (RAW_SENSOR itself is always uncropped full sensor array).
+                    float uiDesiredCrop = (main_activity.getMainUI() != null)
+                            ? main_activity.getMainUI().getDesiredSensorDigitalCrop()
+                            : 1.0f;
+                    float effectiveCropFactor = Math.max(meta.digitalZoomCropFactor, uiDesiredCrop);
+                    if (effectiveCropFactor > 1.03f && outputBitmap != null) {
+                        int fullW = outputBitmap.getWidth();
+                        int fullH = outputBitmap.getHeight();
+                        int cropW = Math.max(128, Math.round(fullW / effectiveCropFactor));
+                        int cropH = Math.max(128, Math.round(fullH / effectiveCropFactor));
+                        cropW = Math.min(fullW, cropW);
+                        cropH = Math.min(fullH, cropH);
+                        int left = Math.max(0, (fullW - cropW) / 2);
+                        int top = Math.max(0, (fullH - cropH) / 2);
+                        Bitmap cropped = Bitmap.createBitmap(outputBitmap, left, top, cropW, cropH);
+                        // Upscale small high-zoom crops cleanly to crisp gallery dimensions (capped at fullW x fullH)
+                        int targetW = cropW;
+                        int targetH = cropH;
+                        if (Math.max(cropW, cropH) < 2048) {
+                            float upScale = Math.min(2048f / Math.max(cropW, cropH),
+                                    Math.min((float) fullW / cropW, (float) fullH / cropH));
+                            targetW = Math.max(cropW, Math.round(cropW * upScale));
+                            targetH = Math.max(cropH, Math.round(cropH * upScale));
+                        }
+                        Bitmap finalZoomed = (targetW > cropW || targetH > cropH)
+                                ? Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+                                : cropped;
+                        if (finalZoomed != cropped) {
+                            cropped.recycle();
+                        }
+                        if (outputBitmap != finalZoomed) {
+                            outputBitmap.recycle();
+                            if (outputBitmap == bitmap) bitmap = null;
+                            rotatedBitmap = finalZoomed;
+                            outputBitmap = finalZoomed;
+                        }
+                        Log.i(TAG, "Applied Ultra Detail digital zoom crop " + meta.digitalZoomCropFactor
+                                + "x -> crop=" + cropW + "x" + cropH + " out=" + targetW + "x" + targetH);
+                    }
+
                     tempJpeg = File.createTempFile("ultra_detail_", ".jpg", main_activity.getCacheDir());
                     try (FileOutputStream fos = new FileOutputStream(tempJpeg)) {
                         outputBitmap.compress(Bitmap.CompressFormat.JPEG, 100, fos);
