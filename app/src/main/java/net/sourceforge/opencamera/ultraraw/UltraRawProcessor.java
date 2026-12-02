@@ -76,7 +76,7 @@ public final class UltraRawProcessor {
 
     public static Bitmap processBatchToBitmap(long handle, UltraRawMetadata meta, double[] outTimingsMs) {
         return processBatchToBitmap(
-                handle, meta, COLOR_PROFILE_SONY_STANDARD,
+                handle, meta, COLOR_PROFILE_SONY_STANDARD, 1,
                 null, 0, null, null, null, outTimingsMs);
     }
 
@@ -84,6 +84,7 @@ public final class UltraRawProcessor {
             long handle,
             UltraRawMetadata meta,
             int colorProfile,
+            int zoomSrScale,
             String dngOutputPath,
             int orientationDegrees,
             String make,
@@ -106,6 +107,7 @@ public final class UltraRawProcessor {
                 meta.exposureTimeNs,
                 meta.postRawSensitivityBoost,
                 colorProfile,
+                zoomSrScale,
                 dngOutputPath,
                 orientationDegrees,
                 make,
@@ -119,6 +121,22 @@ public final class UltraRawProcessor {
             return null;
         }
         return Bitmap.createBitmap(argb, meta.width, meta.height, Bitmap.Config.ARGB_8888);
+    }
+
+    public static Bitmap cropAndUpscaleLanczos3(
+            Bitmap src, int cropX, int cropY, int cropW, int cropH, int dstW, int dstH) {
+        if (src == null || !nativeLoaded || cropW <= 0 || cropH <= 0 || dstW <= 0 || dstH <= 0) {
+            return null;
+        }
+        int srcW = src.getWidth();
+        int srcH = src.getHeight();
+        int[] srcPixels = new int[srcW * srcH];
+        src.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH);
+        int[] dstPixels = nativeCropUpscaleLanczos3(srcPixels, srcW, srcH, cropX, cropY, cropW, cropH, dstW, dstH);
+        if (dstPixels == null || dstPixels.length != dstW * dstH) {
+            return null;
+        }
+        return Bitmap.createBitmap(dstPixels, dstW, dstH, Bitmap.Config.ARGB_8888);
     }
 
     public static void releaseBatch(long handle) {
@@ -150,6 +168,7 @@ public final class UltraRawProcessor {
             long exposureTimeNs,
             float postRawSensitivityBoost,
             int colorProfile,
+            int zoomSrScale,
             String dngOutputPath,
             int orientationDegrees,
             String make,
@@ -158,5 +177,9 @@ public final class UltraRawProcessor {
             float focalLengthMm,
             float fNumber,
             double[] outTimingsMs);
+    private static native int[] nativeCropUpscaleLanczos3(
+            int[] srcArgb, int srcW, int srcH,
+            int cropX, int cropY, int cropW, int cropH,
+            int dstW, int dstH);
     private static native void nativeReleaseBatch(long handle);
 }

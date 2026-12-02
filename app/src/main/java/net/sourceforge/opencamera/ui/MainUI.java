@@ -1598,7 +1598,7 @@ public class MainUI {
                 oneui_preset_sensor_zooms.clear();
                 pill.removeAllViews();
 
-                final float[] presets = new float[] { 0.6f, 1.0f, 2.0f, 3.0f, 5.0f, 10.0f, 20.0f, 50.0f, 100.0f };
+                final float[] presets = new float[] { 0.6f, 1.0f, 2.0f, 3.0f, 5.0f, 10.0f, 20.0f, 50.0f };
                 for (final float effRatio : presets) {
                     final int targetCamId;
                     final float baseOptical;
@@ -1635,15 +1635,21 @@ public class MainUI {
                             }
                             oneui_selected_effective_zoom = effRatio;
                             if (preview.getCameraId() == targetCamId) {
+                                float extraScale = 1.0f;
                                 if (preview.supportsZoom() && preview.getMaxZoom() > 0) {
                                     float hwMax = preview.getMaxZoomRatio();
                                     float hwTarget = Math.min(hwMax, sensorZoom);
                                     int idx = findClosestZoomIndex(preview, preview.getMaxZoom(), hwTarget);
                                     preview.zoomTo(idx, false, true);
+                                    if (sensorZoom > hwMax * 1.05f) {
+                                        extraScale = Math.min(2.5f, sensorZoom / hwMax);
+                                    }
                                 }
+                                applyExtraPreviewZoomScale(preview, extraScale);
                                 updateZoomPresetSelection(effRatio);
                             } else if (preview.canSwitchCamera()) {
                                 main_activity.closePopup();
+                                applyExtraPreviewZoomScale(preview, 1.0f);
                                 oneui_pending_zoom_cam_id = targetCamId;
                                 oneui_pending_zoom_ratio = sensorZoom;
                                 updateZoomPresetSelection(effRatio);
@@ -1659,6 +1665,12 @@ public class MainUI {
                     oneui_preset_sensor_zooms.add(sensorZoom);
                 }
             }
+            // Apply matching extra preview zoom scale if user selected 50x beyond 30x hardware cap
+            float hwMaxCur = preview.supportsZoom() ? preview.getMaxZoomRatio() : 1.0f;
+            float desiredSensor = oneui_selected_effective_zoom / Math.max(0.5f, oneui_current_lens_base_ratio);
+            float extraScale = (desiredSensor > hwMaxCur * 1.05f) ? Math.min(2.5f, desiredSensor / hwMaxCur) : 1.0f;
+            applyExtraPreviewZoomScale(preview, extraScale);
+
             // Keep selected highlight aligned with either user's tapped preset or current lens zoom
             float curEff = getEffectiveZoomRatio();
             if (Math.abs(oneui_selected_effective_zoom - curEff) < 0.25f
@@ -1672,6 +1684,7 @@ public class MainUI {
         }
 
         // Front / single-lens camera fallback: standard 1-tap preset chips
+        applyExtraPreviewZoomScale(preview, 1.0f);
         if (!preview.supportsZoom() || preview.getMaxZoom() <= 0) {
             scroll.setVisibility(View.GONE);
             return;
@@ -1731,6 +1744,15 @@ public class MainUI {
             }
         }
         updateZoomPresetSelection();
+    }
+
+    private void applyExtraPreviewZoomScale(Preview preview, float scale) {
+        if (preview == null || preview.getView() == null) return;
+        View pv = preview.getView();
+        float clamped = Math.max(1.0f, Math.min(2.5f, scale));
+        if (Math.abs(pv.getScaleX() - clamped) > 0.01f) {
+            pv.animate().scaleX(clamped).scaleY(clamped).setDuration(140).start();
+        }
     }
 
     private static int findClosestZoomIndex(Preview preview, int maxZoom, float targetRatio) {

@@ -782,11 +782,22 @@ public class ImageSaver extends Thread {
                         dngPath = tempDng.getAbsolutePath();
                     }
 
+                    float uiDesiredCrop = (main_activity.getMainUI() != null)
+                            ? main_activity.getMainUI().getDesiredSensorDigitalCrop()
+                            : 1.0f;
+                    float totalCropFactor = Math.max(meta.digitalZoomCropFactor, uiDesiredCrop);
+                    // Zoom-Aware EWA Super-Resolution ROI scale:
+                    //   4x SR ROI for 20x/50x (sensor crop >= 6.0x -> 16x sub-pixel grid!)
+                    //   2x SR ROI for 2x/10x (sensor crop >= 1.95x -> 4x sub-pixel grid!)
+                    int zoomSrScale = (totalCropFactor >= 6.0f) ? 4
+                                    : ((totalCropFactor >= 1.95f) ? 2 : 1);
+
                     double[] timingsMs = new double[7];
                     bitmap = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.processBatchToBitmap(
                             nativeBatchHandle,
                             meta,
                             colorProfile,
+                            zoomSrScale,
                             dngPath,
                             rotDeg,
                             Build.MANUFACTURER,
@@ -815,12 +826,8 @@ public class ImageSaver extends Thread {
                         }
                     }
 
-                    // Apply exact digital zoom crop so zoomed Ultra Detail RAW captures (e.g. 2x, 5x, 10x..100x)
-                    // match the viewfinder framing (RAW_SENSOR itself is always uncropped full sensor array).
-                    float uiDesiredCrop = (main_activity.getMainUI() != null)
-                            ? main_activity.getMainUI().getDesiredSensorDigitalCrop()
-                            : 1.0f;
-                    float effectiveCropFactor = Math.max(meta.digitalZoomCropFactor, uiDesiredCrop);
+                    // Apply any remaining digital zoom crop after native 2x/4x EWA SR ROI
+                    float effectiveCropFactor = totalCropFactor / (float) zoomSrScale;
                     if (effectiveCropFactor > 1.03f && outputBitmap != null) {
                         int fullW = outputBitmap.getWidth();
                         int fullH = outputBitmap.getHeight();
@@ -830,8 +837,6 @@ public class ImageSaver extends Thread {
                         cropH = Math.min(fullH, cropH);
                         int left = Math.max(0, (fullW - cropW) / 2);
                         int top = Math.max(0, (fullH - cropH) / 2);
-                        Bitmap cropped = Bitmap.createBitmap(outputBitmap, left, top, cropW, cropH);
-                        // Upscale small high-zoom crops cleanly to crisp gallery dimensions (capped at fullW x fullH)
                         int targetW = cropW;
                         int targetH = cropH;
                         if (Math.max(cropW, cropH) < 2048) {
@@ -840,11 +845,20 @@ public class ImageSaver extends Thread {
                             targetW = Math.max(cropW, Math.round(cropW * upScale));
                             targetH = Math.max(cropH, Math.round(cropH * upScale));
                         }
-                        Bitmap finalZoomed = (targetW > cropW || targetH > cropH)
-                                ? Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
-                                : cropped;
-                        if (finalZoomed != cropped) {
-                            cropped.recycle();
+                        // Use multi-threaded native Lanczos-3 with anti-ringing instead of soft Android bilinear
+                        Bitmap finalZoomed = null;
+                        if (targetW > cropW || targetH > cropH) {
+                            finalZoomed = net.sourceforge.opencamera.ultraraw.UltraRawProcessor
+                                    .cropAndUpscaleLanczos3(outputBitmap, left, top, cropW, cropH, targetW, targetH);
+                        }
+                        if (finalZoomed == null) {
+                            Bitmap cropped = Bitmap.createBitmap(outputBitmap, left, top, cropW, cropH);
+                            finalZoomed = (targetW > cropW || targetH > cropH)
+                                    ? Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+                                    : cropped;
+                            if (finalZoomed != cropped) {
+                                cropped.recycle();
+                            }
                         }
                         if (outputBitmap != finalZoomed) {
                             outputBitmap.recycle();
@@ -852,7 +866,7 @@ public class ImageSaver extends Thread {
                             rotatedBitmap = finalZoomed;
                             outputBitmap = finalZoomed;
                         }
-                        Log.i(TAG, "Applied Ultra Detail digital zoom crop " + meta.digitalZoomCropFactor
+                        Log.i(TAG, "Applied Ultra Detail Lanczos-3 zoom crop " + effectiveCropFactor
                                 + "x -> crop=" + cropW + "x" + cropH + " out=" + targetW + "x" + targetH);
                     }
 

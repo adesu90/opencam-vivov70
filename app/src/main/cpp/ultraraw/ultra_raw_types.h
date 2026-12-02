@@ -103,12 +103,17 @@ struct PipelineConfig {
     float globalDepthStrength = 0.10f;
     float colorDepthStrength = 0.16f;
     // Luminous highlight shoulder + calibrated 18% middle gray + natural shadow recovery
-    float highlightCompression = 0.44f;
-    float exposureBoost = 1.44f;
-    float targetMidtoneLinear = 0.185f;
-    float shadowRecoveryStrength = 0.44f;
+    float highlightCompression = 0.56f;
+    float exposureBoost = 1.40f;
+    float targetMidtoneLinear = 0.180f;
+    float shadowRecoveryStrength = 0.42f;
     // Active color science / film simulation profile (COLOR_PROFILE_*)
     int colorProfile = COLOR_PROFILE_SONY_STANDARD;
+    // Zoom-Aware EWA Super-Resolution ROI scale:
+    //   1 = normal full-frame 1x (2x SR -> Lanczos2 downsample on Vulkan GPU)
+    //   2 = center 1/2 ROI directly at 2x EWA SR -> W x H (for 2x, 10x)
+    //   4 = center 1/4 ROI directly at 4x EWA SR -> W x H (for 20x, 50x: 4x more real sub-pixels!)
+    int zoomSrScale = 1;
 };
 
 // Returns CFA channel index: 0=R, 1=Gr, 2=Gb, 3=B for Bayer pixel (x, y)

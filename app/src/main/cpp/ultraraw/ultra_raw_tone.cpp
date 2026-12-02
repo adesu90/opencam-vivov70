@@ -677,7 +677,12 @@ void applyColorScienceAndToneMap(
                 }
             }
             const float p1Lin = (static_cast<float>(p1Bin) / 255.0f) * 0.12f;
-            veilingFloor = std::min(0.006f, p1Lin * cfg.dehazeStrength);
+            // Adaptive black-point anchor: lifts milky overcast/telephoto atmospheric veil
+            // so dark blacks stay crisp & 3D while protecting deep shadow detail.
+            const float veilCap = (cfg.zoomSrScale >= 2) ? 0.026f : 0.014f;
+            const float veilGain = (cfg.zoomSrScale >= 2) ? std::max(cfg.dehazeStrength, 0.42f)
+                                                          : std::max(cfg.dehazeStrength, 0.26f);
+            veilingFloor = std::min(veilCap, p1Lin * veilGain);
         }
         if (lumSamples.size() >= 16) {
             const size_t midIdx = lumSamples.size() / 2;
@@ -690,11 +695,15 @@ void applyColorScienceAndToneMap(
     }
 
     // Highlight-safe adaptive midtone anchor: smoothly lifts underexposed ETTR RAW frames toward
-    // natural 18% middle gray while AgX/filmic shoulder keeps bright clouds & sky silky unclipped!
+    // natural 18% middle gray while guarding bright skies/clouds from clipping!
     float autoExpGain = 1.0f;
     if (cfg.targetMidtoneLinear > 0.05f && p50Lum > 0.005f && p50Lum < cfg.targetMidtoneLinear) {
-        const float wantGain = std::pow(cfg.targetMidtoneLinear / p50Lum, 0.72f);
-        autoExpGain = std::max(1.0f, std::min(2.40f, wantGain));
+        const float wantGain = std::pow(cfg.targetMidtoneLinear / p50Lum, 0.68f);
+        // Gently restrain autoExpGain when upper highlights (p98Lum) are already bright (e.g. overcast sky)
+        const float hlHeadroomCap = (p98Lum > 0.55f)
+                ? std::max(1.12f, 1.85f / std::max(0.55f, p98Lum))
+                : 2.35f;
+        autoExpGain = std::max(1.0f, std::min(std::min(2.35f, hlHeadroomCap), wantGain));
     }
     const float drRatio = (p98Lum * autoExpGain) / std::max(0.015f, p50Lum * autoExpGain);
     const float shadowLiftEv = cfg.shadowRecoveryStrength
@@ -1019,13 +1028,13 @@ void applyColorScienceAndToneMap(
                             g *= skyDensity;
                             b *= (skyDensity + 0.045f * skyMask);
                         }
-                        // Foliage green refinement (g dominant): shift muddy yellow-green -> crisp Sony emerald
+                        // Foliage green refinement (g dominant): shift muddy yellow-green -> crisp Sony A6000 emerald
                         else if (g > r && g > b) {
                             const float greenDom = std::min(1.0f, (g - std::max(r, b)) / std::max(1e-4f, g));
                             const float folMask = smoothstep(0.03f, 0.25f, mappedLum) * greenDom;
-                            r = std::max(0.0f, r * (1.0f - 0.045f * folMask));
-                            g *= (1.0f + 0.025f * folMask);
-                            b *= (1.0f + 0.020f * folMask);
+                            r = std::max(0.0f, r * (1.0f - 0.068f * folMask));
+                            g *= (1.0f + 0.022f * folMask);
+                            b *= (1.0f + 0.034f * folMask);
                         }
                         // Deep terracotta / red richness (r dominant, gently guarding mid-saturation skin tones)
                         else if (r > g && r > b) {
@@ -1046,6 +1055,16 @@ void applyColorScienceAndToneMap(
                     r = std::max(0.0f, curLum + (r - curLum) * satScale);
                     g = std::max(0.0f, curLum + (g - curLum) * satScale);
                     b = std::max(0.0f, curLum + (b - curLum) * satScale);
+                    // 3. Clean neutral whites & greys (matches Sony A6000 crisp D65 neutrals without yellow cast)
+                    if (sat < 0.14f && mappedLum > 0.30f) {
+                        const float neutMask = (1.0f - smoothstep(0.05f, 0.14f, sat))
+                                             * smoothstep(0.30f, 0.65f, mappedLum);
+                        const float curLumN = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                        const float pull = 0.28f * neutMask;
+                        r = r + pull * (curLumN - r);
+                        g = g + pull * (curLumN - g);
+                        b = b + pull * (curLumN - b);
+                    }
                 }
 
                 // AgX-style soft highlight desaturation near white -> natural lens highlight roll-off

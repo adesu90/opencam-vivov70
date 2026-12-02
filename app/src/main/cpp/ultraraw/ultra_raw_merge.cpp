@@ -371,7 +371,10 @@ void mergeMultiFrameSuperResRgb(
     // Hybrid GPU Acceleration: run strip-based 2x Anisotropic EWA SR + Dual-Exposure Linear Fusion
     // + Anti-Ringing Lanczos2 on Vulkan 1.1 Compute (Adreno 722) in full fp32 precision.
     // Automatically falls through to CPU below if Vulkan is unavailable or encounters any error.
+    const int srScale = (cfg.zoomSrScale == 4 && W >= 16 && H >= 16) ? 4
+                      : ((cfg.zoomSrScale == 2 && W >= 8 && H >= 8) ? 2 : 1);
     if (cfg.use2xAnisotropicSr
+            && srScale == 1
             && tryGpuMergeMultiFrameSuperResRgb(
                     frames, refIndex, refRgb, altFrames, hasHighlightFrames,
                     motionFields, meta, cfg, invRange, wb, lanczosK, outRgbLinear)) {
@@ -386,39 +389,64 @@ void mergeMultiFrameSuperResRgb(
     const float clipKnee = cfg.highlightClipKnee;
     const float clipCeil = cfg.highlightClipCeil;
     const bool use2x = cfg.use2xAnisotropicSr;
+    const bool directSrRoi = use2x && (srScale == 2 || srScale == 4);
+    const int outSubScale = directSrRoi ? srScale : (use2x ? 2 : 1);
 
     outRgbLinear.resize(N * 3);
 
     // Strip-based 2x Anisotropic EWA Super-Resolution + Lanczos2 Downsample:
     // Peak scratch memory is only ~14 MB (64+4 1x rows = 136 2x rows x 2W x 3 float)!
-    const int STRIP_H = 64;
+    // In directSrRoi mode (2x or 4x), we write the super-resolved center ROI directly into outRgbLinear (0 scratch!).
+    const int STRIP_H = directSrRoi ? (H / srScale) : 64;
     const int W2 = W * 2;
     std::vector<float> strip2x;
     std::vector<float> horizTmp;
-    if (use2x) {
+    if (use2x && !directSrRoi) {
         strip2x.resize(static_cast<size_t>((STRIP_H + 4) * 2) * W2 * 3);
         horizTmp.resize(static_cast<size_t>((STRIP_H + 4) * 2) * W * 3);
     }
 
-    const float subOffX[4] = {-0.25f, +0.25f, -0.25f, +0.25f};
-    const float subOffY[4] = {-0.25f, -0.25f, +0.25f, +0.25f};
-    const int subCount = use2x ? 4 : 1;
+    float subOffX[16], subOffY[16];
+    const int subCount = outSubScale * outSubScale;
+    for (int sy = 0; sy < outSubScale; ++sy) {
+        const float oy = (static_cast<float>(sy) + 0.5f) / static_cast<float>(outSubScale) - 0.5f;
+        for (int sx = 0; sx < outSubScale; ++sx) {
+            const float ox = (static_cast<float>(sx) + 0.5f) / static_cast<float>(outSubScale) - 0.5f;
+            subOffX[sy * outSubScale + sx] = ox;
+            subOffY[sy * outSubScale + sx] = oy;
+        }
+    }
 
-    for (int stripY0 = 0; stripY0 < H; stripY0 += STRIP_H) {
-        const int stripY1 = std::min(H, stripY0 + STRIP_H);
-        const int haloY0 = use2x ? std::max(0, stripY0 - 2) : stripY0;
-        const int haloY1 = use2x ? std::min(H, stripY1 + 2) : stripY1;
+    const int roiW = directSrRoi ? (W / srScale) : W;
+    const int roiH = directSrRoi ? (H / srScale) : H;
+    const int roiX0 = directSrRoi ? ((W - roiW) / 2) : 0;
+    const int roiX1 = roiX0 + roiW;
+    const int roiY0 = directSrRoi ? ((H - roiH) / 2) : 0;
+    const int roiY1 = roiY0 + roiH;
+
+    for (int stripY0 = roiY0; stripY0 < roiY1; stripY0 += STRIP_H) {
+        const int stripY1 = std::min(roiY1, stripY0 + STRIP_H);
+        const int haloY0 = (use2x && !directSrRoi) ? std::max(0, stripY0 - 2) : stripY0;
+        const int haloY1 = (use2x && !directSrRoi) ? std::min(H, stripY1 + 2) : stripY1;
         const int haloRows2x = (haloY1 - haloY0) * 2;
 
-        // Pass 1: Parallel Anisotropic EWA Super-Resolution + Dual-Exposure Linear Fusion into strip2x
+        // Pass 1: Parallel Anisotropic EWA Super-Resolution (2x or 4x) + Dual-Exposure Linear Fusion
         parallelFor(haloY0, haloY1, numThreads, [&](int yBegin, int yEnd) {
             for (int y = yBegin; y < yEnd; ++y) {
                 const size_t row = static_cast<size_t>(y) * W;
-                const int localY2 = (y - haloY0) * 2;
-                float* dst2xRow0 = use2x ? (strip2x.data() + static_cast<size_t>(localY2) * W2 * 3) : nullptr;
-                float* dst2xRow1 = use2x ? (strip2x.data() + static_cast<size_t>(localY2 + 1) * W2 * 3) : nullptr;
+                float* dstRows[4] = {nullptr, nullptr, nullptr, nullptr};
+                if (directSrRoi) {
+                    const int outYBase = (y - roiY0) * outSubScale;
+                    for (int sy = 0; sy < outSubScale; ++sy) {
+                        dstRows[sy] = outRgbLinear.data() + static_cast<size_t>(outYBase + sy) * W * 3;
+                    }
+                } else if (use2x) {
+                    const int localY2 = (y - haloY0) * 2;
+                    dstRows[0] = strip2x.data() + static_cast<size_t>(localY2) * W2 * 3;
+                    dstRows[1] = strip2x.data() + static_cast<size_t>(localY2 + 1) * W2 * 3;
+                }
 
-                for (int x = 0; x < W; ++x) {
+                for (int x = roiX0; x < roiX1; ++x) {
                     const size_t i3 = (row + x) * 3;
                     const float refArr[3] = {refRgb[i3 + 0], refRgb[i3 + 1], refRgb[i3 + 2]};
 
@@ -484,8 +512,8 @@ void mergeMultiFrameSuperResRgb(
                     const float inv2SigPerp2 = 0.5f / (sigPerp * sigPerp);
                     const float inv2SigPar2 = 0.5f / (sigPar * sigPar);
 
-                    // Initialize 4 sub-pixels (or 1 if 1x) in registers from reference anchor
-                    float sR[4], wR[4], sG[4], wG[4], sB[4], wB[4];
+                    // Initialize sub-pixels (1, 4, or 16) from reference anchor
+                    float sR[16], wR[16], sG[16], wG[16], sB[16], wB[16];
                     const int refCfa = phaseToCfa[((y & 1) << 1) | (x & 1)];
                     const int refMeasRgb = cfaToRgbChannel(refCfa);
 
@@ -526,7 +554,7 @@ void mergeMultiFrameSuperResRgb(
 
                                 const float baseOx = static_cast<float>(ax - x);
                                 const float baseOy = static_cast<float>(ay - y);
-                                for (int k = 0; k < 4; ++k) {
+                                for (int k = 0; k < subCount; ++k) {
                                     const float ox = baseOx - subOffX[k];
                                     const float oy = baseOy - subOffY[k];
                                     const float dPerp = ox * nx + oy * ny;
@@ -630,7 +658,7 @@ void mergeMultiFrameSuperResRgb(
                                 if (robustW < 0.01f) continue;
 
                                 if (use2x) {
-                                    for (int k = 0; k < 4; ++k) {
+                                    for (int k = 0; k < subCount; ++k) {
                                         const float ox = baseOx - subOffX[k];
                                         const float oy = baseOy - subOffY[k];
                                         const float dPerp = ox * nx + oy * ny;
@@ -656,24 +684,17 @@ void mergeMultiFrameSuperResRgb(
                     }
 
                     if (use2x) {
-                        const int hx0 = x * 2;
-                        const int hx1 = hx0 + 1;
-                        // k=0: (2x, 2y), k=1: (2x+1, 2y), k=2: (2x, 2y+1), k=3: (2x+1, 2y+1)
-                        dst2xRow0[hx0 * 3 + 0] = sR[0] / std::max(1e-5f, wR[0]);
-                        dst2xRow0[hx0 * 3 + 1] = sG[0] / std::max(1e-5f, wG[0]);
-                        dst2xRow0[hx0 * 3 + 2] = sB[0] / std::max(1e-5f, wB[0]);
-
-                        dst2xRow0[hx1 * 3 + 0] = sR[1] / std::max(1e-5f, wR[1]);
-                        dst2xRow0[hx1 * 3 + 1] = sG[1] / std::max(1e-5f, wG[1]);
-                        dst2xRow0[hx1 * 3 + 2] = sB[1] / std::max(1e-5f, wB[1]);
-
-                        dst2xRow1[hx0 * 3 + 0] = sR[2] / std::max(1e-5f, wR[2]);
-                        dst2xRow1[hx0 * 3 + 1] = sG[2] / std::max(1e-5f, wG[2]);
-                        dst2xRow1[hx0 * 3 + 2] = sB[2] / std::max(1e-5f, wB[2]);
-
-                        dst2xRow1[hx1 * 3 + 0] = sR[3] / std::max(1e-5f, wR[3]);
-                        dst2xRow1[hx1 * 3 + 1] = sG[3] / std::max(1e-5f, wG[3]);
-                        dst2xRow1[hx1 * 3 + 2] = sB[3] / std::max(1e-5f, wB[3]);
+                        const int hxBase = (x - roiX0) * outSubScale;
+                        for (int sy = 0; sy < outSubScale; ++sy) {
+                            float* dstRow = dstRows[sy];
+                            for (int sx = 0; sx < outSubScale; ++sx) {
+                                const int k = sy * outSubScale + sx;
+                                const int hx = hxBase + sx;
+                                dstRow[hx * 3 + 0] = sR[k] / std::max(1e-5f, wR[k]);
+                                dstRow[hx * 3 + 1] = sG[k] / std::max(1e-5f, wG[k]);
+                                dstRow[hx * 3 + 2] = sB[k] / std::max(1e-5f, wB[k]);
+                            }
+                        }
                     } else {
                         outRgbLinear[i3 + 0] = sR[0] / std::max(1e-5f, wR[0]);
                         outRgbLinear[i3 + 1] = sG[0] / std::max(1e-5f, wG[0]);
@@ -683,7 +704,7 @@ void mergeMultiFrameSuperResRgb(
             }
         });
 
-        if (!use2x) {
+        if (!use2x || directSrRoi) {
             continue;
         }
 
