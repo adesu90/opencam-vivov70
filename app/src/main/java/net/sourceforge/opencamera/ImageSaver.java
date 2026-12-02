@@ -1075,7 +1075,7 @@ public class ImageSaver extends Thread {
                         @Override
                         public void run() {
                             main_activity.updateGalleryIcon(finalThumb);
-                            main_activity.getPreview().showToast(null, R.string.ultra_detail_saved);
+                            main_activity.getMainUI().showTopNotification("Saved", 1400);
                         }
                     });
                 } catch (Throwable e) {

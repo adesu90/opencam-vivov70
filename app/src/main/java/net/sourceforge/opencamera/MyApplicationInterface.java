@@ -4148,7 +4148,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
             }
             return false;
         }
-        main_activity.getPreview().showToast(null, R.string.ultra_detail_processing);
+        main_activity.getMainUI().showTopNotification("Processing…", 0);
         return imageSaver.saveUltraDetailRaw(
                 nativeBatchHandle,
                 meta,

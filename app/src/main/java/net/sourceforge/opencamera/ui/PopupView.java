@@ -171,59 +171,7 @@ public class PopupView extends LinearLayout {
 
             SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
 
-            //final boolean use_expanded_menu = true;
-            final boolean use_expanded_menu = false;
-            final List<String> photo_modes = new ArrayList<>();
-            final List<MyApplicationInterface.PhotoMode> photo_mode_values = new ArrayList<>();
-            if( main_activity.supportsUltraDetail() ) {
-                photo_modes.add(getResources().getString(R.string.photo_mode_ultra_detail));
-                photo_mode_values.add(MyApplicationInterface.PhotoMode.UltraDetail);
-            }
-            if( preview.isVideo() ) {
-                // only show photo modes when in photo mode, not video mode!
-                // (photo modes not supported for photo snapshot whilst recording video)
-            }
-            else if( !photo_modes.isEmpty() ) {
-                String current_mode = null;
-                for(int i=0;i<photo_modes.size() && current_mode==null;i++) {
-                    if( photo_mode_values.get(i) == photo_mode ) {
-                        current_mode = photo_modes.get(i);
-                    }
-                }
-                if( current_mode == null ) {
-                    // applicationinterface should only report we're in a mode if it's supported, but just in case...
-                    if( MyDebug.LOG )
-                        Log.e(TAG, "can't find current mode for mode: " + photo_mode);
-                    current_mode = ""; // this will mean no photo mode is highlighted in the UI
-                }
-
-                if( use_expanded_menu ) {
-                    addRadioOptionsToPopup(sharedPreferences, photo_modes, photo_modes, getResources().getString(R.string.photo_mode), null, null, current_mode, "TEST_PHOTO_MODE", new RadioOptionsListener() {
-                        @Override
-                        public void onClick(String selected_value) {
-                            if( MyDebug.LOG )
-                                Log.d(TAG, "clicked photo mode: " + selected_value);
-
-                            changePhotoMode(photo_modes, photo_mode_values, selected_value);
-                        }
-                    });
-                }
-                else {
-                    addTitleToPopup(getResources().getString(R.string.photo_mode));
-                    if( MyDebug.LOG )
-                        Log.d(TAG, "PopupView time 6: " + (System.nanoTime() - debug_time));
-
-                    addButtonOptionsToPopup(photo_modes, -1, -1, "", current_mode, 4, "TEST_PHOTO_MODE", new ButtonOptionsPopupListener() {
-                        @Override
-                        public void onClick(String option) {
-                            if( MyDebug.LOG )
-                                Log.d(TAG, "clicked photo mode: " + option);
-
-                            changePhotoMode(photo_modes, photo_mode_values, option);
-                        }
-                    });
-                }
-            }
+            // Ultra Detail is the sole photo mode; no redundant Photo Mode row needed in popup.
             if( MyDebug.LOG )
                 Log.d(TAG, "PopupView time 7: " + (System.nanoTime() - debug_time));
 
@@ -244,7 +192,8 @@ public class PopupView extends LinearLayout {
                             SharedPreferences.Editor editor = sharedPreferences.edit();
                             editor.putString(PreferenceKeys.UltraDetailColorProfilePreferenceKey, profile_values.get(idx));
                             editor.apply();
-                            preview.showToast(null, getResources().getString(R.string.ultra_detail_color_profile_title) + ": " + option);
+                            main_activity.getMainUI().updateColorProfilePreview();
+                            main_activity.getMainUI().showTopNotification(option, 1500);
                             main_activity.getMainUI().destroyPopup();
                         }
                     }
@@ -262,7 +211,7 @@ public class PopupView extends LinearLayout {
                         SharedPreferences.Editor editor = sharedPreferences.edit();
                         editor.putBoolean(PreferenceKeys.UltraDetailSaveDngPreferenceKey, enable);
                         editor.apply();
-                        preview.showToast(null, getResources().getString(R.string.ultra_detail_dng_title) + ": " + option);
+                        main_activity.getMainUI().showTopNotification("16-bit DNG: " + (enable ? "On" : "Off"), 1500);
                         main_activity.getMainUI().destroyPopup();
                     }
                 });

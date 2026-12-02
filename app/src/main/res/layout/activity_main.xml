@@ -58,6 +58,25 @@
         android:letterSpacing="0.04"
         android:stateListAnimator="@animator/button_animation" />
 
+    <!-- Minimalist top-center floating notification pill (Processing / Saved / Color Profile) -->
+    <TextView
+        android:id="@+id/oneui_top_toast"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_alignParentTop="true"
+        android:layout_centerHorizontal="true"
+        android:background="@drawable/oneui_pill_surface"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:maxLines="1"
+        android:paddingLeft="14dp"
+        android:paddingTop="6dp"
+        android:paddingRight="14dp"
+        android:paddingBottom="6dp"
+        android:textColor="@color/oneui_text_primary"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
     <!-- OMT Live Network Streaming Status Pill -->
     <TextView
         android:id="@+id/omt_status_text"

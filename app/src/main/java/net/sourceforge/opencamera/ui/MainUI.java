@@ -125,6 +125,8 @@ public class MainUI {
     private int oneui_cached_camera_id = -1;
     private int oneui_cached_zoom_max = -1;
     private float oneui_cached_min_zoom_ratio = -1f;
+    private final android.os.Handler oneui_top_toast_handler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable oneui_top_toast_hide_runnable = null;
 
     // for testing:
     private final Map<String, View> test_ui_buttons = new Hashtable<>();
@@ -546,6 +548,16 @@ public class MainUI {
                 lp.setMargins(is_rev_land ? 0 : dp(8), top_inset + dp(2), is_rev_land ? dp(8) : 0, 0);
                 krakenIcon.setLayoutParams(lp);
                 setViewRotation(krakenIcon, ui_rotation);
+            }
+
+            View topToast = main_activity.findViewById(R.id.oneui_top_toast);
+            if (topToast != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) topToast.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                lp.setMargins(0, top_inset + dp(52), 0, 0);
+                topToast.setLayoutParams(lp);
             }
 
             View omtStatus = main_activity.findViewById(R.id.omt_status_text);
@@ -997,6 +1009,7 @@ public class MainUI {
             syncFocusSliderPosition();
             updateExposureButtonStyle();
             updateOneUiFlashIcon();
+            updateColorProfilePreview();
         }
 
         // -------- POPUP SHEET POSITIONING (anchored above bottom-right 4-dot button) --------
@@ -1115,54 +1128,106 @@ public class MainUI {
                 sb.append(" · M");
             }
         } else {
-            MyApplicationInterface.PhotoMode mode = main_activity.getApplicationInterface().getPhotoMode();
-            switch (mode) {
-                case HDR:
-                case X_HDR:
-                    sb.append("HDR");
-                    break;
-                case DRO:
-                    sb.append("DRO");
-                    break;
-                case NoiseReduction:
-                    sb.append("NR");
-                    break;
-                case UltraDetail:
-                    sb.append("ULTRA");
-                    break;
-                case Panorama:
-                    sb.append("PANO");
-                    break;
-                case FastBurst:
-                    sb.append("BURST");
-                    break;
-                case ExpoBracketing:
-                    sb.append("AEB");
-                    break;
-                case FocusBracketing:
-                    sb.append("FOCUS");
-                    break;
-                case X_Night:
-                    sb.append("NIGHT");
-                    break;
-                case X_Bokeh:
-                    sb.append("PORTRAIT");
-                    break;
-                default:
-                    sb.append("PHOTO");
-                    break;
-            }
-            if (main_activity.getApplicationInterface().getRawPref() == ApplicationInterface.RawPref.RAWPREF_JPEG_DNG) {
-                sb.append(" · RAW");
-            }
-            if (preview.getCameraController() != null && preview.getCameraController().isManualISO()) {
-                sb.append(" · ISO ").append(preview.getCameraController().getISO());
-                if (preview.supportsExposureTime()) {
-                    sb.append(" · ").append(formatShutterSpeedLabel(preview.getCameraController().getExposureTime()));
-                }
-            }
+            // Ultra Detail is the single photo mode; hide the top-left ULTRA badge for a clean viewfinder
+            pill.setVisibility(View.GONE);
+            return;
+        }
+        if (!inImmersiveMode() && show_gui_photo && show_gui_video) {
+            pill.setVisibility(View.VISIBLE);
         }
         pill.setText(sb.toString());
+    }
+
+    /** Shows a minimalist semi-transparent text pill centered below the top bar (no icon). */
+    public void showTopNotification(final String message, final long durationMs) {
+        main_activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                final TextView toast = main_activity.findViewById(R.id.oneui_top_toast);
+                if (toast == null || message == null || message.isEmpty()) return;
+                if (oneui_top_toast_hide_runnable != null) {
+                    oneui_top_toast_handler.removeCallbacks(oneui_top_toast_hide_runnable);
+                    oneui_top_toast_hide_runnable = null;
+                }
+                toast.animate().cancel();
+                toast.setText(message);
+                if (toast.getVisibility() != View.VISIBLE) {
+                    toast.setAlpha(0f);
+                    toast.setVisibility(View.VISIBLE);
+                }
+                toast.animate().alpha(1f).setDuration(120).start();
+                if (durationMs > 0) {
+                    oneui_top_toast_hide_runnable = new Runnable() {
+                        @Override
+                        public void run() {
+                            toast.animate().alpha(0f).setDuration(220).withEndAction(new Runnable() {
+                                @Override
+                                public void run() {
+                                    toast.setVisibility(View.GONE);
+                                }
+                            }).start();
+                        }
+                    };
+                    oneui_top_toast_handler.postDelayed(oneui_top_toast_hide_runnable, durationMs);
+                }
+            }
+        });
+    }
+
+    /** Applies a real-time GPU ColorMatrix filter to the live TextureView viewfinder matching the active Film Profile. */
+    public void updateColorProfilePreview() {
+        Preview preview = main_activity.getPreview();
+        if (preview == null || preview.getView() == null) return;
+        View pv = preview.getView();
+        if (!(pv instanceof android.view.TextureView)) return;
+        android.view.TextureView tv = (android.view.TextureView) pv;
+
+        if (preview.isVideo()) {
+            tv.setLayerPaint(null);
+            return;
+        }
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        String profile = prefs.getString(PreferenceKeys.UltraDetailColorProfilePreferenceKey, "sony_standard");
+        if (profile == null || "sony_standard".equals(profile)) {
+            tv.setLayerPaint(null);
+            return;
+        }
+        android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
+        if ("monochrome".equals(profile)) {
+            // Leica Monochrom / Acros orange-filter B&W + crisp silver contrast
+            float c = 1.12f;
+            float b = -10f;
+            cm.set(new float[] {
+                    0.36f * c, 0.56f * c, 0.08f * c, 0, b,
+                    0.36f * c, 0.56f * c, 0.08f * c, 0, b,
+                    0.36f * c, 0.56f * c, 0.08f * c, 0, b,
+                    0,         0,         0,         1, 0
+            });
+        } else if ("classic_chrome".equals(profile)) {
+            // Fujifilm Classic Chrome: restrained saturation + cool documentary depth
+            cm.setSaturation(0.78f);
+            android.graphics.ColorMatrix tone = new android.graphics.ColorMatrix(new float[] {
+                    1.02f, 0,     0,     0, -5f,
+                    0,     1.04f, 0,     0, -5f,
+                    0,     0,     1.07f, 0, -4f,
+                    0,     0,     0,     1,  0
+            });
+            cm.postConcat(tone);
+        } else if ("rich_warm".equals(profile)) {
+            // Kodak Portra / Golden-Hour: creamy warm golden tint + open shadows
+            cm.set(new float[] {
+                    1.07f, 0,     0,     0, 5f,
+                    0,     1.02f, 0,     0, 3f,
+                    0,     0,     0.91f, 0, 2f,
+                    0,     0,     0,     1, 0
+            });
+        } else {
+            tv.setLayerPaint(null);
+            return;
+        }
+        android.graphics.Paint paint = new android.graphics.Paint();
+        paint.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm));
+        tv.setLayerPaint(paint);
     }
 
     /** Closes the dedicated Video Size & FPS popover if open. */
@@ -1671,14 +1736,21 @@ public class MainUI {
             float extraScale = (desiredSensor > hwMaxCur * 1.05f) ? Math.min(2.5f, desiredSensor / hwMaxCur) : 1.0f;
             applyExtraPreviewZoomScale(preview, extraScale);
 
-            // Keep selected highlight aligned with either user's tapped preset or current lens zoom
-            float curEff = getEffectiveZoomRatio();
-            if (Math.abs(oneui_selected_effective_zoom - curEff) < 0.25f
-                    || oneui_selected_effective_zoom > curEff * 1.15f) {
+            // Keep selected highlight aligned with user's tapped preset:
+            // - While a lens switch is still in flight (oneui_pending_zoom_cam_id >= 0), keep the tapped preset!
+            // - Once switched, only allow selected > curEff when on 50x (hardware Tele maxed at ~30x).
+            if (oneui_pending_zoom_cam_id >= 0 && curCamId != oneui_pending_zoom_cam_id) {
                 updateZoomPresetSelection(oneui_selected_effective_zoom);
             } else {
-                oneui_selected_effective_zoom = curEff;
-                updateZoomPresetSelection(curEff);
+                float curEff = getEffectiveZoomRatio();
+                boolean isExtraTeleZoom = (oneui_selected_effective_zoom > curEff * 1.15f
+                        && preview.supportsZoom() && preview.getZoomRatio() >= 9.5f);
+                if (Math.abs(oneui_selected_effective_zoom - curEff) < 0.25f || isExtraTeleZoom) {
+                    updateZoomPresetSelection(oneui_selected_effective_zoom);
+                } else {
+                    oneui_selected_effective_zoom = curEff;
+                    updateZoomPresetSelection(curEff);
+                }
             }
             return;
         }
@@ -3327,7 +3399,7 @@ public class MainUI {
                 }
                 View statusPill = main_activity.findViewById(R.id.oneui_status_pill);
                 if (statusPill != null) {
-                    statusPill.setVisibility(visibility);
+                    statusPill.setVisibility(main_activity.getPreview().isVideo() ? visibility : View.GONE);
                 }
                 View topScrim = main_activity.findViewById(R.id.oneui_top_scrim);
                 if (topScrim != null) {
@@ -3478,7 +3550,7 @@ public class MainUI {
                 }
                 View statusPill = main_activity.findViewById(R.id.oneui_status_pill);
                 if (statusPill != null) {
-                    statusPill.setVisibility(visibility_video);
+                    statusPill.setVisibility(main_activity.getPreview().isVideo() ? visibility_video : View.GONE);
                 }
                 View topScrim = main_activity.findViewById(R.id.oneui_top_scrim);
                 if (topScrim != null) {

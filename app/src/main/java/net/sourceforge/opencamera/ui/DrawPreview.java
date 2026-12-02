@@ -667,7 +667,7 @@ public class DrawPreview {
         last_current_time_time = 0;
         text_bounds_time = null;
 
-        show_camera_id_pref = main_activity.isMultiCam() && sharedPreferences.getBoolean(PreferenceKeys.ShowCameraIDPreferenceKey, true);
+        show_camera_id_pref = false;
         //show_camera_id_pref = true; // test
         show_free_memory_pref = false;
         show_iso_pref = false;
