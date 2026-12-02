@@ -3,15 +3,19 @@ package net.sourceforge.opencamera;
 import android.Manifest;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.preference.PreferenceManager;
+import android.provider.Settings;
 import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import android.util.Log;
 
-/** Android 6+ permission handling:
+/** Android 6+ permission handling (updated for Android 13-16 / OriginOS 6):
  */
 public class PermissionHandler {
     private static final String TAG = "PermissionHandler";
@@ -22,15 +26,17 @@ public class PermissionHandler {
     final private static int MY_PERMISSIONS_REQUEST_STORAGE = 1;
     final private static int MY_PERMISSIONS_REQUEST_RECORD_AUDIO = 2;
     final private static int MY_PERMISSIONS_REQUEST_LOCATION = 3;
+    final private static int MY_PERMISSIONS_REQUEST_POST_NOTIFICATIONS = 4;
 
     private boolean camera_denied; // whether the user requested to deny a camera permission
     private long camera_denied_time_ms; // if denied, the time when this occurred
-    private boolean storage_denied; // whether the user requested to deny a camera permission
+    private boolean storage_denied; // whether the user requested to deny a storage permission
     private long storage_denied_time_ms; // if denied, the time when this occurred
-    private boolean audio_denied; // whether the user requested to deny a camera permission
+    private boolean audio_denied; // whether the user requested to deny an audio permission
     private long audio_denied_time_ms; // if denied, the time when this occurred
-    private boolean location_denied; // whether the user requested to deny a camera permission
+    private boolean location_denied; // whether the user requested to deny a location permission
     private long location_denied_time_ms; // if denied, the time when this occurred
+    private boolean notifications_requested_this_session; // avoid nagging user for optional notification permission
     // In some cases there can be a problem if the user denies a permission, we then get an onResume()
     // (since application goes into background when showing system UI to request permission) at which
     // point we try to request permission again! This would happen for camera and storage permissions.
@@ -86,6 +92,16 @@ public class PermissionHandler {
                     Log.d(TAG, "display rationale for location permission");
                 permissions = new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION};
                 message_id = R.string.permission_rationale_location;
+                break;
+            case MY_PERMISSIONS_REQUEST_POST_NOTIFICATIONS:
+                if (MyDebug.LOG)
+                    Log.d(TAG, "display rationale for notification permission");
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    permissions = new String[]{Manifest.permission.POST_NOTIFICATIONS};
+                    message_id = R.string.permission_rationale_notifications;
+                } else {
+                    ok = false;
+                }
                 break;
             default:
                 if (MyDebug.LOG)
@@ -229,6 +245,68 @@ public class PermissionHandler {
         }
     }
 
+    /**
+     * Request POST_NOTIFICATIONS on Android 13+ (including OriginOS 6 / Android 16)
+     * so active OMT streaming foreground notifications remain visible.
+     * Non-blocking and requested at most once per session.
+     */
+    void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(main_activity, Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        if (notifications_requested_this_session || main_activity.is_test) {
+            return;
+        }
+        notifications_requested_this_session = true;
+        if (ActivityCompat.shouldShowRequestPermissionRationale(main_activity, Manifest.permission.POST_NOTIFICATIONS)) {
+            showRequestPermissionRationale(MY_PERMISSIONS_REQUEST_POST_NOTIFICATIONS);
+        } else {
+            if (MyDebug.LOG)
+                Log.d(TAG, "requesting POST_NOTIFICATIONS permission...");
+            ActivityCompat.requestPermissions(
+                    main_activity,
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                    MY_PERMISSIONS_REQUEST_POST_NOTIFICATIONS
+            );
+        }
+    }
+
+    /**
+     * On Android 11-16 / OriginOS 6, once a permission is denied twice the system stops showing
+     * the runtime prompt. Guide the user directly to App Settings so they aren't left stuck.
+     */
+    private void showPermanentlyDeniedDialog(int message_id) {
+        if (main_activity.is_test || main_activity.isFinishing()) {
+            return;
+        }
+        new AlertDialog.Builder(main_activity)
+                .setTitle(R.string.permission_rationale_title)
+                .setMessage(message_id)
+                .setIcon(android.R.drawable.ic_dialog_alert)
+                .setPositiveButton(R.string.permission_open_settings, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        openAppSettings();
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    void openAppSettings() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.fromParts("package", main_activity.getPackageName(), null));
+            main_activity.startActivity(intent);
+        } catch (Exception e) {
+            MyDebug.logStackTrace(TAG, "failed to open app settings", e);
+        }
+    }
+
     public void onRequestPermissionsResult(int requestCode, @NonNull int[] grantResults) {
         if( MyDebug.LOG )
             Log.d(TAG, "onRequestPermissionsResult: requestCode " + requestCode);
@@ -255,6 +333,9 @@ public class PermissionHandler {
                         Log.d(TAG, "camera permission denied");
                     camera_denied = true;
                     camera_denied_time_ms = System.currentTimeMillis();
+                    if (!ActivityCompat.shouldShowRequestPermissionRationale(main_activity, Manifest.permission.CAMERA)) {
+                        showPermanentlyDeniedDialog(R.string.permission_permanently_denied_camera);
+                    }
                     // permission denied, boo! Disable the
                     // functionality that depends on this permission.
                     // Open Camera doesn't need to do anything: the camera will remain closed
@@ -299,6 +380,9 @@ public class PermissionHandler {
                         Log.d(TAG, "record audio permission denied");
                     audio_denied = true;
                     audio_denied_time_ms = System.currentTimeMillis();
+                    if (!ActivityCompat.shouldShowRequestPermissionRationale(main_activity, Manifest.permission.RECORD_AUDIO)) {
+                        showPermanentlyDeniedDialog(R.string.permission_permanently_denied_record_audio);
+                    }
                     // permission denied, boo! Disable the
                     // functionality that depends on this permission.
                     // no need to do anything
@@ -337,10 +421,27 @@ public class PermissionHandler {
                     if( MyDebug.LOG )
                         Log.d(TAG, "location permission not available, so switch location off");
                     main_activity.getPreview().showToast(null, R.string.permission_location_not_available);
+                    if (!ActivityCompat.shouldShowRequestPermissionRationale(main_activity, Manifest.permission.ACCESS_FINE_LOCATION)
+                            && !ActivityCompat.shouldShowRequestPermissionRationale(main_activity, Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                        showPermanentlyDeniedDialog(R.string.permission_permanently_denied_location);
+                    }
                     SharedPreferences settings = PreferenceManager.getDefaultSharedPreferences(main_activity);
                     SharedPreferences.Editor editor = settings.edit();
                     editor.putBoolean(PreferenceKeys.LocationPreferenceKey, false);
                     editor.apply();
+                }
+                return;
+            }
+            case MY_PERMISSIONS_REQUEST_POST_NOTIFICATIONS:
+            {
+                if( grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED ) {
+                    if( MyDebug.LOG )
+                        Log.d(TAG, "notification permission granted");
+                }
+                else {
+                    if( MyDebug.LOG )
+                        Log.d(TAG, "notification permission denied");
                 }
                 return;
             }

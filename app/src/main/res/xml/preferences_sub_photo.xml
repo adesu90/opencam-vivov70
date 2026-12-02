@@ -44,6 +44,15 @@
         android:defaultValue="preference_image_format_jpeg"
         />
 
+    <ListPreference
+        android:key="preference_ultra_detail_frames"
+        android:title="@string/preference_ultra_detail_frames"
+        android:summary="@string/preference_ultra_detail_frames_summary"
+        android:entries="@array/preference_ultra_detail_frames_entries"
+        android:entryValues="@array/preference_ultra_detail_frames_values"
+        android:defaultValue="12"
+        />
+
     <!--  if we move this to another PreferenceGroup, we should update code to remove this Preference -->
     <ListPreference
         android:key="preference_raw"

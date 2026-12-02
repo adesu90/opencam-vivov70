@@ -77,6 +77,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
         FocusBracketing, // take multiple focus bracketed images, without combining to a single image
         FastBurst,
         NoiseReduction,
+        UltraDetail,
         Panorama,
         // camera vendor extensions:
         X_Auto,
@@ -511,13 +512,12 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public String getSceneModePref() {
-        return sharedPreferences.getString(PreferenceKeys.SceneModePreferenceKey, CameraController.SCENE_MODE_DEFAULT);
+        return CameraController.SCENE_MODE_DEFAULT;
     }
 
     @Override
     public String getColorEffectPref() {
-        return sharedPreferences.getString(PreferenceKeys.ColorEffectPreferenceKey,
-                CameraController.COLOR_EFFECT_DEFAULT);
+        return CameraController.COLOR_EFFECT_DEFAULT;
     }
 
     @Override
@@ -951,6 +951,16 @@ public class MyApplicationInterface extends BasicApplicationInterface {
                 return CameraController.TonemapProfile.TONEMAPPROFILE_JTLOG2;
         }
         return CameraController.TonemapProfile.TONEMAPPROFILE_OFF;
+    }
+
+    @Override
+    public String getVideoDynamicRangePref() {
+        return sharedPreferences.getString(PreferenceKeys.VideoDynamicRangePreferenceKey, "off");
+    }
+
+    @Override
+    public String getVideoColorSpacePref() {
+        return sharedPreferences.getString(PreferenceKeys.VideoColorSpacePreferenceKey, "auto");
     }
 
     @Override
@@ -1609,6 +1619,15 @@ public class MyApplicationInterface extends BasicApplicationInterface {
         // even if the queue isn't full, we may apply additional limits
         int n_images_to_save = imageSaver.getNImagesToSave();
         PhotoMode photo_mode = getPhotoMode();
+        if (photo_mode == PhotoMode.UltraDetail) {
+            // Allow up to 2 Ultra Detail RAW bursts queued in background without blocking
+            if (n_images_to_save >= 2) {
+                if (MyDebug.LOG)
+                    Log.d(TAG, "canTakeNewPhoto: no, already 2 ultra detail bursts pending");
+                return false;
+            }
+            return true;
+        }
         if (photo_mode == PhotoMode.FastBurst || photo_mode == PhotoMode.Panorama) {
             // only allow one fast burst at a time, so require queue to be empty
             if (n_images_to_save > 0) {
@@ -1758,7 +1777,8 @@ public class MyApplicationInterface extends BasicApplicationInterface {
     @Override
     public boolean isCameraBurstPref() {
         PhotoMode photo_mode = getPhotoMode();
-        return photo_mode == PhotoMode.FastBurst || photo_mode == PhotoMode.NoiseReduction;
+        return photo_mode == PhotoMode.FastBurst || photo_mode == PhotoMode.NoiseReduction
+                || photo_mode == PhotoMode.UltraDetail;
     }
 
     @Override
@@ -1782,6 +1802,24 @@ public class MyApplicationInterface extends BasicApplicationInterface {
     public boolean getBurstForNoiseReduction() {
         PhotoMode photo_mode = getPhotoMode();
         return photo_mode == PhotoMode.NoiseReduction;
+    }
+
+    @Override
+    public boolean isUltraDetailRawPref() {
+        if (main_activity.getPreview() != null && main_activity.getPreview().isVideo())
+            return false;
+        return getPhotoMode() == PhotoMode.UltraDetail;
+    }
+
+    @Override
+    public int getUltraDetailFramesPref() {
+        String s = sharedPreferences.getString(PreferenceKeys.UltraDetailFramesPreferenceKey, "12");
+        try {
+            int n = Integer.parseInt(s);
+            return Math.max(8, Math.min(16, n));
+        } catch (NumberFormatException e) {
+            return 12;
+        }
     }
 
     public void setNRMode(String nr_mode) {
@@ -1949,6 +1987,9 @@ public class MyApplicationInterface extends BasicApplicationInterface {
         boolean noise_reduction = photo_mode_pref.equals("preference_photo_mode_noise_reduction");
         if (noise_reduction && main_activity.supportsNoiseReduction())
             return PhotoMode.NoiseReduction;
+        boolean ultra_detail = photo_mode_pref.equals("preference_photo_mode_ultra_detail");
+        if (ultra_detail && !main_activity.getPreview().isVideo() && main_activity.supportsUltraDetail())
+            return PhotoMode.UltraDetail;
         boolean panorama = photo_mode_pref.equals("preference_photo_mode_panorama");
         if (panorama && !main_activity.getPreview().isVideo() && main_activity.supportsPanorama())
             return PhotoMode.Panorama;
@@ -2367,6 +2408,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public void startingVideo() {
+        main_activity.setSustainedPerformanceModeEnabled(true);
         if (sharedPreferences.getBoolean(PreferenceKeys.LockVideoPreferenceKey, false)) {
             main_activity.lockScreen();
         }
@@ -2720,6 +2762,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
     public void stoppingVideo() {
         if (MyDebug.LOG)
             Log.d(TAG, "stoppingVideo()");
+        main_activity.setSustainedPerformanceModeEnabled(false);
         main_activity.unlockScreen();
         ImageButton view = main_activity.findViewById(R.id.take_photo);
         view.setImageResource(R.drawable.take_video_selector);
@@ -3591,18 +3634,27 @@ public class MyApplicationInterface extends BasicApplicationInterface {
             text_bounds.top += location_y - padding;
             text_bounds.bottom += location_y + padding;
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            paint.setFontFeatureSettings("tnum");
+        }
         if (shadow == Shadow.SHADOW_BACKGROUND) {
             paint.setColor(background);
-            paint.setAlpha(64);
-            canvas.drawRect(text_bounds, paint);
+            paint.setAlpha(110);
+            float radius = 7.0f * scale;
+            android.graphics.RectF pill = new android.graphics.RectF(
+                    text_bounds.left - 4.0f * scale,
+                    text_bounds.top - 1.5f * scale,
+                    text_bounds.right + 4.0f * scale,
+                    text_bounds.bottom + 1.5f * scale);
+            canvas.drawRoundRect(pill, radius, radius, paint);
             paint.setAlpha(255);
         }
         paint.setColor(foreground);
         if (shadow == Shadow.SHADOW_OUTLINE) {
             // noinspection PointlessArithmeticExpression
-            float shadow_radius = (1.0f * scale + 0.5f); // convert pt to pixels
+            float shadow_radius = (1.2f * scale + 0.5f); // convert pt to pixels
             shadow_radius = Math.max(shadow_radius, 1.0f);
-            paint.setShadowLayer(shadow_radius, 0.0f, 0.0f, background);
+            paint.setShadowLayer(shadow_radius, 0.0f, 0.5f * scale, 0x99000000);
         }
         canvas.drawText(text, location_x, location_y, paint);
         if (shadow == Shadow.SHADOW_OUTLINE) {
@@ -4085,6 +4137,24 @@ public class MyApplicationInterface extends BasicApplicationInterface {
         if (MyDebug.LOG)
             Log.d(TAG, "onRawPictureTaken complete");
         return success;
+    }
+
+    @Override
+    public boolean onUltraRawBurstCaptured(long nativeBatchHandle,
+            net.sourceforge.opencamera.ultraraw.UltraRawMetadata meta, Date current_date) {
+        if (nativeBatchHandle == 0L || meta == null) {
+            if (nativeBatchHandle != 0L) {
+                net.sourceforge.opencamera.ultraraw.UltraRawProcessor.releaseBatch(nativeBatchHandle);
+            }
+            return false;
+        }
+        main_activity.getPreview().showToast(null, R.string.ultra_detail_processing);
+        return imageSaver.saveUltraDetailRaw(
+                nativeBatchHandle,
+                meta,
+                current_date,
+                getGeotaggingPref(),
+                getLocation());
     }
 
     @Override

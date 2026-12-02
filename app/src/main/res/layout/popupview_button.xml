@@ -1,11 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Generic xml for use with creating a Button for PopupView.
-    Used in several places, so customisations should be done programatically in code.
-    Important not to create TextViews dynamically in code, due to Google Play emoji policy...
-    -->
 <Button
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/button"
-    android:layout_width="fill_parent"
+    android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    />
+    android:layout_marginLeft="2dp"
+    android:layout_marginTop="2dp"
+    android:layout_marginRight="2dp"
+    android:layout_marginBottom="4dp"
+    android:background="@drawable/oneui_popup_option_normal"
+    android:fontFeatureSettings="tnum"
+    android:minHeight="32dp"
+    android:textAllCaps="false"
+    android:textColor="@color/oneui_text_primary"
+    android:textSize="12sp"
+    android:textStyle="normal" />

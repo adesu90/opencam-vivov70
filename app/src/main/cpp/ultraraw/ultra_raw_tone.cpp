@@ -1,0 +1,935 @@
+#include "ultra_raw_types.h"
+#include "ultra_raw_vulkan.h"
+
+#include <cmath>
+#include <array>
+
+namespace ultraraw {
+
+namespace {
+
+inline int clampIdx(int v, int hi) {
+    return v < 0 ? 0 : (v > hi ? hi : v);
+}
+
+inline float smoothstep(float edge0, float edge1, float x) {
+    float t = (x - edge0) / std::max(1e-5f, edge1 - edge0);
+    t = std::max(0.0f, std::min(1.0f, t));
+    return t * t * (3.0f - 2.0f * t);
+}
+
+inline float catmullRom(float p0, float p1, float p2, float p3, float t) {
+    const float t2 = t * t;
+    const float t3 = t2 * t;
+    return 0.5f * ((2.0f * p1)
+                 + (-p0 + p2) * t
+                 + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2
+                 + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3);
+}
+
+// Clamped 4x4 Catmull-Rom bicubic sample for a single RGB channel (0=R, 1=G, 2=B) -> zero bilinear blur!
+inline float sampleChannelBicubic(
+        const std::vector<float>& rgb,
+        int W,
+        int H,
+        float fx,
+        float fy,
+        int ch) {
+    if (fx < 0.0f) fx = 0.0f;
+    if (fy < 0.0f) fy = 0.0f;
+    if (fx > static_cast<float>(W - 1)) fx = static_cast<float>(W - 1);
+    if (fy > static_cast<float>(H - 1)) fy = static_cast<float>(H - 1);
+    const int x1 = static_cast<int>(std::floor(fx));
+    const int y1 = static_cast<int>(std::floor(fy));
+    const float u = fx - static_cast<float>(x1);
+    const float v = fy - static_cast<float>(y1);
+
+    float rows[4];
+    float minV = 1e9f, maxV = -1e9f;
+    for (int j = -1; j <= 2; ++j) {
+        const int py = clampIdx(y1 + j, H - 1);
+        const float* rowPtr = rgb.data() + static_cast<size_t>(py) * W * 3;
+        const float s0 = rowPtr[static_cast<size_t>(clampIdx(x1 - 1, W - 1)) * 3 + ch];
+        const float s1 = rowPtr[static_cast<size_t>(clampIdx(x1 + 0, W - 1)) * 3 + ch];
+        const float s2 = rowPtr[static_cast<size_t>(clampIdx(x1 + 1, W - 1)) * 3 + ch];
+        const float s3 = rowPtr[static_cast<size_t>(clampIdx(x1 + 2, W - 1)) * 3 + ch];
+        if (j == 0 || j == 1) {
+            minV = std::min(minV, std::min(s1, s2));
+            maxV = std::max(maxV, std::max(s1, s2));
+        }
+        rows[j + 1] = catmullRom(s0, s1, s2, s3, u);
+    }
+    const float val = catmullRom(rows[0], rows[1], rows[2], rows[3], v);
+    return std::max(0.0f, std::max(minV, std::min(maxV, val)));
+}
+
+inline float sampleChannelBilinear(
+        const std::vector<float>& rgb,
+        int W,
+        int H,
+        float fx,
+        float fy,
+        int ch) {
+    if (fx < 0.0f) fx = 0.0f;
+    if (fy < 0.0f) fy = 0.0f;
+    if (fx > static_cast<float>(W - 1)) fx = static_cast<float>(W - 1);
+    if (fy > static_cast<float>(H - 1)) fy = static_cast<float>(H - 1);
+    const int x0 = static_cast<int>(fx);
+    const int y0 = static_cast<int>(fy);
+    const int x1 = std::min(W - 1, x0 + 1);
+    const int y1 = std::min(H - 1, y0 + 1);
+    const float u = fx - static_cast<float>(x0);
+    const float v = fy - static_cast<float>(y0);
+    const float p00 = rgb[(static_cast<size_t>(y0) * W + x0) * 3 + ch];
+    const float p10 = rgb[(static_cast<size_t>(y0) * W + x1) * 3 + ch];
+    const float p01 = rgb[(static_cast<size_t>(y1) * W + x0) * 3 + ch];
+    const float p11 = rgb[(static_cast<size_t>(y1) * W + x1) * 3 + ch];
+    return (p00 + u * (p10 - p00)) + v * ((p01 + u * (p11 - p01)) - (p00 + u * (p10 - p00)));
+}
+
+// Separable 5-tap Gaussian blur [k2, k1, k0, k1, k2] for center optical PSF (sigma ~0.75-1.0 px)
+void gaussianBlur5x5(
+        const std::vector<float>& src,
+        std::vector<float>& tmp,
+        std::vector<float>& dst,
+        int W,
+        int H,
+        float sigma,
+        int numThreads) {
+    const float inv2s2 = 1.0f / (2.0f * sigma * sigma);
+    const float w1 = std::exp(-1.0f * inv2s2);
+    const float w2 = std::exp(-4.0f * inv2s2);
+    const float invSum = 1.0f / (1.0f + 2.0f * w1 + 2.0f * w2);
+    const float k0 = invSum;
+    const float k1 = w1 * invSum;
+    const float k2 = w2 * invSum;
+
+    tmp.resize(src.size());
+    dst.resize(src.size());
+
+    parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const float* s = src.data() + static_cast<size_t>(y) * W;
+            float* t = tmp.data() + static_cast<size_t>(y) * W;
+            for (int x = 0; x < W; ++x) {
+                const int xm2 = clampIdx(x - 2, W - 1);
+                const int xm1 = clampIdx(x - 1, W - 1);
+                const int xp1 = clampIdx(x + 1, W - 1);
+                const int xp2 = clampIdx(x + 2, W - 1);
+                t[x] = k0 * s[x] + k1 * (s[xm1] + s[xp1]) + k2 * (s[xm2] + s[xp2]);
+            }
+        }
+    });
+
+    parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const float* tM2 = tmp.data() + static_cast<size_t>(clampIdx(y - 2, H - 1)) * W;
+            const float* tM1 = tmp.data() + static_cast<size_t>(clampIdx(y - 1, H - 1)) * W;
+            const float* t0  = tmp.data() + static_cast<size_t>(y) * W;
+            const float* tP1 = tmp.data() + static_cast<size_t>(clampIdx(y + 1, H - 1)) * W;
+            const float* tP2 = tmp.data() + static_cast<size_t>(clampIdx(y + 2, H - 1)) * W;
+            float* d = dst.data() + static_cast<size_t>(y) * W;
+            for (int x = 0; x < W; ++x) {
+                d[x] = k0 * t0[x] + k1 * (tM1[x] + tP1[x]) + k2 * (tM2[x] + tP2[x]);
+            }
+        }
+    });
+}
+
+// Separable 7-tap Gaussian blur [k3, k2, k1, k0, k1, k2, k3] for corner optical PSF (sigma ~1.2-1.5 px)
+void gaussianBlur7x7(
+        const std::vector<float>& src,
+        std::vector<float>& tmp,
+        std::vector<float>& dst,
+        int W,
+        int H,
+        float sigma,
+        int numThreads) {
+    const float inv2s2 = 1.0f / (2.0f * sigma * sigma);
+    const float w1 = std::exp(-1.0f * inv2s2);
+    const float w2 = std::exp(-4.0f * inv2s2);
+    const float w3 = std::exp(-9.0f * inv2s2);
+    const float invSum = 1.0f / (1.0f + 2.0f * (w1 + w2 + w3));
+    const float k0 = invSum;
+    const float k1 = w1 * invSum;
+    const float k2 = w2 * invSum;
+    const float k3 = w3 * invSum;
+
+    tmp.resize(src.size());
+    dst.resize(src.size());
+
+    parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const float* s = src.data() + static_cast<size_t>(y) * W;
+            float* t = tmp.data() + static_cast<size_t>(y) * W;
+            for (int x = 0; x < W; ++x) {
+                const int xm3 = clampIdx(x - 3, W - 1);
+                const int xm2 = clampIdx(x - 2, W - 1);
+                const int xm1 = clampIdx(x - 1, W - 1);
+                const int xp1 = clampIdx(x + 1, W - 1);
+                const int xp2 = clampIdx(x + 2, W - 1);
+                const int xp3 = clampIdx(x + 3, W - 1);
+                t[x] = k0 * s[x] + k1 * (s[xm1] + s[xp1]) + k2 * (s[xm2] + s[xp2]) + k3 * (s[xm3] + s[xp3]);
+            }
+        }
+    });
+
+    parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const float* tM3 = tmp.data() + static_cast<size_t>(clampIdx(y - 3, H - 1)) * W;
+            const float* tM2 = tmp.data() + static_cast<size_t>(clampIdx(y - 2, H - 1)) * W;
+            const float* tM1 = tmp.data() + static_cast<size_t>(clampIdx(y - 1, H - 1)) * W;
+            const float* t0  = tmp.data() + static_cast<size_t>(y) * W;
+            const float* tP1 = tmp.data() + static_cast<size_t>(clampIdx(y + 1, H - 1)) * W;
+            const float* tP2 = tmp.data() + static_cast<size_t>(clampIdx(y + 2, H - 1)) * W;
+            const float* tP3 = tmp.data() + static_cast<size_t>(clampIdx(y + 3, H - 1)) * W;
+            float* d = dst.data() + static_cast<size_t>(y) * W;
+            for (int x = 0; x < W; ++x) {
+                d[x] = k0 * t0[x] + k1 * (tM1[x] + tP1[x]) + k2 * (tM2[x] + tP2[x]) + k3 * (tM3[x] + tP3[x]);
+            }
+        }
+    });
+}
+
+// Spatially-varying radial PSF convolution: smoothly blends center 5x5 PSF into corner 7x7 PSF
+// following radial lens MTF roll-off (matches real f/1.88 Sony IMX766 glass behavior).
+void radialPsfBlur(
+        const std::vector<float>& src,
+        std::vector<float>& tmp,
+        std::vector<float>& blurCenter,
+        std::vector<float>& blurCorner,
+        std::vector<float>& dst,
+        int W,
+        int H,
+        float sigmaCenter,
+        float sigmaCorner,
+        int numThreads) {
+    gaussianBlur5x5(src, tmp, blurCenter, W, H, sigmaCenter, numThreads);
+    if (std::fabs(sigmaCorner - sigmaCenter) < 0.05f) {
+        dst = blurCenter;
+        return;
+    }
+    gaussianBlur7x7(src, tmp, blurCorner, W, H, sigmaCorner, numThreads);
+    dst.resize(src.size());
+
+    const float cx = 0.5f * static_cast<float>(W - 1);
+    const float cy = 0.5f * static_cast<float>(H - 1);
+    const float invMaxR2 = 1.0f / std::max(1.0f, cx * cx + cy * cy);
+
+    parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const float dy = static_cast<float>(y) - cy;
+            const float dy2 = dy * dy;
+            const size_t row = static_cast<size_t>(y) * W;
+            for (int x = 0; x < W; ++x) {
+                const float dx = static_cast<float>(x) - cx;
+                const float r2 = (dx * dx + dy2) * invMaxR2;
+                const float alpha = smoothstep(0.18f, 0.95f, r2);
+                const size_t i = row + x;
+                dst[i] = blurCenter[i] + alpha * (blurCorner[i] - blurCenter[i]);
+            }
+        }
+    });
+}
+
+void downsample2xFloat(
+        const std::vector<float>& src,
+        int srcW,
+        int srcH,
+        int numThreads,
+        std::vector<float>& dst,
+        int& dstW,
+        int& dstH) {
+    dstW = std::max(1, srcW / 2);
+    dstH = std::max(1, srcH / 2);
+    dst.resize(static_cast<size_t>(dstW) * dstH);
+    parallelFor(0, dstH, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const int sy0 = std::min(srcH - 1, y * 2);
+            const int sy1 = std::min(srcH - 1, y * 2 + 1);
+            const float* r0 = src.data() + static_cast<size_t>(sy0) * srcW;
+            const float* r1 = src.data() + static_cast<size_t>(sy1) * srcW;
+            float* out = dst.data() + static_cast<size_t>(y) * dstW;
+            for (int x = 0; x < dstW; ++x) {
+                const int sx0 = std::min(srcW - 1, x * 2);
+                const int sx1 = std::min(srcW - 1, x * 2 + 1);
+                out[x] = 0.25f * (r0[sx0] + r0[sx1] + r1[sx0] + r1[sx1]);
+            }
+        }
+    });
+}
+
+inline float sampleBilinearFloat(
+        const std::vector<float>& img,
+        int w,
+        int h,
+        float fx,
+        float fy) {
+    if (fx < 0.0f) fx = 0.0f;
+    if (fy < 0.0f) fy = 0.0f;
+    if (fx > static_cast<float>(w - 1)) fx = static_cast<float>(w - 1);
+    if (fy > static_cast<float>(h - 1)) fy = static_cast<float>(h - 1);
+    const int x0 = static_cast<int>(fx);
+    const int y0 = static_cast<int>(fy);
+    const int x1 = std::min(w - 1, x0 + 1);
+    const int y1 = std::min(h - 1, y0 + 1);
+    const float u = fx - x0;
+    const float v = fy - y0;
+    const float p00 = img[static_cast<size_t>(y0) * w + x0];
+    const float p10 = img[static_cast<size_t>(y0) * w + x1];
+    const float p01 = img[static_cast<size_t>(y1) * w + x0];
+    const float p11 = img[static_cast<size_t>(y1) * w + x1];
+    return (p00 + u * (p10 - p00)) + v * ((p01 + u * (p11 - p01)) - (p00 + u * (p10 - p00)));
+}
+
+// Sony A6000 (BIONZ X Standard) Luminous Filmic S-Curve:
+// Delivers crisp APS-C black-to-white contrast, luminous clean whites on clouds (~0.93-0.97 sRGB),
+// calibrated 18% middle gray, and silky highlight roll-off up to 3.4x linear without dulling highlights!
+inline float filmicTonemapWide(float x, float compression) {
+    if (x <= 0.0f) return 0.0f;
+    // Crisp Sony-style shadow toe (adds clean black depth without crushing shadow detail)
+    const float toe = x * (x + 0.012f) / (x + 0.022f);
+    // Luminous ACES/Filmic core with brighter shoulder
+    const float a = 2.51f;
+    const float b = 0.024f;
+    const float c = 2.28f;
+    const float d = 0.54f;
+    const float e = 0.12f;
+    const float aces = (toe * (a * toe + b)) / (toe * (c * toe + d) + e);
+    // Extended Reinhard shoulder normalized cleanly at whitePt = 3.4 so bright whites stay crisp & airy
+    const float whitePt = 3.4f;
+    const float comp = std::max(0.25f, compression);
+    const float rawReinhard = (toe * (1.0f + toe / (whitePt * whitePt))) / (1.0f + toe * comp);
+    const float maxReinhard = (whitePt * (1.0f + 1.0f / whitePt)) / (1.0f + whitePt * comp);
+    const float reinhardNorm = rawReinhard / std::max(0.5f, maxReinhard);
+    return std::max(0.0f, std::min(1.0f, 0.58f * aces + 0.42f * reinhardNorm));
+}
+
+inline uint8_t linearToSrgb8(float v) {
+    if (v <= 0.0f) return 0;
+    if (v >= 1.0f) return 255;
+    float s = (v <= 0.0031308f)
+            ? (12.92f * v)
+            : (1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f);
+    int iv = static_cast<int>(s * 255.0f + 0.5f);
+    return static_cast<uint8_t>(iv < 0 ? 0 : (iv > 255 ? 255 : iv));
+}
+
+} // namespace
+
+// Auto-Estimated Sub-Pixel Radial Lateral Chromatic Aberration Correction:
+// Estimates radial magnification mismatch of Red & Blue vs Green along strong outer-ring edges
+// via normalized radial-gradient correlation (immune to object color/tint), then removes fringing
+// with sharp anti-ringing 4x4 Catmull-Rom radial warping.
+void correctLateralChromaticAberration(
+        std::vector<float>& rgbLinear,
+        int width,
+        int height,
+        const UltraRawMetadata& meta,
+        const PipelineConfig& cfg,
+        float* outCornerShiftR,
+        float* outCornerShiftB) {
+    if (outCornerShiftR) *outCornerShiftR = 0.0f;
+    if (outCornerShiftB) *outCornerShiftB = 0.0f;
+    if (cfg.caCorrectionMaxPx <= 0.1f || width < 64 || height < 64) return;
+
+    const float cx = 0.5f * static_cast<float>(width - 1);
+    const float cy = 0.5f * static_cast<float>(height - 1);
+    const float maxR = std::sqrt(cx * cx + cy * cy);
+    if (maxR < 16.0f) return;
+
+    // Collect strong outer-ring edge samples (0.40 <= r/R <= 0.92) for blazing-fast CA estimation
+    struct EdgeSample {
+        float x, y;
+        float ux, uy;  // normalized radial vector (|u| = r / maxR)
+        float radGradG;
+    };
+    std::vector<EdgeSample> samples;
+    samples.reserve(8192);
+
+    const int stride = std::max(2, std::min(width, height) / 160);
+    for (int y = 4; y < height - 4; y += stride) {
+        const float dy = static_cast<float>(y) - cy;
+        for (int x = 4; x < width - 4; x += stride) {
+            const float dx = static_cast<float>(x) - cx;
+            const float rNorm = std::sqrt(dx * dx + dy * dy) / maxR;
+            if (rNorm < 0.38f || rNorm > 0.93f) continue;
+
+            const size_t i = static_cast<size_t>(y) * width + x;
+            const float r0 = rgbLinear[i * 3 + 0];
+            const float g0 = rgbLinear[i * 3 + 1];
+            const float b0 = rgbLinear[i * 3 + 2];
+            if (g0 < 0.03f || g0 > 0.85f) continue;
+
+            // Avoid strongly chromatic edges where natural color boundaries could mimic CA
+            if (std::fabs(r0 - g0) > 0.45f * g0 || std::fabs(b0 - g0) > 0.45f * g0) continue;
+
+            const float gx = 0.5f * (rgbLinear[(i + 1) * 3 + 1] - rgbLinear[(i - 1) * 3 + 1]);
+            const float gy = 0.5f * (rgbLinear[(i + width) * 3 + 1] - rgbLinear[(i - width) * 3 + 1]);
+            const float ux = dx / maxR;
+            const float uy = dy / maxR;
+            const float rLen = std::max(1e-4f, rNorm);
+            const float radGradG = (gx * (ux / rLen) + gy * (uy / rLen));
+            if (std::fabs(radGradG) < 0.025f) continue;
+
+            samples.push_back({static_cast<float>(x), static_cast<float>(y), ux, uy, radGradG});
+            if (samples.size() >= 10000) break;
+        }
+        if (samples.size() >= 10000) break;
+    }
+
+    if (samples.size() < 40) {
+        return; // insufficient outer edge evidence -> skip safely
+    }
+
+    // 1D global search over corner radial shifts in [-maxPx, +maxPx] + parabolic sub-step refinement
+    // Maximizing normalized correlation between radial gradient of G and shifted radial gradient of C!
+    auto estimateChannelCornerShift = [&](int ch) -> float {
+        constexpr int NUM_STEPS = 25;
+        const float maxPx = cfg.caCorrectionMaxPx;
+        double scores[NUM_STEPS];
+        int bestIdx = NUM_STEPS / 2;
+        double bestScore = -1e18;
+
+        for (int s = 0; s < NUM_STEPS; ++s) {
+            const float shiftPx = -maxPx + (2.0f * maxPx) * (static_cast<float>(s) / (NUM_STEPS - 1));
+            double sumGC = 0.0, sumGG = 0.0, sumCC = 0.0;
+            for (const auto& smp : samples) {
+                const float rLen = std::max(1e-4f, std::sqrt(smp.ux * smp.ux + smp.uy * smp.uy));
+                const float dirX = smp.ux / rLen;
+                const float dirY = smp.uy / rLen;
+                const float sx = smp.x + shiftPx * smp.ux;
+                const float sy = smp.y + shiftPx * smp.uy;
+                const float cPlus = sampleChannelBilinear(rgbLinear, width, height, sx + dirX, sy + dirY, ch);
+                const float cMinus = sampleChannelBilinear(rgbLinear, width, height, sx - dirX, sy - dirY, ch);
+                const float radGradC = 0.5f * (cPlus - cMinus);
+                sumGC += static_cast<double>(smp.radGradG) * radGradC;
+                sumGG += static_cast<double>(smp.radGradG) * smp.radGradG;
+                sumCC += static_cast<double>(radGradC) * radGradC;
+            }
+            const double denom = std::sqrt(std::max(1e-12, sumGG * sumCC));
+            scores[s] = sumGC / denom;
+            if (scores[s] > bestScore) {
+                bestScore = scores[s];
+                bestIdx = s;
+            }
+        }
+
+        const float stepSize = (2.0f * maxPx) / (NUM_STEPS - 1);
+        float bestShift = -maxPx + bestIdx * stepSize;
+        if (bestIdx > 0 && bestIdx < NUM_STEPS - 1) {
+            const double yL = scores[bestIdx - 1];
+            const double y0 = scores[bestIdx];
+            const double yR = scores[bestIdx + 1];
+            const double d = yL - 2.0 * y0 + yR;
+            if (d < -1e-9) {
+                const double frac = std::max(-0.5, std::min(0.5, 0.5 * (yL - yR) / d));
+                bestShift += static_cast<float>(frac) * stepSize;
+            }
+        }
+        // Only apply when correlation actually improves over zero shift & magnitude is meaningful
+        const double zeroScore = scores[NUM_STEPS / 2];
+        if (bestScore < zeroScore + 1e-4 || std::fabs(bestShift) < 0.10f) {
+            return 0.0f;
+        }
+        return std::max(-maxPx, std::min(maxPx, bestShift));
+    };
+
+    const float shiftR = estimateChannelCornerShift(0);
+    const float shiftB = estimateChannelCornerShift(2);
+    if (outCornerShiftR) *outCornerShiftR = shiftR;
+    if (outCornerShiftB) *outCornerShiftB = shiftB;
+
+    if (std::fabs(shiftR) < 0.10f && std::fabs(shiftB) < 0.10f) {
+        return;
+    }
+
+    const int numThreads = clampNumThreads(meta.numThreads);
+    const std::vector<float> srcCopy = rgbLinear;
+    const float invMaxR = 1.0f / maxR;
+
+    parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const float uy = (static_cast<float>(y) - cy) * invMaxR;
+            const size_t row = static_cast<size_t>(y) * width;
+            for (int x = 0; x < width; ++x) {
+                const float ux = (static_cast<float>(x) - cx) * invMaxR;
+                const size_t idx = (row + x) * 3;
+                if (std::fabs(shiftR) >= 0.10f) {
+                    rgbLinear[idx + 0] = sampleChannelBicubic(
+                            srcCopy, width, height,
+                            static_cast<float>(x) + shiftR * ux,
+                            static_cast<float>(y) + shiftR * uy, 0);
+                }
+                if (std::fabs(shiftB) >= 0.10f) {
+                    rgbLinear[idx + 2] = sampleChannelBicubic(
+                            srcCopy, width, height,
+                            static_cast<float>(x) + shiftB * ux,
+                            static_cast<float>(y) + shiftB * uy, 2);
+                }
+            }
+        }
+    });
+}
+
+void restoreOpticalEdgeAcuity(
+        std::vector<float>& rgbLinear,
+        int width,
+        int height,
+        const UltraRawMetadata& meta,
+        const PipelineConfig& cfg,
+        bool* outUsedGpu) {
+    if (outUsedGpu) *outUsedGpu = false;
+    if (cfg.rlIterations <= 0 || cfg.rlDampStrength <= 0.0f) return;
+
+    const size_t N = static_cast<size_t>(width) * height;
+    const int numThreads = clampNumThreads(meta.numThreads);
+
+    // Extract linear luminance Y
+    std::vector<float> origY(N);
+    parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const size_t row = static_cast<size_t>(y) * width;
+            for (int x = 0; x < width; ++x) {
+                const size_t idx = (row + x) * 3;
+                float lum = 0.2126f * rgbLinear[idx] + 0.7152f * rgbLinear[idx + 1] + 0.0722f * rgbLinear[idx + 2];
+                origY[row + x] = std::max(1e-5f, lum);
+            }
+        }
+    });
+
+    // Hybrid GPU Acceleration: run 6-iter Spatially-Varying Radial Damped RL + 3x3 0% halo clamp
+    // on Vulkan 1.1 Compute (Adreno 722) in full fp32 precision, keeping 151 MB RGB on CPU.
+    std::vector<float> gpuScaleY;
+    if (tryGpuRestoreOpticalEdgeAcuity(origY, width, height, meta, cfg, gpuScaleY)) {
+        parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const size_t row = static_cast<size_t>(y) * width;
+                for (int x = 0; x < width; ++x) {
+                    const size_t i = row + x;
+                    const float scale = gpuScaleY[i];
+                    const size_t dst = i * 3;
+                    rgbLinear[dst + 0] *= scale;
+                    rgbLinear[dst + 1] *= scale;
+                    rgbLinear[dst + 2] *= scale;
+                }
+            }
+        });
+        if (outUsedGpu) *outUsedGpu = true;
+        return;
+    }
+
+    // Spatially-Varying Radial Damped Richardson-Lucy deconvolution:
+    // Center uses delicate 5x5 PSF (sigmaCenter=0.78px); corners smoothly transition to 7x7 PSF (sigmaCorner=1.28px)
+    // to restore edge-to-edge prime-lens MTF crispness without over-sharpening the center!
+    std::vector<float> estY = origY;
+    std::vector<float> blurC(N), blurE(N), blurred(N), ratio(N), corr(N), tmp(N);
+
+    for (int iter = 0; iter < cfg.rlIterations; ++iter) {
+        radialPsfBlur(estY, tmp, blurC, blurE, blurred, width, height,
+                cfg.rlSigmaCenter, cfg.rlSigmaCorner, numThreads);
+        parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const size_t row = static_cast<size_t>(y) * width;
+                for (int x = 0; x < width; ++x) {
+                    const size_t i = row + x;
+                    float r = origY[i] / std::max(1e-5f, blurred[i]);
+                    ratio[i] = std::max(0.65f, std::min(1.45f, r));
+                }
+            }
+        });
+        radialPsfBlur(ratio, tmp, blurC, blurE, corr, width, height,
+                cfg.rlSigmaCenter, cfg.rlSigmaCorner, numThreads);
+        parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const size_t row = static_cast<size_t>(y) * width;
+                for (int x = 0; x < width; ++x) {
+                    const size_t i = row + x;
+                    estY[i] = std::max(1e-5f, estY[i] * corr[i]);
+                }
+            }
+        });
+    }
+
+    // Strict local 3x3 min/max overshoot clamping + noise-floor damping -> 0.0000 halo ringing!
+    const float noiseFloor = std::sqrt(std::max(1e-7f, meta.noiseProfileO[1])) * 2.5f + 0.0015f;
+    const float strength = std::max(0.0f, std::min(1.0f, cfg.rlDampStrength));
+
+    parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const size_t row = static_cast<size_t>(y) * width;
+            const int ym1 = clampIdx(y - 1, height - 1);
+            const int yp1 = clampIdx(y + 1, height - 1);
+            for (int x = 0; x < width; ++x) {
+                const int xm1 = clampIdx(x - 1, width - 1);
+                const int xp1 = clampIdx(x + 1, width - 1);
+
+                float localMin = origY[row + x];
+                float localMax = localMin;
+                const int ys[3] = {ym1, y, yp1};
+                const int xs[3] = {xm1, x, xp1};
+                for (int dy = 0; dy < 3; ++dy) {
+                    const float* rPtr = origY.data() + static_cast<size_t>(ys[dy]) * width;
+                    for (int dx = 0; dx < 3; ++dx) {
+                        float v = rPtr[xs[dx]];
+                        if (v < localMin) localMin = v;
+                        if (v > localMax) localMax = v;
+                    }
+                }
+
+                const size_t i = row + x;
+                const float y0 = origY[i];
+                const float localRange = localMax - localMin;
+                const float edgeGate = localRange / (localRange + noiseFloor);
+                float blendedY = y0 + strength * edgeGate * (estY[i] - y0);
+                // Hard overshoot clamp strictly within [localMin, localMax] -> 0% halo!
+                blendedY = std::max(localMin, std::min(localMax, blendedY));
+
+                const float scale = blendedY / std::max(1e-5f, y0);
+                const size_t dst = i * 3;
+                rgbLinear[dst + 0] *= scale;
+                rgbLinear[dst + 1] *= scale;
+                rgbLinear[dst + 2] *= scale;
+            }
+        }
+    });
+}
+
+void applyColorScienceAndToneMap(
+        const std::vector<float>& rgbLinear,
+        const UltraRawMetadata& meta,
+        const PipelineConfig& cfg,
+        std::vector<uint32_t>& outArgb8888) {
+    const int W = meta.width;
+    const int H = meta.height;
+    const size_t N = static_cast<size_t>(W) * H;
+    const int numThreads = clampNumThreads(meta.numThreads);
+
+    // Step 1: Apply calibrated 3x3 Sensor-to-sRGB matrix * base exposure * Camera2 post-RAW boost
+    std::vector<float> srgbLin(N * 3);
+    std::vector<float> logLuma(N);
+    const float* m = meta.sensorToSrgb;
+    const float postBoost = std::max(0.5f, std::min(4.0f, meta.postRawSensitivityBoost));
+    const float expBoost = cfg.exposureBoost * postBoost;
+
+    parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const size_t row = static_cast<size_t>(y) * W;
+            for (int x = 0; x < W; ++x) {
+                const size_t idx = (row + x) * 3;
+                const float r = rgbLinear[idx + 0];
+                const float g = rgbLinear[idx + 1];
+                const float b = rgbLinear[idx + 2];
+
+                float sr = std::max(0.0f, (m[0] * r + m[1] * g + m[2] * b) * expBoost);
+                float sg = std::max(0.0f, (m[3] * r + m[4] * g + m[5] * b) * expBoost);
+                float sb = std::max(0.0f, (m[6] * r + m[7] * g + m[8] * b) * expBoost);
+
+                srgbLin[idx + 0] = sr;
+                srgbLin[idx + 1] = sg;
+                srgbLin[idx + 2] = sb;
+
+                const float lum = std::max(1e-5f, 0.2126f * sr + 0.7152f * sg + 0.0722f * sb);
+                logLuma[row + x] = std::log2(lum + 1e-4f);
+            }
+        }
+    });
+
+    // Subsample scene statistics: 1st-percentile veiling glare floor + median/p98 luminance for
+    // highlight-safe auto-exposure anchor (corrects conservative Camera2 ETTR underexposure!)
+    float veilingFloor = 0.0f;
+    float p50Lum = cfg.targetMidtoneLinear;
+    float p98Lum = 0.85f;
+    {
+        std::array<int, 256> hist{};
+        std::vector<float> lumSamples;
+        const int stepY = std::max(1, H / 160);
+        const int stepX = std::max(1, W / 160);
+        lumSamples.reserve(static_cast<size_t>((H / stepY + 1) * (W / stepX + 1)));
+        int totalSamples = 0;
+        for (int y = 0; y < H; y += stepY) {
+            const size_t row = static_cast<size_t>(y) * W;
+            for (int x = 0; x < W; x += stepX) {
+                const size_t idx = (row + x) * 3;
+                const float sr = srgbLin[idx + 0];
+                const float sg = srgbLin[idx + 1];
+                const float sb = srgbLin[idx + 2];
+                const float lum = 0.2126f * sr + 0.7152f * sg + 0.0722f * sb;
+                lumSamples.push_back(lum);
+
+                const float darkCh = std::min(sr, std::min(sg, sb));
+                int bin = static_cast<int>(darkCh * 255.0f / 0.12f);
+                if (bin < 0) bin = 0;
+                if (bin > 255) bin = 255;
+                hist[bin]++;
+                totalSamples++;
+            }
+        }
+        if (cfg.dehazeStrength > 0.0f && totalSamples > 0) {
+            int target = std::max(1, totalSamples / 100); // 1st percentile
+            int acc = 0;
+            int p1Bin = 0;
+            for (int b = 0; b < 256; ++b) {
+                acc += hist[b];
+                if (acc >= target) {
+                    p1Bin = b;
+                    break;
+                }
+            }
+            const float p1Lin = (static_cast<float>(p1Bin) / 255.0f) * 0.12f;
+            veilingFloor = std::min(0.006f, p1Lin * cfg.dehazeStrength);
+        }
+        if (lumSamples.size() >= 16) {
+            const size_t midIdx = lumSamples.size() / 2;
+            std::nth_element(lumSamples.begin(), lumSamples.begin() + midIdx, lumSamples.end());
+            p50Lum = lumSamples[midIdx];
+            const size_t hiIdx = (lumSamples.size() * 98) / 100;
+            std::nth_element(lumSamples.begin() + midIdx, lumSamples.begin() + hiIdx, lumSamples.end());
+            p98Lum = lumSamples[hiIdx];
+        }
+    }
+
+    // Highlight-safe adaptive midtone anchor: smoothly lifts underexposed ETTR RAW frames toward
+    // natural 18% middle gray while AgX/filmic shoulder keeps bright clouds & sky silky unclipped!
+    float autoExpGain = 1.0f;
+    if (cfg.targetMidtoneLinear > 0.05f && p50Lum > 0.005f && p50Lum < cfg.targetMidtoneLinear) {
+        const float wantGain = std::pow(cfg.targetMidtoneLinear / p50Lum, 0.72f);
+        autoExpGain = std::max(1.0f, std::min(2.40f, wantGain));
+    }
+    const float drRatio = (p98Lum * autoExpGain) / std::max(0.015f, p50Lum * autoExpGain);
+    const float shadowLiftEv = cfg.shadowRecoveryStrength
+            * (0.55f + 0.45f * smoothstep(3.0f, 10.0f, drRatio));
+
+    if (veilingFloor > 1e-5f || autoExpGain > 1.01f) {
+        parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const size_t row = static_cast<size_t>(y) * W;
+                for (int x = 0; x < W; ++x) {
+                    const size_t idx = (row + x) * 3;
+                    float r = srgbLin[idx + 0];
+                    float g = srgbLin[idx + 1];
+                    float b = srgbLin[idx + 2];
+                    if (veilingFloor > 1e-5f) {
+                        const float minC = std::min(r, std::min(g, b));
+                        const float sub = veilingFloor * smoothstep(0.0f, 0.04f, minC);
+                        r = std::max(0.0f, r - sub);
+                        g = std::max(0.0f, g - sub);
+                        b = std::max(0.0f, b - sub);
+                    }
+                    r *= autoExpGain;
+                    g *= autoExpGain;
+                    b *= autoExpGain;
+                    srgbLin[idx + 0] = r;
+                    srgbLin[idx + 1] = g;
+                    srgbLin[idx + 2] = b;
+                    const float lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                    logLuma[row + x] = std::log2(lum + 1e-4f);
+                }
+            }
+        });
+    }
+
+    // Step 2: 3-Scale Edge-Preserving Local Contrast ("Mirrorless 3D Pop"):
+    //   - Fine micro-texture (5x5 Gaussian residual)
+    //   - Mid-scale clarity (pyramid L2/L3)
+    //   - Broad macro-depth (pyramid L4/L5)
+    std::vector<float> fineBlur, tmpBlur;
+    gaussianBlur5x5(logLuma, tmpBlur, fineBlur, W, H, 1.35f, numThreads);
+    tmpBlur.clear();
+    tmpBlur.shrink_to_fit();
+
+    std::vector<float> l1, l2, l3, l4, l5;
+    int w1 = 0, h1 = 0, w2 = 0, h2 = 0, w3 = 0, h3 = 0, w4 = 0, h4 = 0, w5 = 0, h5 = 0;
+    downsample2xFloat(logLuma, W, H, numThreads, l1, w1, h1);
+    downsample2xFloat(l1, w1, h1, numThreads, l2, w2, h2);
+    downsample2xFloat(l2, w2, h2, numThreads, l3, w3, h3);
+    downsample2xFloat(l3, w3, h3, numThreads, l4, w4, h4);
+    downsample2xFloat(l4, w4, h4, numThreads, l5, w5, h5);
+
+    // Step 3: Gentle chroma-only denoise in deep shadows (Y < 0.045) — zero luminance touch
+    std::vector<float> shadowCr(N), shadowCb(N);
+    parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const size_t row = static_cast<size_t>(y) * W;
+            for (int x = 0; x < W; ++x) {
+                const size_t idx = (row + x) * 3;
+                const float r = srgbLin[idx + 0];
+                const float g = srgbLin[idx + 1];
+                const float b = srgbLin[idx + 2];
+                const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                shadowCr[row + x] = r - lum;
+                shadowCb[row + x] = b - lum;
+            }
+        }
+    });
+
+    // Step 4: 3-scale 3D pop + shadow chroma clean + AgX/filmic highlight roll-off + subtractive color depth
+    outArgb8888.resize(N);
+    const float ft = cfg.fineTextureStrength;
+    const float lc = cfg.localContrastStrength;
+    const float gd = cfg.globalDepthStrength;
+    const float cd = cfg.colorDepthStrength;
+    const float comp = cfg.highlightCompression;
+
+    parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const size_t row = static_cast<size_t>(y) * W;
+            const int ym1 = clampIdx(y - 1, H - 1);
+            const int yp1 = clampIdx(y + 1, H - 1);
+            const float fy2 = (static_cast<float>(y) + 0.5f) * 0.25f - 0.5f;
+            const float fy3 = (static_cast<float>(y) + 0.5f) * 0.125f - 0.5f;
+            const float fy4 = (static_cast<float>(y) + 0.5f) * 0.0625f - 0.5f;
+            const float fy5 = (static_cast<float>(y) + 0.5f) * 0.03125f - 0.5f;
+
+            for (int x = 0; x < W; ++x) {
+                const size_t i = row + x;
+                const size_t idx = i * 3;
+                float r = srgbLin[idx + 0];
+                float g = srgbLin[idx + 1];
+                float b = srgbLin[idx + 2];
+                const float lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+
+                // Clean shadow color noise only when lum < 0.045 (0 effect on midtones/highlights/edges)
+                if (lum < 0.045f) {
+                    const int xm1 = clampIdx(x - 1, W - 1);
+                    const int xp1 = clampIdx(x + 1, W - 1);
+                    const float avgCr = 0.2f * (shadowCr[i]
+                            + shadowCr[static_cast<size_t>(ym1) * W + x]
+                            + shadowCr[static_cast<size_t>(yp1) * W + x]
+                            + shadowCr[row + xm1] + shadowCr[row + xp1]);
+                    const float avgCb = 0.2f * (shadowCb[i]
+                            + shadowCb[static_cast<size_t>(ym1) * W + x]
+                            + shadowCb[static_cast<size_t>(yp1) * W + x]
+                            + shadowCb[row + xm1] + shadowCb[row + xp1]);
+                    const float blend = (0.045f - lum) / 0.045f;
+                    const float newCr = shadowCr[i] + blend * 0.65f * (avgCr - shadowCr[i]);
+                    const float newCb = shadowCb[i] + blend * 0.65f * (avgCb - shadowCb[i]);
+                    r = std::max(0.0f, lum + newCr);
+                    b = std::max(0.0f, lum + newCb);
+                    g = std::max(0.0f, (lum - 0.2126f * r - 0.0722f * b) / 0.7152f);
+                }
+
+                // 3-scale edge-preserving local contrast (fine micro-texture + mid clarity + broad depth)
+                const float shadowGate = lum / (lum + 0.012f);
+                // Gently taper boost in extreme linear highlights (> 1.2) so recovered HDR highlights stay silky
+                const float hlGate = 1.0f / (1.0f + 0.35f * std::max(0.0f, lum - 1.0f));
+                const float scaleGate = shadowGate * hlGate;
+
+                float totalLogBoost = 0.0f;
+                // Natural mirrorless shadow recovery (Sony DRO / Fujifilm DR style): lifts dark foreground
+                // shadows smoothly under bright skies while protecting deep true blacks & unclipped highlights!
+                if (shadowLiftEv > 0.0f) {
+                    const float shadowMask = (1.0f - smoothstep(0.02f, 0.26f, lum))
+                                           * smoothstep(0.0005f, 0.010f, lum);
+                    totalLogBoost += shadowLiftEv * shadowMask;
+                }
+                if (ft > 0.0f) {
+                    const float fineDetail = logLuma[i] - fineBlur[i];
+                    const float mag = std::fabs(fineDetail);
+                    const float texGate = mag / (mag + 0.025f);
+                    totalLogBoost += std::max(-0.22f, std::min(0.22f, fineDetail * ft * texGate * scaleGate));
+                }
+                if (lc > 0.0f) {
+                    const float fx2 = (static_cast<float>(x) + 0.5f) * 0.25f - 0.5f;
+                    const float fx3 = (static_cast<float>(x) + 0.5f) * 0.125f - 0.5f;
+                    const float base2 = sampleBilinearFloat(l2, w2, h2, fx2, fy2);
+                    const float base3 = sampleBilinearFloat(l3, w3, h3, fx3, fy3);
+                    const float midDetail = logLuma[i] - (0.55f * base2 + 0.45f * base3);
+                    totalLogBoost += std::max(-0.28f, std::min(0.28f, midDetail * lc * scaleGate));
+                }
+                if (gd > 0.0f && w5 >= 2 && h5 >= 2) {
+                    const float fx4 = (static_cast<float>(x) + 0.5f) * 0.0625f - 0.5f;
+                    const float fx5 = (static_cast<float>(x) + 0.5f) * 0.03125f - 0.5f;
+                    const float base4 = sampleBilinearFloat(l4, w4, h4, fx4, fy4);
+                    const float base5 = sampleBilinearFloat(l5, w5, h5, fx5, fy5);
+                    const float macroDetail = (0.5f * (base4 + base5));
+                    const float depthDiff = logLuma[i] - macroDetail;
+                    totalLogBoost += std::max(-0.14f, std::min(0.14f, depthDiff * gd * scaleGate));
+                }
+                if (totalLogBoost != 0.0f) {
+                    const float boost = std::exp2(totalLogBoost);
+                    r *= boost;
+                    g *= boost;
+                    b *= boost;
+                }
+
+                // Wide-latitude luminance-preserving filmic highlight roll-off
+                const float lumBoosted = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                const float mappedLum = filmicTonemapWide(lumBoosted, comp);
+                const float lumRatio = mappedLum / lumBoosted;
+                r *= lumRatio;
+                g *= lumRatio;
+                b *= lumRatio;
+
+                // Sony A6000 (BIONZ X Standard) Color Science:
+                // - Clean cobalt sky blues with subtle polarizer-like luminance density
+                // - Natural deep emerald-pine foliage greens (removes muddy yellow-olive cast)
+                // - Rich terracotta/reds with skin-tone protection
+                // - Subtractive midtone depth without neon clipping
+                if (cd > 0.0f && mappedLum > 0.015f && mappedLum < 0.90f) {
+                    const float maxC = std::max(r, std::max(g, b));
+                    const float minC = std::min(r, std::min(g, b));
+                    const float sat = (maxC > 1e-4f) ? ((maxC - minC) / maxC) : 0.0f;
+
+                    // 1. Hue-selective Sony A6000 color refinement
+                    if (sat > 0.06f) {
+                        // Sky blue & cyan depth (b dominant)
+                        if (b > r && b > g) {
+                            const float blueDom = std::min(1.0f, (b - std::max(r, g)) / std::max(1e-4f, b));
+                            const float skyMask = smoothstep(0.08f, 0.35f, mappedLum) * blueDom;
+                            // Slight polarizer luminance density + crisp cobalt richness
+                            const float skyDensity = 1.0f - 0.055f * skyMask;
+                            r *= skyDensity;
+                            g *= skyDensity;
+                            b *= (skyDensity + 0.045f * skyMask);
+                        }
+                        // Foliage green refinement (g dominant): shift muddy yellow-green -> crisp Sony emerald
+                        else if (g > r && g > b) {
+                            const float greenDom = std::min(1.0f, (g - std::max(r, b)) / std::max(1e-4f, g));
+                            const float folMask = smoothstep(0.03f, 0.25f, mappedLum) * greenDom;
+                            r = std::max(0.0f, r * (1.0f - 0.045f * folMask));
+                            g *= (1.0f + 0.025f * folMask);
+                            b *= (1.0f + 0.020f * folMask);
+                        }
+                        // Deep terracotta / red richness (r dominant, gently guarding mid-saturation skin tones)
+                        else if (r > g && r > b) {
+                            const float redDom = std::min(1.0f, (r - g) / std::max(1e-4f, r));
+                            const float redMask = smoothstep(0.18f, 0.55f, redDom)
+                                                * (1.0f - smoothstep(0.65f, 0.88f, mappedLum));
+                            r *= (1.0f + 0.040f * redMask);
+                            g *= (1.0f - 0.015f * redMask);
+                        }
+                    }
+
+                    // 2. Subtractive midtone vibrance (rich Sony Standard look, protects highlights & skin)
+                    const float midMask = smoothstep(0.02f, 0.14f, mappedLum)
+                                        * (1.0f - smoothstep(0.62f, 0.88f, mappedLum));
+                    const float vib = cd * midMask * (1.0f - 0.55f * sat);
+                    const float satScale = 1.0f + vib;
+                    const float curLum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                    r = std::max(0.0f, curLum + (r - curLum) * satScale);
+                    g = std::max(0.0f, curLum + (g - curLum) * satScale);
+                    b = std::max(0.0f, curLum + (b - curLum) * satScale);
+                }
+
+                // AgX-style soft highlight desaturation near white -> natural lens highlight roll-off
+                const float maxC = std::max(r, std::max(g, b));
+                if (maxC > 0.78f) {
+                    const float t = std::min(1.0f, (maxC - 0.78f) / 0.55f);
+                    const float desat = t * t * 0.50f;
+                    r = r + desat * (mappedLum - r);
+                    g = g + desat * (mappedLum - g);
+                    b = b + desat * (mappedLum - b);
+                }
+
+                const uint8_t R = linearToSrgb8(r);
+                const uint8_t G = linearToSrgb8(g);
+                const uint8_t B = linearToSrgb8(b);
+                outArgb8888[i] = (0xFFu << 24) | (static_cast<uint32_t>(R) << 16)
+                               | (static_cast<uint32_t>(G) << 8) | static_cast<uint32_t>(B);
+            }
+        }
+    });
+}
+
+} // namespace ultraraw

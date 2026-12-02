@@ -1,0 +1,90 @@
+#version 450
+
+// Separable Vertical 8-Tap Anti-Ringing Lanczos2 (2H -> H) writing packed RGB float strip.
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(std140, binding = 0) uniform SrParams {
+    int W;
+    int H;
+    int cfaPattern;
+    int numAlt;
+
+    int hasHighlightFrames;
+    int lscWidth;
+    int lscHeight;
+    int tilesX;
+
+    int tilesY;
+    int tileSizeFull;
+    float tau;
+    float isoSigma;
+
+    float sigPerpMin;
+    float sigParMax;
+    float clipKnee;
+    float clipCeil;
+
+    vec4 blackLevel;
+    vec4 invRange;
+    vec4 wb;
+    vec4 noiseS;
+    vec4 noiseO;
+    vec4 lanczosK0;
+    vec4 lanczosK1;
+} u;
+
+layout(std430, binding = 1) readonly buffer HorizTmpBuf {
+    vec4 horizTmp[];
+};
+
+layout(std430, binding = 2) writeonly buffer OutStripRgbBuf {
+    float outStripRgb[];
+};
+
+layout(push_constant) uniform StripPC {
+    int haloY0;
+    int haloRows1x;
+    int refSliceY0;
+    int refSliceRows;
+    int stripY0;
+    int stripRows1x;
+} pc;
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int sy = int(gl_GlobalInvocationID.y);
+    if (x >= u.W || sy >= pc.stripRows1x) {
+        return;
+    }
+
+    int y = pc.stripY0 + sy;
+    int baseHy = (y - pc.haloY0) * 2;
+    int haloRows2x = pc.haloRows1x * 2;
+
+    float K[8] = float[8](
+        u.lanczosK0.x, u.lanczosK0.y, u.lanczosK0.z, u.lanczosK0.w,
+        u.lanczosK1.x, u.lanczosK1.y, u.lanczosK1.z, u.lanczosK1.w
+    );
+
+    int hy3 = clamp(baseHy, 0, haloRows2x - 1);
+    int hy4 = clamp(baseHy + 1, 0, haloRows2x - 1);
+    vec3 c0 = horizTmp[hy3 * u.W + x].rgb;
+    vec3 c1 = horizTmp[hy4 * u.W + x].rgb;
+    vec3 minC = min(c0, c1);
+    vec3 maxC = max(c0, c1);
+
+    vec3 sum = vec3(0.0);
+    for (int t = 0; t < 8; ++t) {
+        int hy = clamp(baseHy - 3 + t, 0, haloRows2x - 1);
+        sum += K[t] * horizTmp[hy * u.W + x].rgb;
+    }
+
+    vec3 pad = 0.08 * (maxC - minC) + vec3(1e-4);
+    vec3 clamped = max(vec3(0.0), clamp(sum, minC - pad, maxC + pad));
+
+    int dst = (sy * u.W + x) * 3;
+    outStripRgb[dst + 0] = clamped.r;
+    outStripRgb[dst + 1] = clamped.g;
+    outStripRgb[dst + 2] = clamped.b;
+}

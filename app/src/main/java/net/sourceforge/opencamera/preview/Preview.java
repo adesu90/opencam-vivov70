@@ -62,6 +62,7 @@ import android.hardware.SensorManager;
 import android.hardware.camera2.CameraExtensionCharacteristics;
 import android.location.Location;
 import android.media.CamcorderProfile;
+import android.media.MediaCodecInfo;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.AsyncTask;
@@ -73,6 +74,7 @@ import android.os.Handler;
 import android.os.ParcelFileDescriptor;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.RequiresApi;
 import androidx.core.content.ContextCompat;
 import android.util.Log;
 import android.util.Pair;
@@ -130,6 +132,7 @@ import android.widget.Toast;
  */
 public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextureListener {
     private static final String TAG = "Preview";
+    private static final int MAX_PREVIEW_HEIGHT_10BIT = 720;
 
     private final boolean using_android_l;
 
@@ -218,8 +221,75 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                                             // storage); assume true until we've been denied one of them
     private boolean is_video;
     private volatile MediaRecorder video_recorder; // must be volatile for test project reading the state
+    private volatile ProMediaCodecVideoRecorder pro_video_recorder; // direct MediaCodec+MediaMuxer recorder for 60fps/10-bit
+
+    private boolean hasActiveVideoRecorder() {
+        return video_recorder != null || pro_video_recorder != null;
+    }
     private volatile boolean video_start_time_set; // must be volatile for test project reading the state
     private android.view.Surface omt_streaming_surface; // OMT streaming surface
+    private android.view.Surface persistent_video_surface; // persistent MediaCodec surface for zero-shift video start
+    private int persistent_video_w;
+    private int persistent_video_h;
+    private String persistent_video_dr = "";
+
+    private void releasePersistentVideoSurface() {
+        if (camera_controller != null) {
+            camera_controller.setPersistentVideoSurface(null);
+        }
+        if (persistent_video_surface != null) {
+            try {
+                persistent_video_surface.release();
+            } catch (Throwable ignored) {
+            }
+            persistent_video_surface = null;
+        }
+        persistent_video_w = 0;
+        persistent_video_h = 0;
+        persistent_video_dr = "";
+    }
+
+    private void preparePersistentVideoSurface() {
+        if (camera_controller == null) {
+            return;
+        }
+        if (!using_android_l || !is_video || video_high_speed || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            releasePersistentVideoSurface();
+            return;
+        }
+        VideoProfile profile = getVideoProfile();
+        if (profile == null || profile.videoFrameWidth <= 0 || profile.videoFrameHeight <= 0) {
+            releasePersistentVideoSurface();
+            return;
+        }
+        String dr = applicationInterface.getVideoDynamicRangePref();
+        if (dr == null) {
+            dr = "off";
+        }
+        boolean needsRecreate = (persistent_video_surface == null || !persistent_video_surface.isValid()
+                || persistent_video_w != profile.videoFrameWidth
+                || persistent_video_h != profile.videoFrameHeight
+                || !dr.equals(persistent_video_dr));
+        if (needsRecreate) {
+            releasePersistentVideoSurface();
+            try {
+                android.view.Surface s = android.media.MediaCodec.createPersistentInputSurface();
+                if (ProMediaCodecVideoRecorder.configurePersistentSurface(s, profile, dr)) {
+                    persistent_video_surface = s;
+                    persistent_video_w = profile.videoFrameWidth;
+                    persistent_video_h = profile.videoFrameHeight;
+                    persistent_video_dr = dr;
+                } else {
+                    s.release();
+                }
+            } catch (Throwable e) {
+                if (MyDebug.LOG) {
+                    Log.w(TAG, "preparePersistentVideoSurface failed: " + e.getMessage());
+                }
+            }
+        }
+        camera_controller.setPersistentVideoSurface(persistent_video_surface);
+    }
     private long video_start_time; // system time when the video recording was started, or last resumed if it was
                                    // paused
     private long video_accumulated_time; // this time should be added to (System.currentTimeMillis() - video_start_time)
@@ -1315,7 +1385,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
     public void stopVideo(boolean from_restart) {
         if (MyDebug.LOG)
             Log.d(TAG, "stopVideo()");
-        if (video_recorder == null) {
+        if (!hasActiveVideoRecorder()) {
             // no need to do anything if not recording
             // (important to exit, otherwise we'll momentarily switch the take photo icon to
             // video mode in MyApplicationInterface.stoppingVideo() when opening the
@@ -1336,22 +1406,21 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         if (!from_restart) {
             remaining_restart_video = 0;
         }
-        if (video_recorder != null) { // check again, just to be safe
+        if (hasActiveVideoRecorder()) { // check again, just to be safe
             if (MyDebug.LOG)
                 Log.d(TAG, "stop video recording");
             // this.phase = PHASE_NORMAL;
-            video_recorder.setOnErrorListener(null);
-            video_recorder.setOnInfoListener(null);
+            if (pro_video_recorder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                pro_video_recorder.setOnErrorListener(null);
+                pro_video_recorder.setOnInfoListener(null);
+            } else if (video_recorder != null) {
+                video_recorder.setOnErrorListener(null);
+                video_recorder.setOnInfoListener(null);
+            }
 
             try {
-                if (using_android_l && video_high_speed) {
-                    // Needed to fix problems with 0.125x and 0.25x slow motion on Pixel 6 Pro -
-                    // otherwise although
-                    // the video is recorded, we are unable to restart the preview after stopping
-                    // video.
-                    // Beware of enabling this for non-high-speed - would need careful testing to
-                    // ensure this doesn't cause unstable
-                    // behaviour.
+                if (using_android_l && (video_high_speed || pro_video_recorder != null)) {
+                    // Stop repeating camera requests first so no new buffers arrive during MediaCodec EOS flush
                     if (MyDebug.LOG)
                         Log.d(TAG, "about to call stopRepeating()");
                     camera_controller.stopRepeating();
@@ -1360,7 +1429,11 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                     Log.d(TAG, "about to call video_recorder.stop()");
                 if (test_runtime_on_video_stop)
                     throw new RuntimeException();
-                video_recorder.stop();
+                if (pro_video_recorder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    pro_video_recorder.stop();
+                } else if (video_recorder != null) {
+                    video_recorder.stop();
+                }
                 if (MyDebug.LOG)
                     Log.d(TAG, "done video_recorder.stop()");
             } catch (RuntimeException e) {
@@ -1388,13 +1461,21 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
     }
 
     private void videoRecordingStopped() {
-        if (MyDebug.LOG)
-            Log.d(TAG, "reset video_recorder");
-        video_recorder.reset();
-        if (MyDebug.LOG)
-            Log.d(TAG, "release video_recorder");
-        video_recorder.release();
-        video_recorder = null;
+        if (pro_video_recorder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (MyDebug.LOG)
+                Log.d(TAG, "release pro_video_recorder");
+            pro_video_recorder.release();
+            pro_video_recorder = null;
+        }
+        if (video_recorder != null) {
+            if (MyDebug.LOG)
+                Log.d(TAG, "reset video_recorder");
+            video_recorder.reset();
+            if (MyDebug.LOG)
+                Log.d(TAG, "release video_recorder");
+            video_recorder.release();
+            video_recorder = null;
+        }
         video_recorder_is_paused = false;
         applicationInterface.cameraInOperation(false, true);
         reconnectCamera(false); // n.b., if something went wrong with video, then we reopen the camera - which
@@ -1429,7 +1510,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
     private void restartVideo(boolean due_to_max_filesize) {
         if (MyDebug.LOG)
             Log.d(TAG, "restartVideo()");
-        if (video_recorder != null) {
+        if (hasActiveVideoRecorder()) {
             if (due_to_max_filesize) {
                 long last_time = System.currentTimeMillis() - video_start_time;
                 video_accumulated_time += last_time;
@@ -1600,6 +1681,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             debug_time = System.currentTimeMillis();
         }
         removePendingContinuousFocusReset();
+        releasePersistentVideoSurface();
         ring_buffer.flush(); // so we flush e.g. when switching cameras
         has_focus_area = false;
         focus_area_time = -1;
@@ -1632,7 +1714,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             if (MyDebug.LOG) {
                 Log.d(TAG, "close camera_controller");
             }
-            if (video_recorder != null) {
+            if (hasActiveVideoRecorder()) {
                 stopVideo(false);
             }
             // make sure we're into continuous video mode for closing
@@ -2421,8 +2503,12 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         if (MyDebug.LOG)
             Log.d(TAG, "is_video?: " + is_video);
         if (this.is_video) {
+            String applied_dynamic_range = camera_controller
+                    .setVideoDynamicRange(applicationInterface.getVideoDynamicRangePref());
+            camera_controller.setVideoColorSpace(applicationInterface.getVideoColorSpacePref());
             CameraController.TonemapProfile tonemap_profile = CameraController.TonemapProfile.TONEMAPPROFILE_OFF;
-            if (supports_tonemap_curve) {
+            // 10-bit HLG/HDR10 uses the HAL's own transfer function - a custom tonemap curve would fight it
+            if (supports_tonemap_curve && applied_dynamic_range.equals("off")) {
                 tonemap_profile = applicationInterface.getVideoTonemapProfile();
 
             }
@@ -2550,6 +2636,9 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         }
 
         final long debug_time_f = debug_time;
+        // Prepare persistent video input surface (if in Camera2 video mode) so the preview
+        // CaptureSession already uses the exact video pipeline and tapping Record causes zero FOV shift.
+        preparePersistentVideoSurface();
         // Must call startCameraPreview after checking if face detection is present -
         // probably best to call it after setting all parameters that we want
         startCameraPreview(wait_until_started, new Runnable() {
@@ -2669,7 +2758,12 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             camera_controller.setFocusBracketingNImages(applicationInterface.getFocusBracketingNImagesPref());
             camera_controller.setFocusBracketingAddInfinity(applicationInterface.getFocusBracketingAddInfinityPref());
         } else if (this.supports_burst && applicationInterface.isCameraBurstPref()) {
-            if (applicationInterface.getBurstForNoiseReduction()) {
+            if (applicationInterface.isUltraDetailRawPref() && supportsRaw()) {
+                camera_controller.setBurstType(CameraController.BurstType.BURSTTYPE_NORMAL);
+                camera_controller.setBurstForNoiseReduction(false, false);
+                camera_controller.setUltraDetailRawBurst(true, applicationInterface.getUltraDetailFramesPref());
+            } else if (applicationInterface.getBurstForNoiseReduction()) {
+                camera_controller.setUltraDetailRawBurst(false, 10);
                 if (this.supports_exposure_time) { // noise reduction mode also needs manual exposure
                     ApplicationInterface.NRModePref nr_mode = applicationInterface.getNRModePref();
                     camera_controller.setBurstType(CameraController.BurstType.BURSTTYPE_NORMAL);
@@ -2679,11 +2773,13 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                     camera_controller.setBurstType(CameraController.BurstType.BURSTTYPE_NONE);
                 }
             } else {
+                camera_controller.setUltraDetailRawBurst(false, 10);
                 camera_controller.setBurstType(CameraController.BurstType.BURSTTYPE_NORMAL);
                 camera_controller.setBurstForNoiseReduction(false, false);
                 camera_controller.setBurstNImages(applicationInterface.getBurstNImages());
             }
         } else {
+            camera_controller.setUltraDetailRawBurst(false, 10);
             camera_controller.setBurstType(CameraController.BurstType.BURSTTYPE_NONE);
         }
     }
@@ -4204,6 +4300,21 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 break;
         }
 
+        // 10-bit HDR video needs HEVC Main10 (HLG10 -> Main10, HDR10 -> Main10HDR10)
+        String pref_dynamic_range = applicationInterface.getVideoDynamicRangePref();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && camera_controller != null
+                && !pref_dynamic_range.equals("off")
+                && camera_controller.setVideoDynamicRange(pref_dynamic_range).equals(pref_dynamic_range)) {
+            video_profile.fileFormat = MediaRecorder.OutputFormat.MPEG_4;
+            video_profile.fileExtension = "mp4";
+            video_profile.videoCodec = MediaRecorder.VideoEncoder.HEVC;
+            video_profile.audioCodec = MediaRecorder.AudioEncoder.AAC;
+            video_profile.videoEncodingProfile = pref_dynamic_range.equals("hdr10")
+                    ? MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
+                    : MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10;
+            video_profile.videoEncodingLevel = MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel51;
+        }
+
         if (MyDebug.LOG)
             Log.d(TAG, "returning video_profile: " + video_profile);
         return video_profile;
@@ -4404,6 +4515,12 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         int targetHeight = Math.min(display_size.y, display_size.x);
         if (targetHeight <= 0) {
             targetHeight = display_size.y;
+        }
+        if (is_video && !applicationInterface.getVideoDynamicRangePref().equals("off")) {
+            // A 10-bit preview stream is as costly as the recording itself for the ISP/GPU; a
+            // screen-sized one makes the HAL drop frames (visible stutter) in the first seconds
+            // of 4K60 recording. Keep the preview small - it's only a viewfinder.
+            targetHeight = Math.min(targetHeight, MAX_PREVIEW_HEIGHT_10BIT);
         }
         // Try to find the size which matches the aspect ratio, and is closest match to
         // display height
@@ -5111,6 +5228,10 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         }
     }
 
+    public float getExposureStep() {
+        return this.exposure_step;
+    }
+
     public String getExposureCompensationString(int exposure) {
         float exposure_ev = exposure * exposure_step;
         // show a "+" even for exactly 0, so that we have a consistent text length
@@ -5448,7 +5569,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         }
         boolean old_is_video = is_video;
         if (this.is_video) {
-            if (video_recorder != null) {
+            if (hasActiveVideoRecorder()) {
                 stopVideo(false);
             }
             this.is_video = false;
@@ -6550,6 +6671,19 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 Log.d(TAG, "enable_sound? " + enable_sound);
             camera_controller.enableShutterSound(enable_sound); // Camera2 API can disable video sound too
 
+            boolean has_capture_rate_factor = Math.abs(applicationInterface.getVideoCaptureRateFactor() - 1.0f) > 1.0e-5f;
+            String pref_dynamic_range = applicationInterface.getVideoDynamicRangePref();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    && ProMediaCodecVideoRecorder.shouldUseFor(using_android_l, video_high_speed,
+                            has_capture_rate_factor, profile, pref_dynamic_range)) {
+                if (startProMediaCodecVideoRecording(profile, pref_dynamic_range, max_filesize_restart)) {
+                    return;
+                }
+                if (MyDebug.LOG) {
+                    Log.w(TAG, "Falling back to MediaRecorder after ProMediaCodecVideoRecorder prepare failure");
+                }
+            }
+
             MediaRecorder local_video_recorder = new MediaRecorder();
             this.camera_controller.unlock();
             if (MyDebug.LOG)
@@ -6661,6 +6795,10 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 cameraSurface.setVideoRecorder(local_video_recorder);
 
                 local_video_recorder.setOrientationHint(getImageVideoRotation());
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                        && persistent_video_surface != null && persistent_video_surface.isValid()) {
+                    local_video_recorder.setInputSurface(persistent_video_surface);
+                }
                 if (MyDebug.LOG)
                     Log.d(TAG, "about to prepare video recorder");
 
@@ -6912,15 +7050,133 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
 
     private void failedToStartVideoRecorder(VideoProfile profile) {
         applicationInterface.onVideoRecordStartError(profile);
-        video_recorder.reset();
-        video_recorder.release();
-        video_recorder = null;
+        if (pro_video_recorder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            pro_video_recorder.release();
+            pro_video_recorder = null;
+        }
+        if (video_recorder != null) {
+            video_recorder.reset();
+            video_recorder.release();
+            video_recorder = null;
+        }
         video_recorder_is_paused = false;
         applicationInterface.deleteUnusedVideo(videoFileInfo.video_method, videoFileInfo.video_uri,
                 videoFileInfo.video_filename);
         videoFileInfo = new VideoFileInfo();
         applicationInterface.cameraInOperation(false, true);
         this.reconnectCamera(true);
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.Q)
+    private boolean startProMediaCodecVideoRecording(final VideoProfile profile, final String pref_dynamic_range,
+            final boolean max_filesize_restart) {
+        ProMediaCodecVideoRecorder local_pro = new ProMediaCodecVideoRecorder(profile, pref_dynamic_range);
+        this.camera_controller.unlock();
+        local_pro.setOnInfoListener(new ProMediaCodecVideoRecorder.InfoListener() {
+            @Override
+            public void onInfo(final int what, final int extra) {
+                Activity activity = (Activity) Preview.this.getContext();
+                activity.runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        onVideoInfo(what, extra);
+                    }
+                });
+            }
+        });
+        local_pro.setOnErrorListener(new ProMediaCodecVideoRecorder.ErrorListener() {
+            @Override
+            public void onError(final int what, final int extra) {
+                Activity activity = (Activity) Preview.this.getContext();
+                activity.runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        onVideoError(what, extra);
+                    }
+                });
+            }
+        });
+
+        camera_controller.initVideoRecorderPrePrepare(null);
+        if (profile.no_audio_permission) {
+            showToast(null, R.string.permission_record_audio_not_available, true);
+        }
+
+        boolean store_location = applicationInterface.getGeotaggingPref();
+        if (store_location && applicationInterface.getLocation() != null) {
+            Location location = applicationInterface.getLocation();
+            local_pro.setLocation((float) location.getLatitude(), (float) location.getLongitude());
+        }
+
+        boolean told_app_starting = false;
+        try {
+            ApplicationInterface.VideoMaxFileSize video_max_filesize = applicationInterface.getVideoMaxFileSizePref();
+            if (video_max_filesize.max_filesize > 0) {
+                local_pro.setMaxFileSize(video_max_filesize.max_filesize);
+            }
+            video_restart_on_max_filesize = video_max_filesize.auto_restart;
+
+            long video_max_duration = applicationInterface.getVideoMaxDurationPref();
+            if (max_filesize_restart) {
+                if (video_max_duration > 0) {
+                    video_max_duration -= video_accumulated_time;
+                    if (video_max_duration < min_safe_restart_video_time) {
+                        video_max_duration = min_safe_restart_video_time;
+                    }
+                }
+            } else {
+                video_accumulated_time = 0;
+            }
+            local_pro.setMaxDuration((int) video_max_duration);
+
+            if (videoFileInfo.video_method == ApplicationInterface.VideoMethod.FILE) {
+                local_pro.setOutputFile(videoFileInfo.video_filename);
+            } else {
+                local_pro.setOutputFile(videoFileInfo.video_pfd_saf.getFileDescriptor());
+            }
+            local_pro.setOrientationHint(getImageVideoRotation());
+            if (persistent_video_surface != null && persistent_video_surface.isValid()) {
+                local_pro.setPersistentInputSurface(persistent_video_surface);
+            }
+            local_pro.prepare();
+        } catch (NoFreeStorageException e) {
+            MyDebug.logStackTrace(TAG, "nofreestorageexception starting pro video recorder", e);
+            local_pro.release();
+            videoFileInfo.close();
+            applicationInterface.deleteUnusedVideo(videoFileInfo.video_method, videoFileInfo.video_uri,
+                    videoFileInfo.video_filename);
+            videoFileInfo = new VideoFileInfo();
+            applicationInterface.cameraInOperation(false, true);
+            this.reconnectCamera(true);
+            this.showToast(null, R.string.video_no_free_space);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            MyDebug.logStackTrace(TAG, "ProMediaCodecVideoRecorder prepare failed", e);
+            local_pro.release();
+            return false; // allow clean fallback to MediaRecorder
+        }
+
+        try {
+            applicationInterface.cameraInOperation(true, true);
+            told_app_starting = true;
+            applicationInterface.startingVideo();
+
+            boolean want_photo_video_recording = supportsPhotoVideoRecording()
+                    && applicationInterface.usePhotoVideoRecording();
+            camera_controller.initVideoRecorderSurfacePostPrepare(local_pro.getSurface(), want_photo_video_recording);
+            local_pro.start();
+            this.pro_video_recorder = local_pro;
+            videoRecordingStarted(max_filesize_restart);
+            return true;
+        } catch (CameraControllerException | RuntimeException e) {
+            MyDebug.logStackTrace(TAG, "failed starting pro video recorder", e);
+            this.pro_video_recorder = local_pro;
+            if (told_app_starting) {
+                applicationInterface.stoppingVideo();
+            }
+            failedToStartVideoRecorder(profile);
+            return true;
+        }
     }
 
     /**
@@ -6937,14 +7193,22 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             if (video_recorder_is_paused) {
                 if (MyDebug.LOG)
                     Log.d(TAG, "resuming...");
-                video_recorder.resume();
+                if (pro_video_recorder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    pro_video_recorder.resume();
+                } else if (video_recorder != null) {
+                    video_recorder.resume();
+                }
                 video_recorder_is_paused = false;
                 video_start_time = System.currentTimeMillis();
                 this.showToast(pause_video_toast, R.string.video_resume, true);
             } else {
                 if (MyDebug.LOG)
                     Log.d(TAG, "pausing...");
-                video_recorder.pause();
+                if (pro_video_recorder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    pro_video_recorder.pause();
+                } else if (video_recorder != null) {
+                    video_recorder.pause();
+                }
                 video_recorder_is_paused = true;
                 long last_time = System.currentTimeMillis() - video_start_time;
                 video_accumulated_time += last_time;
@@ -7352,6 +7616,19 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 if (!applicationInterface.onRawBurstPictureTaken(raw_images, current_date)) {
                     if (MyDebug.LOG)
                         Log.e(TAG, "applicationInterface.onRawBurstPictureTaken failed");
+                }
+            }
+
+            @Override
+            public void onUltraRawBurstCaptured(long nativeBatchHandle,
+                    net.sourceforge.opencamera.ultraraw.UltraRawMetadata meta) {
+                initDate();
+                if (!applicationInterface.onUltraRawBurstCaptured(nativeBatchHandle, meta, current_date)) {
+                    if (MyDebug.LOG)
+                        Log.e(TAG, "applicationInterface.onUltraRawBurstCaptured failed");
+                    success = false;
+                } else {
+                    success = true;
                 }
             }
 
@@ -9000,9 +9277,13 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                         @SuppressLint("InflateParams") // we add the view a few lines below
                         final View view = LayoutInflater.from(activity).inflate(R.layout.toast_textview, null);
                         active_fake_toast = view.findViewById(R.id.text_view);
-                        active_fake_toast.setShadowLayer(shadow_radius, 0.0f, 0.0f, Color.BLACK);
-                        active_fake_toast.setPadding(0, offset_y, 0, 0);
                         active_fake_toast.setText(message);
+                        android.widget.FrameLayout.LayoutParams toastLp = new android.widget.FrameLayout.LayoutParams(
+                                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                                android.view.Gravity.CENTER_HORIZONTAL | android.view.Gravity.TOP);
+                        toastLp.topMargin = Math.max((int) (84 * scale + 0.5f), offset_y);
+                        active_fake_toast.setLayoutParams(toastLp);
                         if (MyDebug.LOG)
                             Log.d(TAG, "create new fake toast: " + active_fake_toast);
                         final FrameLayout rootLayout = activity.findViewById(android.R.id.content);
@@ -9924,7 +10205,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
     }
 
     public boolean isVideoRecording() {
-        return video_recorder != null && video_start_time_set;
+        return hasActiveVideoRecorder() && video_start_time_set;
     }
 
     public boolean isVideoRecordingPaused() {
@@ -9951,6 +10232,9 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
     }
 
     public int getMaxAmplitude() {
+        if (pro_video_recorder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return pro_video_recorder.getMaxAmplitude();
+        }
         return video_recorder != null ? video_recorder.getMaxAmplitude() : 0;
     }
 

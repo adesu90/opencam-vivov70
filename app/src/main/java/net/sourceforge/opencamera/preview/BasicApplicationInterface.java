@@ -160,6 +160,16 @@ public abstract class BasicApplicationInterface implements ApplicationInterface 
     }
 
     @Override
+    public String getVideoDynamicRangePref() {
+        return "off";
+    }
+
+    @Override
+    public String getVideoColorSpacePref() {
+        return "auto";
+    }
+
+    @Override
     public float getVideoProfileGamma() {
         return 0;
     }
@@ -351,6 +361,16 @@ public abstract class BasicApplicationInterface implements ApplicationInterface 
     @Override
     public boolean getBurstForNoiseReduction() {
         return false;
+    }
+
+    @Override
+    public boolean isUltraDetailRawPref() {
+        return false;
+    }
+
+    @Override
+    public int getUltraDetailFramesPref() {
+        return 10;
     }
 
     @Override
@@ -668,6 +688,15 @@ public abstract class BasicApplicationInterface implements ApplicationInterface 
 
     @Override
     public boolean onRawBurstPictureTaken(List<RawImage> raw_images, Date current_date) {
+        return false;
+    }
+
+    @Override
+    public boolean onUltraRawBurstCaptured(long nativeBatchHandle,
+            net.sourceforge.opencamera.ultraraw.UltraRawMetadata meta, Date current_date) {
+        if (nativeBatchHandle != 0L) {
+            net.sourceforge.opencamera.ultraraw.UltraRawProcessor.releaseBatch(nativeBatchHandle);
+        }
         return false;
     }
 

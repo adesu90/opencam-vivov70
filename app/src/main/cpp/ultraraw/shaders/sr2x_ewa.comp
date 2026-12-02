@@ -1,0 +1,434 @@
+#version 450
+
+// Strip-based 2x Anisotropic EWA Super-Resolution + Dual-Exposure Linear RAW Fusion
+// Full fp32 precision on Adreno 722 / Vulkan 1.1 (zero 16-bit storage extensions required).
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+struct FrameInfo {
+    uint rawWordOffset;
+    int srcY0;
+    int srcRows;
+    int motionOffset;
+    float evScale;
+    float gyroWeight;
+    int isHighlight;
+    int pad0;
+};
+
+layout(std140, binding = 0) uniform SrParams {
+    int W;
+    int H;
+    int cfaPattern;
+    int numAlt;
+
+    int hasHighlightFrames;
+    int lscWidth;
+    int lscHeight;
+    int tilesX;
+
+    int tilesY;
+    int tileSizeFull;
+    float tau;
+    float isoSigma;
+
+    float sigPerpMin;
+    float sigParMax;
+    float clipKnee;
+    float clipCeil;
+
+    vec4 blackLevel;
+    vec4 invRange;
+    vec4 wb;
+    vec4 noiseS;
+    vec4 noiseO;
+    vec4 lanczosK0;
+    vec4 lanczosK1;
+} u;
+
+layout(std430, binding = 1) readonly buffer RefRgbSliceBuf {
+    float refRgb[];
+};
+
+layout(std430, binding = 2) readonly buffer RawSlicesBuf {
+    uint rawSlices[];
+};
+
+layout(std430, binding = 3) readonly buffer FrameMetaBuf {
+    FrameInfo frames[];
+};
+
+layout(std430, binding = 4) readonly buffer MotionBuf {
+    vec4 motionData[]; // .x = dx, .y = dy, .z = confidence
+};
+
+layout(std430, binding = 5) readonly buffer LscBuf {
+    float lscMap[];
+};
+
+layout(std430, binding = 6) writeonly buffer Strip2xBuf {
+    vec4 strip2x[];
+};
+
+layout(push_constant) uniform StripPC {
+    int haloY0;
+    int haloRows1x;
+    int refSliceY0;
+    int refSliceRows;
+    int stripY0;
+    int stripRows1x;
+} pc;
+
+const float Q_MAX = 4.5;
+
+int cfaChannel(int x, int y) {
+    int p = ((y & 1) << 1) | (x & 1);
+    return p ^ (u.cfaPattern & 3);
+}
+
+int cfaToRgb(int cfaCh) {
+    return (cfaCh == 0) ? 0 : ((cfaCh == 3) ? 2 : 1);
+}
+
+vec3 loadRefRgb(int px, int py) {
+    int cx = clamp(px, 0, u.W - 1);
+    int cy = clamp(py, pc.refSliceY0, pc.refSliceY0 + pc.refSliceRows - 1) - pc.refSliceY0;
+    int idx = (cy * u.W + cx) * 3;
+    return vec3(refRgb[idx], refRgb[idx + 1], refRgb[idx + 2]);
+}
+
+vec3 sampleRefRgbBilinear(float fx, float fy) {
+    float cfx = clamp(fx, 0.0, float(u.W - 1));
+    float cfy = clamp(fy, 0.0, float(u.H - 1));
+    int x0 = int(floor(cfx));
+    int y0 = int(floor(cfy));
+    int x1 = min(u.W - 1, x0 + 1);
+    int y1 = min(u.H - 1, y0 + 1);
+    float fu = cfx - float(x0);
+    float fv = cfy - float(y0);
+    vec3 p00 = loadRefRgb(x0, y0);
+    vec3 p10 = loadRefRgb(x1, y0);
+    vec3 p01 = loadRefRgb(x0, y1);
+    vec3 p11 = loadRefRgb(x1, y1);
+    return mix(mix(p00, p10, fu), mix(p01, p11, fu), fv);
+}
+
+float loadRawPixel(int frameSlot, int ax, int ay) {
+    FrameInfo fi = frames[frameSlot];
+    int cx = clamp(ax, 0, u.W - 1);
+    int ly = clamp(ay - fi.srcY0, 0, fi.srcRows - 1);
+    uint idx = uint(ly) * uint(u.W) + uint(cx);
+    uint word = rawSlices[fi.rawWordOffset + (idx >> 1u)];
+    uint val = ((idx & 1u) == 0u) ? (word & 0xFFFFu) : (word >> 16u);
+    return float(val);
+}
+
+vec4 sampleLsc4(int x, int y) {
+    if (u.lscWidth <= 1 || u.lscHeight <= 1) {
+        return vec4(1.0);
+    }
+    float fxPos = (float(x) / float(max(1, u.W - 1))) * float(u.lscWidth - 1);
+    float fyPos = (float(y) / float(max(1, u.H - 1))) * float(u.lscHeight - 1);
+    int x0 = clamp(int(floor(fxPos)), 0, u.lscWidth - 1);
+    int y0 = clamp(int(floor(fyPos)), 0, u.lscHeight - 1);
+    int x1 = min(u.lscWidth - 1, x0 + 1);
+    int y1 = min(u.lscHeight - 1, y0 + 1);
+    float fx = fxPos - float(x0);
+    float fy = fyPos - float(y0);
+
+    int i00 = (y0 * u.lscWidth + x0) * 4;
+    int i10 = (y0 * u.lscWidth + x1) * 4;
+    int i01 = (y1 * u.lscWidth + x0) * 4;
+    int i11 = (y1 * u.lscWidth + x1) * 4;
+
+    vec4 g00 = vec4(lscMap[i00], lscMap[i00 + 1], lscMap[i00 + 2], lscMap[i00 + 3]);
+    vec4 g10 = vec4(lscMap[i10], lscMap[i10 + 1], lscMap[i10 + 2], lscMap[i10 + 3]);
+    vec4 g01 = vec4(lscMap[i01], lscMap[i01 + 1], lscMap[i01 + 2], lscMap[i01 + 3]);
+    vec4 g11 = vec4(lscMap[i11], lscMap[i11 + 1], lscMap[i11 + 2], lscMap[i11 + 3]);
+
+    vec4 v = mix(mix(g00, g10, fx), mix(g01, g11, fx), fy);
+    return clamp(v, vec4(0.5), vec4(4.0));
+}
+
+vec3 sampleMotionBilinear(int motionOffset, int x, int y) {
+    float tileFull = float(max(1, u.tileSizeFull));
+    float tx = clamp((float(x) + 0.5) / tileFull - 0.5, 0.0, float(u.tilesX - 1));
+    float ty = clamp((float(y) + 0.5) / tileFull - 0.5, 0.0, float(u.tilesY - 1));
+    int x0 = int(floor(tx));
+    int y0 = int(floor(ty));
+    int x1 = min(x0 + 1, u.tilesX - 1);
+    int y1 = min(y0 + 1, u.tilesY - 1);
+    float fx = tx - float(x0);
+    float fy = ty - float(y0);
+
+    vec3 m00 = motionData[motionOffset + y0 * u.tilesX + x0].xyz;
+    vec3 m10 = motionData[motionOffset + y0 * u.tilesX + x1].xyz;
+    vec3 m01 = motionData[motionOffset + y1 * u.tilesX + x0].xyz;
+    vec3 m11 = motionData[motionOffset + y1 * u.tilesX + x1].xyz;
+
+    return mix(mix(m00, m10, fx), mix(m01, m11, fx), fy);
+}
+
+void computeLocalStructureTensor(int x, int y, out float nx, out float ny, out float coherency) {
+    float jxx = 0.0;
+    float jxy = 0.0;
+    float jyy = 0.0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        int py = clamp(y + dy, 0, u.H - 1);
+        int pyM = clamp(py - 1, 0, u.H - 1);
+        int pyP = clamp(py + 1, 0, u.H - 1);
+        for (int dx = -1; dx <= 1; ++dx) {
+            int px = clamp(x + dx, 0, u.W - 1);
+            int pxM = clamp(px - 1, 0, u.W - 1);
+            int pxP = clamp(px + 1, 0, u.W - 1);
+            float gx = 0.5 * (loadRefRgb(pxP, py).g - loadRefRgb(pxM, py).g);
+            float gy = 0.5 * (loadRefRgb(px, pyP).g - loadRefRgb(px, pyM).g);
+            jxx += gx * gx;
+            jxy += gx * gy;
+            jyy += gy * gy;
+        }
+    }
+    float trace = jxx + jyy;
+    float diff = jxx - jyy;
+    float disc = sqrt(diff * diff + 4.0 * jxy * jxy);
+    float l1 = 0.5 * (trace + disc);
+    float l2 = 0.5 * (trace - disc);
+
+    float rawCoh = (l1 - l2) / (l1 + l2 + 1e-6);
+    float energyGate = l1 / (l1 + 8e-4);
+    coherency = clamp(rawCoh * energyGate, 0.0, 1.0);
+
+    if (disc > 1e-8) {
+        float vx = l1 - jyy;
+        float vy = jxy;
+        float len = sqrt(vx * vx + vy * vy);
+        if (len > 1e-7) {
+            nx = vx / len;
+            ny = vy / len;
+        } else {
+            nx = 1.0;
+            ny = 0.0;
+        }
+    } else {
+        nx = 1.0;
+        ny = 0.0;
+    }
+}
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int localY = int(gl_GlobalInvocationID.y);
+    if (x >= u.W || localY >= pc.haloRows1x) {
+        return;
+    }
+    int y = pc.haloY0 + localY;
+
+    vec3 refArr = loadRefRgb(x, y);
+
+    // Hoist LSC + WB + noise variance ONCE per 1x pixel
+    vec4 lscWb = sampleLsc4(x, y) * u.wb;
+    vec3 rgbLscWb = vec3(lscWb.x, 0.5 * (lscWb.y + lscWb.z), lscWb.w);
+    vec3 rgbNoiseS = vec3(u.noiseS.x, 0.5 * (u.noiseS.y + u.noiseS.z), u.noiseS.w);
+    vec3 rgbNoiseO = vec3(u.noiseO.x, 0.5 * (u.noiseO.y + u.noiseO.z), u.noiseO.w);
+
+    vec3 sigLin = max(vec3(0.0), refArr / max(vec3(0.1), rgbLscWb));
+    vec3 normSigma = sqrt(max(vec3(1e-7), rgbNoiseS * sigLin + rgbNoiseO)) * rgbLscWb + vec3(0.004);
+    vec3 ts = u.tau * normSigma;
+    vec3 invTauSigma2 = vec3(1.0) / (ts * ts);
+
+    // Dual-exposure highlight saturation check on reference 4-neighborhood
+    float refRawNormMax = 0.0;
+    if (u.hasHighlightFrames != 0) {
+        int refC = cfaChannel(x, y);
+        refRawNormMax = (loadRawPixel(0, x, y) - u.blackLevel[refC]) * u.invRange[refC];
+
+        int xm1 = max(0, x - 1);
+        int xp1 = min(u.W - 1, x + 1);
+        int ym1 = max(0, y - 1);
+        int yp1 = min(u.H - 1, y + 1);
+
+        int cL = cfaChannel(xm1, y);
+        refRawNormMax = max(refRawNormMax, (loadRawPixel(0, xm1, y) - u.blackLevel[cL]) * u.invRange[cL]);
+        int cR = cfaChannel(xp1, y);
+        refRawNormMax = max(refRawNormMax, (loadRawPixel(0, xp1, y) - u.blackLevel[cR]) * u.invRange[cR]);
+        int cU = cfaChannel(x, ym1);
+        refRawNormMax = max(refRawNormMax, (loadRawPixel(0, x, ym1) - u.blackLevel[cU]) * u.invRange[cU]);
+        int cD = cfaChannel(x, yp1);
+        refRawNormMax = max(refRawNormMax, (loadRawPixel(0, x, yp1) - u.blackLevel[cD]) * u.invRange[cD]);
+    }
+
+    bool refNearClip = (u.hasHighlightFrames != 0) && (refRawNormMax >= u.clipKnee);
+    float refAnchorSatScale = (u.hasHighlightFrames != 0)
+            ? (1.0 - 0.94 * smoothstep(u.clipKnee, u.clipCeil, refRawNormMax))
+            : 1.0;
+
+    // Local 2x2 structure tensor for Wronski Anisotropic EWA kernel
+    float nx, ny, coh;
+    computeLocalStructureTensor(x, y, nx, ny, coh);
+    float tx = -ny;
+    float ty = nx;
+    float sigPerp = u.isoSigma + coh * (u.sigPerpMin - u.isoSigma);
+    float sigPar = u.isoSigma + coh * (u.sigParMax - u.isoSigma);
+    float inv2SigPerp2 = 0.5 / (sigPerp * sigPerp);
+    float inv2SigPar2 = 0.5 / (sigPar * sigPar);
+
+    // Initialize 4 sub-pixels in registers from reference anchor
+    const vec2 subOff[4] = vec2[4](
+        vec2(-0.25, -0.25),
+        vec2( 0.25, -0.25),
+        vec2(-0.25,  0.25),
+        vec2( 0.25,  0.25)
+    );
+
+    int refMeasRgb = cfaToRgb(cfaChannel(x, y));
+    vec3 baseAnchorW = vec3(
+        (refMeasRgb == 0) ? 1.25 : 0.30,
+        (refMeasRgb == 1) ? 1.25 : 0.30,
+        (refMeasRgb == 2) ? 1.25 : 0.30
+    ) * refAnchorSatScale;
+
+    vec3 sAcc[4];
+    vec3 wAcc[4];
+    for (int k = 0; k < 4; ++k) {
+        vec3 anchor = sampleRefRgbBilinear(float(x) + subOff[k].x, float(y) + subOff[k].y);
+        sAcc[k] = anchor * baseAnchorW;
+        wAcc[k] = baseAnchorW;
+    }
+
+    // Splat reference frame's own raw 3x3 neighborhood when unclipped
+    if (!refNearClip) {
+        int yM = max(0, y - 1);
+        int yP = min(u.H - 1, y + 1);
+        int xM = max(0, x - 1);
+        int xP = min(u.W - 1, x + 1);
+        for (int ay = yM; ay <= yP; ++ay) {
+            for (int ax = xM; ax <= xP; ++ax) {
+                int cfaCh = cfaChannel(ax, ay);
+                int rgbCh = cfaToRgb(cfaCh);
+                float v = max(0.0, (loadRawPixel(0, ax, ay) - u.blackLevel[cfaCh]) * u.invRange[cfaCh]);
+                float normVal = v * lscWb[cfaCh];
+                float diff = normVal - refArr[rgbCh];
+                float r2 = (diff * diff) * invTauSigma2[rgbCh];
+                float sampleGate = 1.0 / (1.0 + r2 * r2);
+
+                float baseOx = float(ax - x);
+                float baseOy = float(ay - y);
+                for (int k = 0; k < 4; ++k) {
+                    float ox = baseOx - subOff[k].x;
+                    float oy = baseOy - subOff[k].y;
+                    float dPerp = ox * nx + oy * ny;
+                    float dPar = ox * tx + oy * ty;
+                    float q = dPerp * dPerp * inv2SigPerp2 + dPar * dPar * inv2SigPar2;
+                    if (q >= Q_MAX) continue;
+                    float w = exp(-q) * sampleGate;
+                    sAcc[k][rgbCh] += w * normVal;
+                    wAcc[k][rgbCh] += w;
+                }
+            }
+        }
+    }
+
+    float refLum = dot(refArr, vec3(0.2126, 0.7152, 0.0722));
+
+    // Accumulate all accepted alternate frames (0 EV base + -2 EV highlight recovery)
+    for (int ai = 0; ai < u.numAlt; ++ai) {
+        int slot = ai + 1;
+        FrameInfo af = frames[slot];
+        bool isHl = (af.isHighlight != 0);
+
+        if (isHl && !refNearClip && refLum < 0.22) {
+            continue;
+        }
+
+        vec3 mv = sampleMotionBilinear(af.motionOffset, x, y);
+        if (mv.z < 0.08) {
+            continue;
+        }
+
+        float sx = float(x) + mv.x;
+        float sy = float(y) + mv.y;
+        if (sx < 1.0 || sy < 1.0 || sx >= float(u.W - 2) || sy >= float(u.H - 2)) {
+            continue;
+        }
+
+        int cx = int(floor(sx + 0.5));
+        int cy = int(floor(sy + 0.5));
+        float frameBaseW = mv.z * af.gyroWeight;
+
+        float hlFrameWeight = 1.0;
+        if (isHl) {
+            float midRamp = 0.45 * smoothstep(0.22, 0.72, refLum);
+            float clipRamp = 2.60 * smoothstep(u.clipKnee - 0.06, u.clipCeil, refRawNormMax);
+            hlFrameWeight = midRamp + clipRamp;
+            if (hlFrameWeight < 0.02) {
+                continue;
+            }
+        }
+
+        for (int oyIdx = -1; oyIdx <= 1; ++oyIdx) {
+            int ay = cy + oyIdx;
+            float baseOy = float(ay) - sy;
+            if (baseOy * baseOy > 2.25) continue;
+
+            for (int oxIdx = -1; oxIdx <= 1; ++oxIdx) {
+                int ax = cx + oxIdx;
+                float baseOx = float(ax) - sx;
+                if (baseOx * baseOx + baseOy * baseOy > 2.6) continue;
+
+                int cfaCh = cfaChannel(ax, ay);
+                int rgbCh = cfaToRgb(cfaCh);
+
+                float v = max(0.0, (loadRawPixel(slot, ax, ay) - u.blackLevel[cfaCh]) * u.invRange[cfaCh]);
+
+                float sampleSatW = 1.0;
+                if (!isHl && u.hasHighlightFrames != 0 && v > u.clipKnee) {
+                    sampleSatW = 1.0 - 0.96 * smoothstep(u.clipKnee, u.clipCeil, v);
+                    if (sampleSatW < 0.03) continue;
+                }
+
+                float normVal = v * lscWb[cfaCh] * af.evScale;
+                float refVal = refArr[rgbCh];
+
+                float robustW;
+                if (isHl && refNearClip) {
+                    if (normVal < refVal * 0.65) {
+                        float d = (refVal * 0.65) - normVal;
+                        float r2 = (d * d) * (invTauSigma2[rgbCh] / af.evScale);
+                        robustW = frameBaseW * hlFrameWeight / (1.0 + r2 * r2);
+                    } else {
+                        robustW = frameBaseW * hlFrameWeight;
+                    }
+                } else {
+                    float diff = normVal - refVal;
+                    float invSig = isHl ? (invTauSigma2[rgbCh] / af.evScale) : invTauSigma2[rgbCh];
+                    float r2 = (diff * diff) * invSig;
+                    robustW = (frameBaseW * sampleSatW * hlFrameWeight) / (1.0 + r2 * r2);
+                }
+                if (robustW < 0.01) continue;
+
+                for (int k = 0; k < 4; ++k) {
+                    float ox = baseOx - subOff[k].x;
+                    float oy = baseOy - subOff[k].y;
+                    float dPerp = ox * nx + oy * ny;
+                    float dPar = ox * tx + oy * ty;
+                    float q = dPerp * dPerp * inv2SigPerp2 + dPar * dPar * inv2SigPar2;
+                    if (q >= Q_MAX) continue;
+                    float w = exp(-q) * robustW;
+                    if (w < 0.004) continue;
+                    sAcc[k][rgbCh] += w * normVal;
+                    wAcc[k][rgbCh] += w;
+                }
+            }
+        }
+    }
+
+    int W2 = u.W * 2;
+    int row0 = (localY * 2) * W2;
+    int row1 = (localY * 2 + 1) * W2;
+    int hx0 = x * 2;
+
+    strip2x[row0 + hx0 + 0] = vec4(sAcc[0] / max(vec3(1e-5), wAcc[0]), 0.0);
+    strip2x[row0 + hx0 + 1] = vec4(sAcc[1] / max(vec3(1e-5), wAcc[1]), 0.0);
+    strip2x[row1 + hx0 + 0] = vec4(sAcc[2] / max(vec3(1e-5), wAcc[2]), 0.0);
+    strip2x[row1 + hx0 + 1] = vec4(sAcc[3] / max(vec3(1e-5), wAcc[3]), 0.0);
+}

@@ -659,7 +659,8 @@ public class DrawPreview {
         if( MyDebug.LOG )
             Log.d(TAG, "photoMode: " + photoMode);
 
-        show_time_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowTimePreferenceKey, true);
+        // Samsung One UI 8.5 clean viewfinder: hide top-left clock, storage, ISO/shutter, and battery bar.
+        show_time_pref = false;
         // reset in case user changes the preference:
         dateFormatTimeInstance = DateFormat.getTimeInstance();
         current_time_string = null;
@@ -668,11 +669,11 @@ public class DrawPreview {
 
         show_camera_id_pref = main_activity.isMultiCam() && sharedPreferences.getBoolean(PreferenceKeys.ShowCameraIDPreferenceKey, true);
         //show_camera_id_pref = true; // test
-        show_free_memory_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowFreeMemoryPreferenceKey, true);
-        show_iso_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowISOPreferenceKey, true);
+        show_free_memory_pref = false;
+        show_iso_pref = false;
         show_video_max_amp_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowVideoMaxAmpPreferenceKey, false);
         show_zoom_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowZoomPreferenceKey, true);
-        show_battery_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowBatteryPreferenceKey, true);
+        show_battery_pref = false;
 
         show_angle_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowAnglePreferenceKey, false);
         String angle_highlight_color = sharedPreferences.getString(PreferenceKeys.ShowAngleHighlightColorPreferenceKey, "#14e715");
@@ -1681,8 +1682,15 @@ public class DrawPreview {
                     }
 
                     p.setStyle(Paint.Style.FILL);
-                    p.setColor(Color.argb(64, 0, 0, 0));
-                    canvas.drawRect(icon_dest, p);
+                    p.setColor(Color.argb(105, 0, 0, 0));
+                    float histRadius = 8.0f * scale_dp;
+                    android.graphics.RectF histRect = new android.graphics.RectF(icon_dest);
+                    canvas.drawRoundRect(histRect, histRadius, histRadius, p);
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(1.0f * scale_dp);
+                    p.setColor(Color.argb(45, 255, 255, 255));
+                    canvas.drawRoundRect(histRect, histRadius, histRadius, p);
+                    p.setStyle(Paint.Style.FILL);
 
                     int max = 0;
                     for(int value : histogram) {
@@ -2017,8 +2025,37 @@ public class DrawPreview {
                     pixels_offset_y += text_y;
                 }
                 if( !preview.isVideoRecordingPaused() || ((int)(time_ms / 500)) % 2 == 0 ) { // if video is paused, then flash the video time
-                    applicationInterface.drawTextWithBackground(canvas, p, time_s, color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
-                    pixels_offset_y += text_y;
+                    // Samsung One UI 8.5 coral-red recording timer pill (translucent dark pill when paused)
+                    boolean paused = preview.isVideoRecordingPaused();
+                    int pillBg = paused ? Color.argb(145, 0, 0, 0) : Color.rgb(239, 90, 64); // #EF5A40
+                    float textW = p.measureText(time_s);
+                    float dotR = 3.2f * scale_dp;
+                    float padH = 12.0f * scale_dp;
+                    float padV = 5.0f * scale_dp;
+                    float dotGap = 6.0f * scale_dp;
+                    float totalW = textW + (paused ? 0 : (dotR * 2.0f + dotGap));
+                    float cx = canvas.getWidth() / 2.0f;
+                    float pillBottom = text_base_y - pixels_offset_y + padV;
+                    float pillTop = pillBottom - text_y - padV * 2.0f;
+                    float pillH = pillBottom - pillTop;
+                    android.graphics.RectF recPill = new android.graphics.RectF(
+                            cx - totalW / 2.0f - padH, pillTop,
+                            cx + totalW / 2.0f + padH, pillBottom);
+                    p.setStyle(Paint.Style.FILL);
+                    p.setColor(pillBg);
+                    canvas.drawRoundRect(recPill, pillH / 2.0f, pillH / 2.0f, p);
+                    if( !paused ) {
+                        p.setColor(Color.rgb(252, 252, 252));
+                        canvas.drawCircle(cx - totalW / 2.0f + dotR, (pillTop + pillBottom) / 2.0f, dotR, p);
+                    }
+                    p.setColor(Color.rgb(252, 252, 252));
+                    p.setTextAlign(Paint.Align.LEFT);
+                    float textStartX = cx - totalW / 2.0f + (paused ? 0 : (dotR * 2.0f + dotGap));
+                    Paint.FontMetrics fm = p.getFontMetrics();
+                    float textBaseline = (pillTop + pillBottom) / 2.0f - (fm.ascent + fm.descent) / 2.0f;
+                    canvas.drawText(time_s, textStartX, textBaseline, p);
+                    p.setTextAlign(Paint.Align.CENTER);
+                    pixels_offset_y += (int) (pillH + 6.0f * scale_dp);
                 }
                 if( show_video_max_amp_pref && !preview.isVideoRecordingPaused() ) {
                     // audio amplitude
@@ -2040,37 +2077,33 @@ public class DrawPreview {
                             // new peak
                             video_max_amp_peak = video_max_amp_prev2;
                         }
-                        //video_max_amp_peak = Math.max(video_max_amp_peak, video_max_amp);
                     }
                     float amp_frac = video_max_amp/32767.0f;
                     amp_frac = Math.max(amp_frac, 0.0f);
                     amp_frac = Math.min(amp_frac, 1.0f);
-                    //applicationInterface.drawTextWithBackground(canvas, p, "" + max_amp, color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
 
-                    pixels_offset_y += text_y; // allow extra space
-                    int amp_width = (int) (160 * scale_dp + 0.5f); // convert dps to pixels
-                    int amp_height = (int) (10 * scale_dp + 0.5f); // convert dps to pixels
+                    pixels_offset_y += (int) (8.0f * scale_dp);
+                    int amp_width = (int) (148 * scale_dp + 0.5f);
+                    int amp_height = (int) (7 * scale_dp + 0.5f);
                     int amp_x = (canvas.getWidth() - amp_width)/2;
-                    p.setColor(Color.WHITE);
-                    p.setStyle(Paint.Style.STROKE);
-                    p.setStrokeWidth(stroke_width);
-                    canvas.drawRect(amp_x, text_base_y - pixels_offset_y, amp_x+amp_width, text_base_y - pixels_offset_y+amp_height, p);
+                    float ampTop = text_base_y - pixels_offset_y;
+                    float ampRadius = amp_height / 2.0f;
                     p.setStyle(Paint.Style.FILL);
-                    canvas.drawRect(amp_x, text_base_y - pixels_offset_y, amp_x+amp_frac*amp_width, text_base_y - pixels_offset_y+amp_height, p);
-                    if( amp_frac < 1.0f ) {
-                        p.setColor(Color.BLACK);
-                        p.setAlpha(64);
-                        canvas.drawRect(amp_x+amp_frac*amp_width+1, text_base_y - pixels_offset_y, amp_x+amp_width, text_base_y - pixels_offset_y+amp_height, p);
-                        p.setAlpha(255);
+                    p.setColor(Color.argb(110, 0, 0, 0));
+                    canvas.drawRoundRect(new android.graphics.RectF(amp_x, ampTop, amp_x + amp_width, ampTop + amp_height), ampRadius, ampRadius, p);
+                    p.setColor(Color.rgb(252, 252, 252));
+                    if( amp_frac > 0.01f ) {
+                        canvas.drawRoundRect(new android.graphics.RectF(amp_x, ampTop, amp_x + amp_frac * amp_width, ampTop + amp_height), ampRadius, ampRadius, p);
                     }
                     if( video_max_amp_peak > video_max_amp ) {
                         float peak_frac = video_max_amp_peak/32767.0f;
                         peak_frac = Math.max(peak_frac, 0.0f);
                         peak_frac = Math.min(peak_frac, 1.0f);
-                        p.setColor(Color.YELLOW);
+                        p.setColor(Color.rgb(255, 203, 12)); // One UI amber #FFCB0C
                         p.setStyle(Paint.Style.STROKE);
-                        p.setStrokeWidth(stroke_width);
-                        canvas.drawLine(amp_x+peak_frac*amp_width, text_base_y - pixels_offset_y, amp_x+peak_frac*amp_width, text_base_y - pixels_offset_y+amp_height, p);
+                        p.setStrokeWidth(2.0f * scale_dp);
+                        canvas.drawLine(amp_x+peak_frac*amp_width, ampTop, amp_x+peak_frac*amp_width, ampTop+amp_height, p);
+                        p.setStyle(Paint.Style.FILL);
                         p.setColor(Color.WHITE);
                     }
                 }
@@ -2131,7 +2164,37 @@ public class DrawPreview {
                     // Convert the dps to pixels, based on density scale
                     p.setTextSize(14 * scale_font + 0.5f); // convert dps to pixels
                     p.setTextAlign(Paint.Align.CENTER);
-                    applicationInterface.drawTextWithBackground(canvas, p, getContext().getResources().getString(R.string.zoom) + ": " + zoom_ratio +"x", Color.WHITE, Color.BLACK, canvas.getWidth() / 2, text_base_y - text_y, MyApplicationInterface.Alignment.ALIGNMENT_BOTTOM, ybounds_text, MyApplicationInterface.Shadow.SHADOW_OUTLINE);
+                    int zoom_text_y = text_base_y - text_y;
+                    if (!MainActivity.lock_to_landscape && preview.getView() != null) {
+                        int[] prevLoc = new int[2];
+                        preview.getView().getLocationOnScreen(prevLoc);
+                        int minControlTop = Integer.MAX_VALUE;
+                        int[] checkIds = new int[] {
+                                R.id.oneui_zoom_pill,
+                                R.id.oneui_quick_drawer,
+                                R.id.zoom_seekbar,
+                                R.id.focus_seekbar,
+                                R.id.sliders_container
+                        };
+                        int[] vLoc = new int[2];
+                        for (int id : checkIds) {
+                            View v = main_activity.findViewById(id);
+                            if (v != null && v.getVisibility() == View.VISIBLE && v.getHeight() > 0) {
+                                v.getLocationOnScreen(vLoc);
+                                int relTop = vLoc[1] - prevLoc[1];
+                                if (relTop > 0 && relTop < minControlTop) {
+                                    minControlTop = relTop;
+                                }
+                            }
+                        }
+                        if (minControlTop < Integer.MAX_VALUE) {
+                            int safeY = minControlTop - (int) (14 * scale_dp + 0.5f);
+                            if (safeY < zoom_text_y) {
+                                zoom_text_y = safeY;
+                            }
+                        }
+                    }
+                    applicationInterface.drawTextWithBackground(canvas, p, getContext().getResources().getString(R.string.zoom) + ": " + zoom_ratio +"x", Color.WHITE, Color.BLACK, canvas.getWidth() / 2, zoom_text_y, MyApplicationInterface.Alignment.ALIGNMENT_BOTTOM, ybounds_text, MyApplicationInterface.Shadow.SHADOW_OUTLINE);
                 }
             }
 
@@ -2205,72 +2268,7 @@ public class DrawPreview {
             }
         }
 
-        {
-            /*int focus_seekbars_margin_left_dp = 85;
-            if( want_histogram )
-                focus_seekbars_margin_left_dp += DrawPreview.histogram_height_dp;*/
-            // 135 needed to make room for on-screen info lines in DrawPreview.onDrawInfoLines(), including the histogram
-            // but we also need to take the top_icon_shift into account, for widescreen aspect ratios and "icons along top" UI placement
-            int focus_seekbars_margin_left_dp = 135;
-            int new_focus_seekbars_margin_left = (int) (focus_seekbars_margin_left_dp * scale_dp + 0.5f); // convert dps to pixels
-            if( top_icon_shift > 0 ) {
-                //noinspection SuspiciousNameCombination
-                new_focus_seekbars_margin_left += top_icon_shift;
-            }
-
-            if( focus_seekbars_margin_left == -1 || new_focus_seekbars_margin_left != focus_seekbars_margin_left ) {
-                // we check whether focus_seekbars_margin_left has changed, in case there is a performance cost for setting layoutparams
-                this.focus_seekbars_margin_left = new_focus_seekbars_margin_left;
-                if( MyDebug.LOG )
-                    Log.d(TAG, "set focus_seekbars_margin_left to " + focus_seekbars_margin_left);
-
-                // "left" and "right" here are written assuming we're in landscape system orientation
-
-                View view = main_activity.findViewById(R.id.focus_seekbar);
-                RelativeLayout.LayoutParams layoutParams = (RelativeLayout.LayoutParams)view.getLayoutParams();
-                preview.getView().getLocationOnScreen(gui_location);
-                int preview_left = gui_location[system_orientation_portrait ? 1 : 0];
-                if( system_orientation == MainActivity.SystemOrientation.REVERSE_LANDSCAPE )
-                    preview_left += preview.getView().getWidth(); // actually want preview-right for reverse landscape
-
-                view.getLocationOnScreen(gui_location);
-                int seekbar_right = gui_location[system_orientation_portrait ? 1 : 0];
-                if( system_orientation == MainActivity.SystemOrientation.LANDSCAPE || system_orientation == MainActivity.SystemOrientation.PORTRAIT ) {
-                    // n.b., we read view.getWidth() even if system_orientation is portrait, because the seekbar is rotated in portrait orientation
-                    seekbar_right += view.getWidth();
-                }
-                else {
-                    // and for reversed landscape, the seekbar is rotated 180 degrees, and getLocationOnScreen() returns the location after the rotation
-                    seekbar_right -= view.getWidth();
-                }
-
-                int min_seekbar_width = (int) (150 * scale_dp + 0.5f); // convert dps to pixels
-                int new_seekbar_width;
-                if( system_orientation == MainActivity.SystemOrientation.LANDSCAPE || system_orientation == MainActivity.SystemOrientation.PORTRAIT ) {
-                    new_seekbar_width = seekbar_right - (preview_left+focus_seekbars_margin_left);
-                }
-                else {
-                    // reversed landscape
-                    new_seekbar_width = preview_left - focus_seekbars_margin_left - seekbar_right;
-                }
-                new_seekbar_width = Math.max(new_seekbar_width, min_seekbar_width);
-                /*if( MyDebug.LOG ) {
-                    Log.d(TAG, "preview_left: " + preview_left);
-                    Log.d(TAG, "seekbar_right: " + seekbar_right);
-                    Log.d(TAG, "new_seekbar_width: " + new_seekbar_width);
-                }*/
-                layoutParams.width = new_seekbar_width;
-                view.setLayoutParams(layoutParams);
-
-                view = main_activity.findViewById(R.id.focus_bracketing_target_seekbar);
-                layoutParams = (RelativeLayout.LayoutParams)view.getLayoutParams();
-                layoutParams.width = new_seekbar_width;
-                view.setLayoutParams(layoutParams);
-
-                // need to update due to changing width of focus seekbars
-                main_activity.getMainUI().setFocusSeekbarsRotation();
-            }
-        }
+        // Focus seekbar width & positioning are managed cleanly by MainUI.layoutOneUI().
 
         int battery_x = top_x;
         int battery_y = top_y + (int) (5 * scale_dp + 0.5f);

@@ -539,6 +539,28 @@
         <item>preference_ghost_image_last</item>
         <item>preference_ghost_image_selected</item>
     </string-array>
+    <string-array name="preference_video_dynamic_range_entries">
+        <item>@string/preference_video_dynamic_range_off</item>
+        <item>@string/preference_video_dynamic_range_hlg10</item>
+        <item>@string/preference_video_dynamic_range_hdr10</item>
+    </string-array>
+    <string-array name="preference_video_dynamic_range_values">
+        <item>off</item>
+        <item>hlg10</item>
+        <item>hdr10</item>
+    </string-array>
+    <string-array name="preference_video_color_space_entries">
+        <item>@string/preference_video_color_space_auto</item>
+        <item>@string/preference_video_color_space_srgb</item>
+        <item>@string/preference_video_color_space_display_p3</item>
+        <item>@string/preference_video_color_space_bt2020_hlg</item>
+    </string-array>
+    <string-array name="preference_video_color_space_values">
+        <item>auto</item>
+        <item>srgb</item>
+        <item>display_p3</item>
+        <item>bt2020_hlg</item>
+    </string-array>
     <string-array name="preference_video_log_entries">
         <item>@string/preference_video_log_off</item>
         <item>@string/preference_video_rec709</item>
@@ -884,6 +906,16 @@
     <string-array name="preference_nr_mode_values">
         <item>preference_nr_mode_normal</item>
         <item>preference_nr_mode_low_light</item>
+    </string-array>
+    <string-array name="preference_ultra_detail_frames_entries">
+        <item>8 frames (Faster)</item>
+        <item>12 frames (Recommended Mirrorless HDR+)</item>
+        <item>16 frames (Maximum detail)</item>
+    </string-array>
+    <string-array name="preference_ultra_detail_frames_values">
+        <item>8</item>
+        <item>12</item>
+        <item>16</item>
     </string-array>
     <string-array name="preference_ui_placement_entries">
         <item>@string/preference_ui_placement_left</item>

@@ -1,26 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-
-    <!--
-        Base application theme, dependent on API level. This theme is replaced
-        by AppBaseTheme from res/values-vXX/styles.xml on newer devices.
-    -->
+    <!-- Base application theme styled to Samsung One UI 8.5 Dark Camera & Settings -->
     <style name="AppBaseTheme" parent="@style/Theme.AppCompat.NoActionBar">
-        <!--
-            Theme customizations available in newer API levels can go in
-            res/values-vXX/styles.xml, while customizations related to
-            backward-compatibility can go here.
-        -->
+        <item name="colorPrimary">@color/oneui_surface_card</item>
+        <item name="colorPrimaryDark">@color/oneui_canvas_black</item>
+        <item name="colorAccent">@color/oneui_accent_settings</item>
+        <item name="android:colorAccent">@color/oneui_accent_settings</item>
+        <item name="android:windowBackground">@color/oneui_canvas_black</item>
+        <item name="android:colorBackground">@color/oneui_surface_settings_bg</item>
+        <item name="android:textColorPrimary">@color/oneui_text_primary</item>
+        <item name="android:textColorSecondary">@color/oneui_text_secondary</item>
+        <item name="android:listDivider">@drawable/oneui_settings_divider</item>
         <item name="android:imageButtonStyle">@style/image_button</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/black</item>
+        <item name="android:alertDialogTheme">@style/OneUiAlertDialogTheme</item>
+        <item name="alertDialogTheme">@style/OneUiAlertDialogTheme</item>
     </style>
 
-    <!-- Application theme. -->
+    <!-- Application theme -->
     <style name="AppTheme" parent="AppBaseTheme">
-        <!-- All customizations that are NOT specific to a particular API-level can go here. -->
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowActionBar">false</item>
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowContentOverlay">@null</item>
+    </style>
+
+    <style name="OneUiAlertDialogTheme" parent="Theme.AppCompat.Dialog.Alert">
+        <item name="colorAccent">@color/oneui_accent_settings</item>
+        <item name="android:colorAccent">@color/oneui_accent_settings</item>
+        <item name="android:background">@color/oneui_surface_card</item>
+        <item name="android:textColorPrimary">@color/oneui_text_primary</item>
+        <item name="android:textColorSecondary">@color/oneui_text_secondary</item>
     </style>
 
     <style name="DialogAnimation">
@@ -29,6 +40,6 @@
     </style>
 
     <style name="image_button" parent="@android:style/Widget.Material.ImageButton">
-        <item name="android:backgroundTint">#d05a595b</item> <!-- standard material design backgroundTint is #ff5a595b, but we want transparent image buttons -->
+        <item name="android:background">@null</item>
     </style>
 </resources>

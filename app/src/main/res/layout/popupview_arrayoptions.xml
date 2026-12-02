@@ -1,30 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Generic xml for use with creating the UI for PopupView.addArrayOptionsToPopup().
-    Further customisations are done programatically in code.
-    Important not to create TextViews dynamically in code, due to Google Play emoji policy...
-    -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/layout"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="horizontal">
+    android:layout_height="wrap_content"
+    android:layout_marginLeft="2dp"
+    android:layout_marginTop="2dp"
+    android:layout_marginRight="2dp"
+    android:layout_marginBottom="5dp"
+    android:background="@drawable/oneui_popup_option_normal"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingLeft="2dp"
+    android:paddingRight="2dp">
 
     <Button
         android:id="@+id/button_left"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        />
+        android:textColor="@color/oneui_text_primary" />
+
     <TextView
         android:id="@+id/text_view"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:visibility="visible"
+        android:fontFeatureSettings="tnum"
         android:gravity="center"
-        android:textColor="#ffffffff"
-        />
+        android:textColor="@color/oneui_text_primary"
+        android:textStyle="normal"
+        android:visibility="visible" />
+
     <Button
         android:id="@+id/button_right"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        />
+        android:textColor="@color/oneui_text_primary" />
 </LinearLayout>

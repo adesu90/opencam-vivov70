@@ -18,6 +18,7 @@ import java.util.concurrent.Executor;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.ColorSpace;
 import android.graphics.ImageFormat;
 import android.graphics.Point;
 import android.graphics.Rect;
@@ -37,6 +38,7 @@ import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.DngCreator;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.Capability;
+import android.hardware.camera2.params.ColorSpaceProfiles;
 import android.hardware.camera2.params.ColorSpaceTransform;
 import android.hardware.camera2.params.DynamicRangeProfiles;
 import android.hardware.camera2.params.ExtensionSessionConfiguration;
@@ -111,6 +113,7 @@ public class CameraController2 extends CameraController {
     private boolean supports_face_detect_mode_simple;
     private boolean supports_face_detect_mode_full;
     private boolean supports_optical_stabilization;
+    private boolean supports_preview_video_stabilization;
     private boolean supports_photo_video_recording;
     private boolean supports_white_balance_temperature;
     private String initial_focus_mode; // if non-null, focus mode to use if not set by Preview (rather than relying on
@@ -289,12 +292,212 @@ public class CameraController2 extends CameraController {
     private Surface surface_texture;
     private HandlerThread thread;
     private Handler handler;
+    private HandlerThread raw_reader_thread;
+    private Handler raw_reader_handler;
     private Executor executor;
     private Surface video_recorder_surface;
     private Surface omt_streaming_surface;
+    private Surface persistent_video_surface;
+    private boolean session_has_persistent_video_surface;
+    private boolean ultra_detail_raw_burst;
+    private int ultra_detail_raw_frames = 12;
+    private long ultra_detail_native_batch = 0L;
+    private net.sourceforge.opencamera.ultraraw.UltraRawMetadata ultra_detail_ref_meta;
+    private int ultra_detail_frames_received;
+    private int ultra_detail_burst_gen = 0;
+    private long[] ultra_detail_planned_exp_ns;
+    private int[] ultra_detail_planned_iso;
+    private int ultra_detail_inflight_copies = 0;
+    private boolean ultra_detail_pending_finalize = false;
+    private long ultra_detail_pending_release_batch = 0L;
+    private long ultra_detail_burst_start_ms = 0L;
+    private long ultra_detail_copy_total_ns = 0L;
+    private String ultra_detail_burst_template = "STILL";
+
+    // Lightweight gyroscope ring buffer active ONLY during an Ultra Detail RAW burst (~0.5s)
+    private static final int ULTRA_GYRO_RING_SIZE = 128;
+    private final Object ultra_gyro_lock = new Object();
+    private final long[] ultra_gyro_ts = new long[ULTRA_GYRO_RING_SIZE];
+    private final float[] ultra_gyro_omega = new float[ULTRA_GYRO_RING_SIZE];
+    private int ultra_gyro_write_idx = 0;
+    private int ultra_gyro_count = 0;
+    private android.hardware.SensorEventListener ultra_gyro_listener;
+
+    private void startUltraDetailGyroSampling() {
+        stopUltraDetailGyroSampling();
+        synchronized (ultra_gyro_lock) {
+            ultra_gyro_write_idx = 0;
+            ultra_gyro_count = 0;
+        }
+        try {
+            android.hardware.SensorManager sm = (android.hardware.SensorManager) context
+                    .getSystemService(Context.SENSOR_SERVICE);
+            if (sm == null) return;
+            android.hardware.Sensor gyro = sm.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE);
+            if (gyro == null) return;
+            ultra_gyro_listener = new android.hardware.SensorEventListener() {
+                @Override
+                public void onSensorChanged(android.hardware.SensorEvent event) {
+                    if (event == null || event.values == null || event.values.length < 3) return;
+                    float wx = event.values[0], wy = event.values[1], wz = event.values[2];
+                    float mag = (float) Math.sqrt(wx * wx + wy * wy + wz * wz);
+                    synchronized (ultra_gyro_lock) {
+                        ultra_gyro_ts[ultra_gyro_write_idx] = event.timestamp;
+                        ultra_gyro_omega[ultra_gyro_write_idx] = mag;
+                        ultra_gyro_write_idx = (ultra_gyro_write_idx + 1) % ULTRA_GYRO_RING_SIZE;
+                        if (ultra_gyro_count < ULTRA_GYRO_RING_SIZE) ultra_gyro_count++;
+                    }
+                }
+
+                @Override
+                public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {
+                }
+            };
+            sm.registerListener(ultra_gyro_listener, gyro, android.hardware.SensorManager.SENSOR_DELAY_FASTEST);
+        } catch (Throwable ignored) {
+            ultra_gyro_listener = null;
+        }
+    }
+
+    private void stopUltraDetailGyroSampling() {
+        android.hardware.SensorEventListener l = ultra_gyro_listener;
+        ultra_gyro_listener = null;
+        if (l != null) {
+            try {
+                android.hardware.SensorManager sm = (android.hardware.SensorManager) context
+                        .getSystemService(Context.SENSOR_SERVICE);
+                if (sm != null) {
+                    sm.unregisterListener(l);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private float queryUltraDetailGyroMotion(long frameTimestampNs, long exposureTimeNs) {
+        synchronized (ultra_gyro_lock) {
+            if (ultra_gyro_count == 0) return 0.0f;
+            long winStart = frameTimestampNs - 3_000_000L;
+            long winEnd = frameTimestampNs + Math.max(5_000_000L, exposureTimeNs) + 3_000_000L;
+            double sum = 0.0;
+            int hits = 0;
+            long bestDt = Long.MAX_VALUE;
+            float closest = 0.0f;
+            for (int i = 0; i < ultra_gyro_count; i++) {
+                long ts = ultra_gyro_ts[i];
+                float om = ultra_gyro_omega[i];
+                if (ts >= winStart && ts <= winEnd) {
+                    sum += om;
+                    hits++;
+                }
+                long dt = Math.abs(ts - frameTimestampNs);
+                if (dt < bestDt) {
+                    bestDt = dt;
+                    closest = om;
+                }
+            }
+            if (hits > 0) return (float) (sum / hits);
+            return (bestDt < 150_000_000L) ? closest : 0.0f;
+        }
+    }
+
+    private int getUltraDetailRotationDegrees() {
+        int exifOrient = camera_settings.getExifOrientation();
+        if (exifOrient == ExifInterface.ORIENTATION_ROTATE_90) return 90;
+        if (exifOrient == ExifInterface.ORIENTATION_ROTATE_180) return 180;
+        if (exifOrient == ExifInterface.ORIENTATION_ROTATE_270) return 270;
+        return 0;
+    }
+
+    private void finalizeUltraDetailBurstIfNeeded(final boolean forceComplete) {
+        long batchToDeliver = 0L;
+        net.sourceforge.opencamera.ultraraw.UltraRawMetadata metaToDeliver = null;
+        PictureCallback cbToNotify = null;
+        boolean shouldFinalize = false;
+        int framesGot = 0;
+        int framesExpected = 0;
+        long captureMs = 0L;
+        double copyTotalMs = 0.0;
+        String templateUsed = "STILL";
+        synchronized (background_camera_lock) {
+            if (!ultra_detail_raw_burst || !raw_todo) {
+                return;
+            }
+            if (!forceComplete && n_burst_raw > 0) {
+                return;
+            }
+            if (ultra_detail_inflight_copies > 0) {
+                // Background RAW reader thread is still finishing a lock-free memcpy; let it finalize on completion
+                ultra_detail_pending_finalize = true;
+                return;
+            }
+            shouldFinalize = true;
+            ultra_detail_pending_finalize = false;
+            framesGot = ultra_detail_frames_received;
+            framesExpected = n_burst_total;
+            captureMs = ultra_detail_burst_start_ms > 0L
+                    ? (android.os.SystemClock.elapsedRealtime() - ultra_detail_burst_start_ms) : 0L;
+            copyTotalMs = ultra_detail_copy_total_ns / 1_000_000.0;
+            templateUsed = ultra_detail_burst_template;
+            if (ultra_detail_native_batch != 0L) {
+                if (ultra_detail_frames_received > 0 && ultra_detail_ref_meta != null) {
+                    batchToDeliver = ultra_detail_native_batch;
+                    metaToDeliver = ultra_detail_ref_meta;
+                } else {
+                    net.sourceforge.opencamera.ultraraw.UltraRawProcessor.releaseBatch(ultra_detail_native_batch);
+                }
+                ultra_detail_native_batch = 0L;
+            }
+            ultra_detail_ref_meta = null;
+            ultra_detail_frames_received = 0;
+            ultra_detail_planned_exp_ns = null;
+            ultra_detail_planned_iso = null;
+            n_burst_raw = 0;
+            n_burst = 0;
+            n_burst_taken = n_burst_total;
+            raw_todo = false;
+            cbToNotify = picture_cb;
+        }
+        stopUltraDetailGyroSampling();
+        if (!shouldFinalize) {
+            return;
+        }
+        Log.i(TAG, String.format(Locale.US,
+                "ULTRA_RAW_BURST_CAPTURE template=%s frames=%d/%d captureMs=%dms copyTotalMs=%.1fms",
+                templateUsed, framesGot, framesExpected, captureMs, copyTotalMs));
+        final long deliveredBatch = batchToDeliver;
+        final net.sourceforge.opencamera.ultraraw.UltraRawMetadata deliveredMeta = metaToDeliver;
+        final PictureCallback cb = cbToNotify;
+        final Activity activity = (Activity) context;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (cb != null && deliveredBatch != 0L && deliveredMeta != null) {
+                    cb.onUltraRawBurstCaptured(deliveredBatch, deliveredMeta);
+                } else if (deliveredBatch != 0L) {
+                    net.sourceforge.opencamera.ultraraw.UltraRawProcessor.releaseBatch(deliveredBatch);
+                }
+                checkImagesCompleted();
+            }
+        });
+    }
+
+    @Override
+    public void setUltraDetailRawBurst(boolean enabled, int n_frames) {
+        this.ultra_detail_raw_burst = enabled;
+        this.ultra_detail_raw_frames = Math.max(8, Math.min(16, n_frames));
+    }
 
     public void setOmtStreamingSurface(Surface surface) {
         this.omt_streaming_surface = surface;
+    }
+
+    @Override
+    public void setPersistentVideoSurface(Surface surface) {
+        if (this.persistent_video_surface != surface) {
+            this.session_has_persistent_video_surface = false;
+        }
+        this.persistent_video_surface = surface;
     }
 
     private int preview_width;
@@ -686,6 +889,17 @@ public class CameraController2 extends CameraController {
             Integer current_scene_mode = builder.get(CaptureRequest.CONTROL_SCENE_MODE);
             if (MyDebug.LOG)
                 Log.d(TAG, "current_scene_mode: " + current_scene_mode);
+            if ((has_af_mode && af_mode == CaptureRequest.CONTROL_AF_MODE_OFF) || has_iso) {
+                // Camera2 spec & Qualcomm CamX: CONTROL_MODE_USE_SCENE_MODE (e.g. action / face
+                // priority) overrides CONTROL_AF_MODE_OFF (LENS_FOCUS_DISTANCE) AND
+                // CONTROL_AE_MODE_OFF (SENSOR_SENSITIVITY / SENSOR_EXPOSURE_TIME).
+                // Force CONTROL_MODE_AUTO whenever manual focus OR manual ISO/shutter is active.
+                builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
+                builder.set(CaptureRequest.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_DISABLED);
+                return current_mode == null || current_mode != CameraMetadata.CONTROL_MODE_AUTO
+                        || current_scene_mode == null
+                        || current_scene_mode != CameraMetadata.CONTROL_SCENE_MODE_DISABLED;
+            }
             if (has_face_detect_mode) {
                 // face detection mode overrides scene mode
                 if (MyDebug.LOG)
@@ -834,15 +1048,21 @@ public class CameraController2 extends CameraController {
                     if (MyDebug.LOG)
                         Log.d(TAG, "default_edge_mode: " + default_edge_mode);
                 }
+                int effective_edge_mode = edge_mode;
+                if (effective_edge_mode == CaptureRequest.EDGE_MODE_HIGH_QUALITY
+                        && isTargetingHighNormalFps() && getWantedDynamicRangeProfile() != 0) {
+                    // Multi-pass HIGH_QUALITY ISP sharpening on 4K60 10-bit causes thermal throttling & frame drops
+                    effective_edge_mode = CaptureRequest.EDGE_MODE_FAST;
+                }
                 if (builder.get(CaptureRequest.EDGE_MODE) == null
-                        || builder.get(CaptureRequest.EDGE_MODE) != edge_mode) {
+                        || builder.get(CaptureRequest.EDGE_MODE) != effective_edge_mode) {
                     if (MyDebug.LOG)
-                        Log.d(TAG, "setting edge_mode: " + edge_mode);
-                    builder.set(CaptureRequest.EDGE_MODE, edge_mode);
+                        Log.d(TAG, "setting edge_mode: " + effective_edge_mode);
+                    builder.set(CaptureRequest.EDGE_MODE, effective_edge_mode);
                     changed = true;
                 } else {
                     if (MyDebug.LOG)
-                        Log.d(TAG, "edge_mode was already set: " + edge_mode);
+                        Log.d(TAG, "edge_mode was already set: " + effective_edge_mode);
                 }
             } else if (is_samsung_s7) {
                 if (MyDebug.LOG)
@@ -879,15 +1099,21 @@ public class CameraController2 extends CameraController {
                     if (MyDebug.LOG)
                         Log.d(TAG, "default_noise_reduction_mode: " + default_noise_reduction_mode);
                 }
+                int effective_nr_mode = noise_reduction_mode;
+                if (effective_nr_mode == CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                        && isTargetingHighNormalFps() && getWantedDynamicRangeProfile() != 0) {
+                    // Multi-pass HIGH_QUALITY ISP denoise on 4K60 10-bit causes thermal throttling & frame drops
+                    effective_nr_mode = CaptureRequest.NOISE_REDUCTION_MODE_FAST;
+                }
                 if (builder.get(CaptureRequest.NOISE_REDUCTION_MODE) == null
-                        || builder.get(CaptureRequest.NOISE_REDUCTION_MODE) != noise_reduction_mode) {
+                        || builder.get(CaptureRequest.NOISE_REDUCTION_MODE) != effective_nr_mode) {
                     if (MyDebug.LOG)
-                        Log.d(TAG, "setting noise_reduction_mode: " + noise_reduction_mode);
-                    builder.set(CaptureRequest.NOISE_REDUCTION_MODE, noise_reduction_mode);
+                        Log.d(TAG, "setting noise_reduction_mode: " + effective_nr_mode);
+                    builder.set(CaptureRequest.NOISE_REDUCTION_MODE, effective_nr_mode);
                     changed = true;
                 } else {
                     if (MyDebug.LOG)
-                        Log.d(TAG, "noise_reduction_mode was already set: " + noise_reduction_mode);
+                        Log.d(TAG, "noise_reduction_mode was already set: " + effective_nr_mode);
                 }
             } else if (is_samsung_s7) {
                 if (MyDebug.LOG)
@@ -961,6 +1187,9 @@ public class CameraController2 extends CameraController {
                 if (sensor_frame_duration > 0) {
                     builder.set(CaptureRequest.SENSOR_FRAME_DURATION, sensor_frame_duration);
                 }
+                if (isTargetingHighNormalFps()) {
+                    applyHighNormalFpsVendorKeys(builder);
+                }
                 // builder.set(CaptureRequest.SENSOR_FRAME_DURATION, 1000000000L);
                 // builder.set(CaptureRequest.SENSOR_FRAME_DURATION, 0L);
                 // only need to account for FLASH_MODE_TORCH, otherwise we use fake flash mode
@@ -978,6 +1207,9 @@ public class CameraController2 extends CameraController {
                 if (ae_target_fps_range != null) {
                     Log.d(TAG, "set ae_target_fps_range: " + ae_target_fps_range);
                     builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, ae_target_fps_range);
+                    if (isTargetingHighNormalFps()) {
+                        applyHighNormalFpsVendorKeys(builder);
+                    }
                 }
 
                 // prefer to set flash via the ae mode (otherwise get even worse results),
@@ -1159,12 +1391,27 @@ public class CameraController2 extends CameraController {
                 return;
             }
 
-            builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                    video_stabilization ? CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
-                            : CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+            int stabilization_mode;
+            if (video_stabilization) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && supports_preview_video_stabilization) {
+                    // Android 13+ preview stabilization stabilizes preview, video recording, and OMT streaming.
+                    stabilization_mode = CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION;
+                } else {
+                    stabilization_mode = CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON;
+                }
+            } else {
+                stabilization_mode = CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF;
+            }
+            builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, stabilization_mode);
+            if (!video_stabilization) {
+                // Prevent Vivo/Qualcomm CamX HAL from auto-enabling hidden gyro EIS crop (~10% zoom-in)
+                // when transitioning from preview to a video recording capture session.
+                setIntVendorRequestKey(builder, VIVO_EIS_CONFIG_ENABLE_KEY, 0);
+                setIntVendorRequestKey(builder, QCAMERA3_SESSION_EIS_MODE_KEY, 0);
+            }
             if (supports_optical_stabilization) {
                 if (video_stabilization) {
-                    // should also disable OIS
+                    // Camera2 spec: disable OIS when EIS/video stabilization is active so HAL coordinates stabilization cleanly.
                     if (default_optical_stabilization == null) {
                         // save the default optical_stabilization
                         default_optical_stabilization = builder.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE);
@@ -1173,13 +1420,15 @@ public class CameraController2 extends CameraController {
                     }
                     builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                             CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
-                } else if (default_optical_stabilization != null) {
-                    if (builder.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE) != null
-                            && !builder.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE)
-                                    .equals(default_optical_stabilization)) {
+                } else {
+                    int desired_ois = (default_optical_stabilization != null)
+                            ? default_optical_stabilization
+                            : CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON;
+                    Integer current_ois = builder.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE);
+                    if (current_ois == null || current_ois != desired_ois) {
                         if (MyDebug.LOG)
-                            Log.d(TAG, "set optical stabilization back to: " + default_optical_stabilization);
-                        builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, default_optical_stabilization);
+                            Log.d(TAG, "set optical stabilization to: " + desired_ois);
+                        builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, desired_ois);
                     }
                 }
             }
@@ -2006,6 +2255,7 @@ public class CameraController2 extends CameraController {
 
     private class OnRawImageAvailableListener implements ImageReader.OnImageAvailableListener {
         private final Queue<CaptureResult> capture_results = new LinkedList<>();
+        private final android.util.LongSparseArray<CaptureResult> results_by_timestamp = new android.util.LongSparseArray<>();
         private final Queue<Image> images = new LinkedList<>();
         private boolean skip_next_image = false; // whether to ignore the next image (used for dummy_capture_hack)
 
@@ -2019,23 +2269,36 @@ public class CameraController2 extends CameraController {
                  * we'll end up calling processImage() both in onImageAvailable() and here.
                  */
                 this.capture_results.add(capture_result);
+                if (ultra_detail_raw_burst && capture_result != null) {
+                    Long ts = capture_result.get(CaptureResult.SENSOR_TIMESTAMP);
+                    if (ts != null) {
+                        results_by_timestamp.put(ts, capture_result);
+                    }
+                }
                 if (!images.isEmpty()) {
                     if (MyDebug.LOG)
                         Log.d(TAG, "can now process the image");
-                    // should call processImage() on UI thread, to be consistent with
-                    // onImageAvailable()->processImage()
-                    // important to avoid crash when pause preview is option, tested in
-                    // testTakePhotoRawWaitCaptureResult()
-                    final Activity activity = (Activity) context;
-                    activity.runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (MyDebug.LOG)
-                                Log.d(TAG, "setCaptureResult UI thread call processImage()");
-                            // n.b., intentionally don't set the lock again
-                            processImage();
-                        }
-                    });
+                    if (ultra_detail_raw_burst && raw_reader_handler != null) {
+                        // Ultra Detail RAW burst runs strictly on dedicated background HandlerThread (zero UI stalls!)
+                        raw_reader_handler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                processImage();
+                            }
+                        });
+                    } else {
+                        // Legacy DNG path: keep processImage() on UI thread for testTakePhotoRawWaitCaptureResult()
+                        final Activity activity = (Activity) context;
+                        activity.runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (MyDebug.LOG)
+                                    Log.d(TAG, "setCaptureResult UI thread call processImage()");
+                                // n.b., intentionally don't set the lock again
+                                processImage();
+                            }
+                        });
+                    }
                 }
             }
         }
@@ -2044,9 +2307,18 @@ public class CameraController2 extends CameraController {
             if (MyDebug.LOG)
                 Log.d(TAG, "clear()");
             synchronized (background_camera_lock) {
-                // synchronize just to be safe?
+                // Close any lingering RAW images so ImageReader buffers never leak across shots
+                while (!images.isEmpty()) {
+                    Image img = images.remove();
+                    if (img != null) {
+                        try {
+                            img.close();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
                 capture_results.clear();
-                images.clear();
+                results_by_timestamp.clear();
             }
         }
 
@@ -2059,6 +2331,131 @@ public class CameraController2 extends CameraController {
             DngCreator dngCreator;
             CaptureResult capture_result;
             Image image;
+
+            // Ultra Detail Computational RAW burst path (runs on dedicated raw_reader_thread):
+            // Pop each RAW Image under lock, then run native memcpy + rawImg.close() OUTSIDE
+            // background_camera_lock so CaptureResult callbacks & UI never stall and ImageReader
+            // returns buffers back to CamX HAL at full sensor speed!
+            boolean handledUltraDetail = false;
+            boolean triggerUltraFinalize = false;
+            boolean triggerForceFinalize = false;
+            while (true) {
+                Image rawImg = null;
+                CaptureResult matchedRes = null;
+                long batchHandle = 0L;
+                int expectedGen = 0;
+                long imgTs = 0L;
+                long frameExpNs = 0L;
+                int frameIso = 0;
+                int rotationDeg = 0;
+                boolean needRefMeta = false;
+
+                synchronized (background_camera_lock) {
+                    if (!(ultra_detail_raw_burst && ultra_detail_native_batch != 0L)) {
+                        break;
+                    }
+                    handledUltraDetail = true;
+                    while (!images.isEmpty()) {
+                        Image peekImg = images.peek();
+                        if (peekImg == null) {
+                            images.remove();
+                            continue;
+                        }
+                        imgTs = peekImg.getTimestamp();
+                        matchedRes = results_by_timestamp.get(imgTs);
+                        if (matchedRes == null && ultra_detail_ref_meta == null && capture_results.isEmpty()) {
+                            break; // wait for first CaptureResult to populate sensor calibration metadata
+                        }
+                        if (matchedRes != null) {
+                            results_by_timestamp.remove(imgTs);
+                            capture_results.remove(matchedRes);
+                        } else if (!capture_results.isEmpty()) {
+                            matchedRes = capture_results.remove();
+                        }
+                        rawImg = images.remove();
+                        batchHandle = ultra_detail_native_batch;
+                        expectedGen = ultra_detail_burst_gen;
+                        int frameIdx = ultra_detail_frames_received + ultra_detail_inflight_copies;
+                        frameExpNs = (ultra_detail_planned_exp_ns != null
+                                && frameIdx < ultra_detail_planned_exp_ns.length)
+                                ? ultra_detail_planned_exp_ns[frameIdx] : 0L;
+                        frameIso = (ultra_detail_planned_iso != null
+                                && frameIdx < ultra_detail_planned_iso.length)
+                                ? ultra_detail_planned_iso[frameIdx] : 0;
+                        needRefMeta = (ultra_detail_ref_meta == null && matchedRes != null);
+                        if (needRefMeta) {
+                            rotationDeg = getUltraDetailRotationDegrees();
+                        }
+                        ultra_detail_inflight_copies++;
+                        break;
+                    }
+                }
+
+                if (rawImg == null) {
+                    break;
+                }
+
+                long copyStartNs = System.nanoTime();
+                net.sourceforge.opencamera.ultraraw.UltraRawMetadata computedMeta = null;
+                try {
+                    if (matchedRes != null) {
+                        Long resExp = matchedRes.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+                        Integer resIso = matchedRes.get(CaptureResult.SENSOR_SENSITIVITY);
+                        if (resExp != null && resExp > 0L) frameExpNs = resExp;
+                        if (resIso != null && resIso > 0) frameIso = resIso;
+                    }
+                    float gyroRadPerSec = queryUltraDetailGyroMotion(imgTs, frameExpNs);
+                    Image.Plane plane = rawImg.getPlanes()[0];
+                    net.sourceforge.opencamera.ultraraw.UltraRawProcessor.addRawFrame(
+                            batchHandle, plane.getBuffer(), plane.getRowStride(),
+                            frameExpNs, frameIso, gyroRadPerSec);
+                    if (needRefMeta) {
+                        computedMeta = net.sourceforge.opencamera.ultraraw.UltraRawMetadata.fromCamera2(
+                                rawImg.getWidth(), rawImg.getHeight(),
+                                characteristics, matchedRes, rotationDeg);
+                    }
+                } finally {
+                    rawImg.close();
+                }
+                long copyElapsedNs = System.nanoTime() - copyStartNs;
+
+                long staleBatchToRelease = 0L;
+                synchronized (background_camera_lock) {
+                    ultra_detail_inflight_copies = Math.max(0, ultra_detail_inflight_copies - 1);
+                    if (expectedGen == ultra_detail_burst_gen && ultra_detail_native_batch == batchHandle) {
+                        ultra_detail_copy_total_ns += copyElapsedNs;
+                        if (ultra_detail_ref_meta == null && computedMeta != null) {
+                            ultra_detail_ref_meta = computedMeta;
+                        }
+                        ultra_detail_frames_received++;
+                        n_burst_raw = Math.max(0, n_burst_raw - 1);
+                        n_burst = Math.max(0, n_burst - 1);
+                        n_burst_taken++;
+                        if (n_burst_raw == 0) {
+                            triggerUltraFinalize = true;
+                        } else if (ultra_detail_pending_finalize && ultra_detail_inflight_copies == 0) {
+                            triggerUltraFinalize = true;
+                            triggerForceFinalize = true;
+                        }
+                    }
+                    if (ultra_detail_pending_release_batch != 0L && ultra_detail_inflight_copies == 0) {
+                        staleBatchToRelease = ultra_detail_pending_release_batch;
+                        ultra_detail_pending_release_batch = 0L;
+                    }
+                }
+                if (staleBatchToRelease != 0L) {
+                    net.sourceforge.opencamera.ultraraw.UltraRawProcessor.releaseBatch(staleBatchToRelease);
+                }
+                if (triggerUltraFinalize) {
+                    break;
+                }
+            }
+            if (handledUltraDetail) {
+                if (triggerUltraFinalize) {
+                    finalizeUltraDetailBurstIfNeeded(triggerForceFinalize);
+                }
+                return;
+            }
 
             synchronized (background_camera_lock) {
                 if (capture_results.isEmpty()) {
@@ -2077,6 +2474,7 @@ public class CameraController2 extends CameraController {
                     Log.d(TAG, "now have all info to process raw image");
                     Log.d(TAG, "image timestamp: " + image.getTimestamp());
                 }
+
                 dngCreator = new DngCreator(characteristics, capture_result);
                 // set fields
                 dngCreator.setOrientation(camera_settings.getExifOrientation());
@@ -2202,7 +2600,19 @@ public class CameraController2 extends CameraController {
                 }
                 images.add(image);
             }
-            processImage();
+            if (ultra_detail_raw_burst) {
+                // Execute directly on dedicated background raw_reader_thread (zero UI overhead!)
+                processImage();
+            } else {
+                // Legacy DNG mode expects UI thread for callbacks/checkImagesCompleted()
+                final Activity activity = (Activity) context;
+                activity.runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        processImage();
+                    }
+                });
+            }
             if (MyDebug.LOG)
                 Log.d(TAG, "done (RAW) onImageAvailable");
         }
@@ -2323,6 +2733,9 @@ public class CameraController2 extends CameraController {
         thread = new HandlerThread("CameraBackground");
         thread.start();
         handler = new Handler(thread.getLooper());
+        raw_reader_thread = new HandlerThread("UltraRawReader", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
+        raw_reader_thread.start();
+        raw_reader_handler = new Handler(raw_reader_thread.getLooper());
         executor = new Executor() {
             @Override
             public void execute(Runnable command) {
@@ -2651,6 +3064,7 @@ public class CameraController2 extends CameraController {
     public void release() {
         if (MyDebug.LOG)
             Log.d(TAG, "release: " + this);
+        stopUltraDetailGyroSampling();
         closeCaptureSession();
         CameraDevice camera_to_close = this.camera;
         synchronized (background_camera_lock) {
@@ -2688,6 +3102,16 @@ public class CameraController2 extends CameraController {
                 thread = null;
                 handler = null;
                 executor = null;
+            } catch (InterruptedException e) {
+                MyDebug.logStackTrace(TAG, "InterruptedException", e);
+            }
+        }
+        if (raw_reader_thread != null) {
+            raw_reader_thread.quitSafely();
+            try {
+                raw_reader_thread.join();
+                raw_reader_thread = null;
+                raw_reader_handler = null;
             } catch (InterruptedException e) {
                 MyDebug.logStackTrace(TAG, "InterruptedException", e);
             }
@@ -3408,6 +3832,8 @@ public class CameraController2 extends CameraController {
         for (Range<Integer> r : characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)) {
             ae_fps_ranges.add(new int[] { r.getLower(), r.getUpper() });
         }
+        int[] stream_based_fps_table = getQualcommStreamBasedFpsTable(characteristics);
+        mergeQualcommStreamBasedFpsRanges(ae_fps_ranges, stream_based_fps_table);
         Collections.sort(ae_fps_ranges, new CameraController.RangeSorter());
         if (MyDebug.LOG) {
             Log.d(TAG, "Supported AE video fps ranges: ");
@@ -3432,7 +3858,12 @@ public class CameraController2 extends CameraController {
                 if (camera_size.getWidth() > 4096 || camera_size.getHeight() > 2160)
                     continue; // Nexus 6 returns these, even though not supported?!
                 long mfd = configs.getOutputMinFrameDuration(MediaRecorder.class, camera_size);
-                int max_fps = (int) ((1.0 / mfd) * 1000000000L);
+                int max_fps = (mfd > 0) ? (int) ((1.0 / mfd) * 1000000000L) : 30;
+                int vendor_max_fps = getQualcommStreamBasedMaxFps(
+                        stream_based_fps_table, camera_size.getWidth(), camera_size.getHeight());
+                if (vendor_max_fps > max_fps) {
+                    max_fps = vendor_max_fps;
+                }
                 ArrayList<int[]> fr = new ArrayList<>();
                 fr.add(new int[] { min_fps, max_fps });
                 CameraController.Size normal_video_size = new CameraController.Size(camera_size.getWidth(),
@@ -3809,18 +4240,24 @@ public class CameraController2 extends CameraController {
         supports_optical_stabilization = camera_features.is_optical_stabilization_supported;
 
         camera_features.is_video_stabilization_supported = false;
+        supports_preview_video_stabilization = false;
         int[] supported_video_stabilization_modes = characteristics
                 .get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
         if (supported_video_stabilization_modes != null) {
             for (int supported_video_stabilization_mode : supported_video_stabilization_modes) {
                 if (supported_video_stabilization_mode == CameraCharacteristics.CONTROL_VIDEO_STABILIZATION_MODE_ON) {
                     camera_features.is_video_stabilization_supported = true;
-                    break;
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                        && supported_video_stabilization_mode == CameraCharacteristics.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION) {
+                    camera_features.is_video_stabilization_supported = true;
+                    supports_preview_video_stabilization = true;
                 }
             }
         }
-        if (MyDebug.LOG)
+        if (MyDebug.LOG) {
             Log.d(TAG, "is_video_stabilization_supported: " + camera_features.is_video_stabilization_supported);
+            Log.d(TAG, "supports_preview_video_stabilization: " + supports_preview_video_stabilization);
+        }
 
         camera_features.is_photo_video_recording_supported = CameraControllerManager2
                 .isHardwareLevelSupported(characteristics, CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED);
@@ -3984,6 +4421,241 @@ public class CameraController2 extends CameraController {
         }
 
         return camera_features;
+    }
+
+    /**
+     * Qualcomm CamX HALs (such as Vivo V70 / Snapdragon 7 Gen 4) cap standard
+     * CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES and getOutputMinFrameDuration at 30fps,
+     * while advertising 60fps video capabilities (4K60 / 1080p60 / 720p60) in the
+     * vendor key org.quic.camera2.streamBasedFPS.info.StreamBasedFPSTable as 4-tuples
+     * [width, height, minFps, maxFps].
+     */
+    private static final String QUIC_STREAM_BASED_FPS_KEY =
+            "org.quic.camera2.streamBasedFPS.info.StreamBasedFPSTable";
+    private static final String QUIC_SENSOR_MODE_TABLE_KEY =
+            "org.quic.camera2.sensormode.info.SensorModeTable";
+    private static final String QUIC_STREAM_BASED_PREVIEW_FPS_KEY =
+            "org.quic.camera2.streamBasedFPS.info.PreviewFPS";
+    private static final String QUIC_STREAM_BASED_VIDEO_FPS_KEY =
+            "org.quic.camera2.streamBasedFPS.info.VideoFPS";
+    private static final String VIVO_VIDEO_FRAME_RATE_KEY =
+            "vivo.control.videoFrameRate";
+    private static final String VIVO_FORCE_SENSOR_MODE_KEY =
+            "vivo.control.forceSensorMode";
+    private static final String VIVO_EIS_CONFIG_ENABLE_KEY =
+            "vivo.control.eis.config.enable";
+    private static final String QCAMERA3_SESSION_EIS_MODE_KEY =
+            "org.codeaurora.qcamera3.sessionParameters.EISMode";
+    private int cached_60fps_sensor_mode = -1;
+    private boolean checked_60fps_sensor_mode = false;
+
+    private static void setIntVendorRequestKey(CaptureRequest.Builder builder, String keyName, int value) {
+        if (builder == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return;
+        }
+        try {
+            CaptureRequest.Key<Integer> key = new CaptureRequest.Key<>(keyName, Integer.class);
+            builder.set(key, value);
+            if (MyDebug.LOG) {
+                Log.d(TAG, "set vendor request key " + keyName + " = " + value);
+            }
+        } catch (Throwable e) {
+            if (MyDebug.LOG) {
+                Log.d(TAG, "vendor request key unavailable (" + keyName + "): " + e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Parses Qualcomm's org.quic.camera2.sensormode.info.SensorModeTable
+     * ([numModes, stride, w0, h0, fps0, ...]) to find the highest-resolution sensor
+     * mode index supporting the target FPS (e.g. 60fps -> 3840x2160@60), or -1 if none.
+     */
+    public static int findQualcommSensorModeIndexForFps(int[] sensorModeTable, int targetFps) {
+        if (sensorModeTable == null || sensorModeTable.length < 5) {
+            return -1;
+        }
+        int numModes = sensorModeTable[0];
+        int stride = sensorModeTable[1];
+        if (numModes <= 0 || stride < 3 || 2 + numModes * stride > sensorModeTable.length) {
+            return -1;
+        }
+        int bestIndex = -1;
+        long bestArea = -1;
+        for (int m = 0; m < numModes; m++) {
+            int offset = 2 + m * stride;
+            int w = sensorModeTable[offset];
+            int h = sensorModeTable[offset + 1];
+            int fps = sensorModeTable[offset + 2];
+            if (fps == targetFps && w > 0 && h > 0) {
+                long area = (long) w * h;
+                if (area > bestArea) {
+                    bestArea = area;
+                    bestIndex = m;
+                }
+            }
+        }
+        return bestIndex;
+    }
+
+    private int get60FpsSensorModeIndex() {
+        if (checked_60fps_sensor_mode) {
+            return cached_60fps_sensor_mode;
+        }
+        checked_60fps_sensor_mode = true;
+        if (characteristics == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return -1;
+        }
+        try {
+            CameraCharacteristics.Key<int[]> key =
+                    new CameraCharacteristics.Key<>(QUIC_SENSOR_MODE_TABLE_KEY, int[].class);
+            int[] table = characteristics.get(key);
+            cached_60fps_sensor_mode = findQualcommSensorModeIndexForFps(table, 60);
+            if (MyDebug.LOG) {
+                Log.d(TAG, "Qualcomm 60fps sensor mode index: " + cached_60fps_sensor_mode);
+            }
+        } catch (Throwable e) {
+            if (MyDebug.LOG) {
+                Log.d(TAG, "Unable to read SensorModeTable: " + e.getMessage());
+            }
+        }
+        return cached_60fps_sensor_mode;
+    }
+
+    private void applyHighNormalFpsVendorKeys(CaptureRequest.Builder builder) {
+        if (!isTargetingHighNormalFps() || builder == null) {
+            return;
+        }
+        int targetFps = camera_settings.ae_target_fps_range.getUpper();
+        setIntVendorRequestKey(builder, VIVO_VIDEO_FRAME_RATE_KEY, targetFps);
+        if (targetFps == 60) {
+            int sensorMode = get60FpsSensorModeIndex();
+            if (sensorMode >= 0) {
+                setIntVendorRequestKey(builder, VIVO_FORCE_SENSOR_MODE_KEY, sensorMode);
+            }
+        }
+        setIntVendorRequestKey(builder, QUIC_STREAM_BASED_VIDEO_FPS_KEY, targetFps);
+        setIntVendorRequestKey(builder, QUIC_STREAM_BASED_PREVIEW_FPS_KEY, targetFps);
+    }
+
+    private boolean supportsStreamUseCase(long useCase) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || characteristics == null) {
+            return false;
+        }
+        long[] available = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES);
+        if (available == null) {
+            return false;
+        }
+        for (long v : available) {
+            if (v == useCase) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int[] getQualcommStreamBasedFpsTable(CameraCharacteristics characteristics) {
+        if (characteristics == null) {
+            return null;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                // CameraCharacteristics.getKeys() only returns standard android.* keys and omits
+                // vendor tags; API 29+ exposes the public CameraCharacteristics.Key(name, type)
+                // constructor to query vendor metadata directly.
+                CameraCharacteristics.Key<int[]> vendorKey =
+                        new CameraCharacteristics.Key<>(QUIC_STREAM_BASED_FPS_KEY, int[].class);
+                int[] table = characteristics.get(vendorKey);
+                if (MyDebug.LOG) {
+                    Log.d(TAG, "Qualcomm StreamBasedFPSTable entries: " + (table != null ? table.length : 0));
+                }
+                if (table != null && table.length >= 4) {
+                    return table;
+                }
+            } catch (Throwable e) {
+                if (MyDebug.LOG) {
+                    Log.w(TAG, "Unable to read Qualcomm StreamBasedFPSTable: " + e.getMessage());
+                }
+            }
+        }
+        try {
+            for (CameraCharacteristics.Key<?> key : characteristics.getKeys()) {
+                if (QUIC_STREAM_BASED_FPS_KEY.equals(key.getName())) {
+                    Object value = characteristics.get(key);
+                    if (value instanceof int[]) {
+                        return (int[]) value;
+                    }
+                }
+            }
+        } catch (Throwable e) {
+            if (MyDebug.LOG) {
+                Log.w(TAG, "Unable to scan characteristics keys for StreamBasedFPSTable: " + e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Merge normal-session high frame rate ranges (e.g. [30, 60], [60, 60]) advertised
+     * by Qualcomm's StreamBasedFPSTable into ae_fps_ranges without duplicates.
+     */
+    public static void mergeQualcommStreamBasedFpsRanges(List<int[]> aeFpsRanges, int[] table) {
+        if (aeFpsRanges == null || table == null || table.length < 4) {
+            return;
+        }
+        for (int i = 0; i + 3 < table.length; i += 4) {
+            int width = table[i];
+            int height = table[i + 1];
+            int minFps = table[i + 2];
+            int maxFps = table[i + 3];
+            if (width <= 0 || height <= 0 || minFps <= 0 || maxFps < minFps) {
+                continue;
+            }
+            // Keep strictly normal-session ranges above 30fps up to 60fps; 120/240fps remain
+            // on the constrained high-speed path.
+            if (maxFps <= 30 || maxFps > 60) {
+                continue;
+            }
+            boolean exists = false;
+            for (int[] existing : aeFpsRanges) {
+                if (existing[0] == minFps && existing[1] == maxFps) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                aeFpsRanges.add(new int[] { minFps, maxFps });
+            }
+        }
+    }
+
+    /**
+     * Returns the maximum normal-session FPS (up to 60) advertised for the given video
+     * resolution in Qualcomm's StreamBasedFPSTable, or 0 if not present.
+     */
+    public static int getQualcommStreamBasedMaxFps(int[] table, int width, int height) {
+        if (table == null || table.length < 4) {
+            return 0;
+        }
+        int bestMaxFps = 0;
+        for (int i = 0; i + 3 < table.length; i += 4) {
+            int w = table[i];
+            int h = table[i + 1];
+            int minFps = table[i + 2];
+            int maxFps = table[i + 3];
+            if (w == width && h == height && minFps > 0 && maxFps >= minFps && maxFps > 30 && maxFps <= 60) {
+                if (maxFps > bestMaxFps) {
+                    bestMaxFps = maxFps;
+                }
+            }
+        }
+        return bestMaxFps;
+    }
+
+    private boolean isTargetingHighNormalFps() {
+        return !want_video_high_speed
+                && camera_settings.ae_target_fps_range != null
+                && camera_settings.ae_target_fps_range.getUpper() > 30;
     }
 
     /**
@@ -4899,8 +5571,12 @@ public class CameraController2 extends CameraController {
             }
             updateUseFakePrecaptureMode(camera_settings.flash_value);
 
-            if (camera_settings.setAEMode(previewBuilder, false)) {
-                setRepeatingRequest();
+            if (previewBuilder != null) {
+                boolean changed = camera_settings.setSceneMode(previewBuilder);
+                changed |= camera_settings.setAEMode(previewBuilder, false);
+                if (changed) {
+                    setRepeatingRequest();
+                }
             }
         } catch (CameraAccessException e) {
             MyDebug.logStackTrace(TAG, "failed to set ISO", e);
@@ -4925,8 +5601,12 @@ public class CameraController2 extends CameraController {
         }
         try {
             camera_settings.iso = iso;
-            if (camera_settings.setAEMode(previewBuilder, false)) {
-                setRepeatingRequest();
+            if (previewBuilder != null) {
+                boolean changed = camera_settings.setSceneMode(previewBuilder);
+                changed |= camera_settings.setAEMode(previewBuilder, false);
+                if (changed) {
+                    setRepeatingRequest();
+                }
             }
         } catch (CameraAccessException e) {
             MyDebug.logStackTrace(TAG, "failed to set ISO", e);
@@ -4959,8 +5639,12 @@ public class CameraController2 extends CameraController {
         }
         try {
             camera_settings.exposure_time = exposure_time;
-            if (camera_settings.setAEMode(previewBuilder, false)) {
-                setRepeatingRequest();
+            if (previewBuilder != null) {
+                boolean changed = camera_settings.setSceneMode(previewBuilder);
+                changed |= camera_settings.setAEMode(previewBuilder, false);
+                if (changed) {
+                    setRepeatingRequest();
+                }
             }
         } catch (CameraAccessException e) {
             MyDebug.logStackTrace(TAG, "failed to set exposure time", e);
@@ -5065,6 +5749,110 @@ public class CameraController2 extends CameraController {
         }
         this.want_raw = want_raw;
         this.max_raw_images = max_raw_images;
+    }
+
+    private String video_dynamic_range = "off";
+    private String video_color_space = "auto";
+
+    /** Returns the DynamicRangeProfiles constant requested, or 0 for standard 8-bit SDR. */
+    private long getWantedDynamicRangeProfile() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            switch (video_dynamic_range) {
+                case "hlg10":
+                    return DynamicRangeProfiles.HLG10;
+                case "hdr10":
+                    return DynamicRangeProfiles.HDR10;
+            }
+        }
+        return 0;
+    }
+
+    /** True if the session being created should use a 10-bit dynamic range for video recording. */
+    private boolean isWant10BitVideo() {
+        // The persistent video surface is attached to the preview session before Record is tapped,
+        // so the dynamic range has to be chosen then. Keying this only off video_recorder_surface
+        // (null until recording starts) leaves the preview session in 8-bit SDR, which the
+        // zero-shift fast path then reuses, silently dropping HDR.
+        boolean has_video_surface = video_recorder_surface != null
+                || (persistent_video_surface != null && persistent_video_surface.isValid());
+        return has_video_surface && !want_video_high_speed && getWantedDynamicRangeProfile() != 0;
+    }
+
+    @Override
+    public String setVideoDynamicRange(String value) {
+        if (MyDebug.LOG)
+            Log.d(TAG, "setVideoDynamicRange: " + value);
+        String result = "off";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && value != null && !value.equals("off")) {
+            DynamicRangeProfiles profiles = characteristics
+                    .get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
+            long wanted = value.equals("hlg10") ? DynamicRangeProfiles.HLG10
+                    : value.equals("hdr10") ? DynamicRangeProfiles.HDR10 : 0;
+            if (wanted != 0 && profiles != null && profiles.getSupportedProfiles().contains(wanted)) {
+                result = value;
+            } else if (MyDebug.LOG) {
+                Log.d(TAG, "dynamic range not supported: " + value);
+            }
+        }
+        this.video_dynamic_range = result;
+        if (previewBuilder != null) {
+            boolean changed = camera_settings.setEdgeMode(previewBuilder);
+            changed |= camera_settings.setNoiseReductionMode(previewBuilder);
+            if (changed) {
+                try {
+                    setRepeatingRequest();
+                } catch (CameraAccessException e) {
+                    MyDebug.logStackTrace(TAG, "failed to refresh ISP mode for dynamic range", e);
+                }
+            }
+        }
+        return result;
+    }
+
+    @Override
+    public void setVideoColorSpace(String value) {
+        this.video_color_space = value == null ? "auto" : value;
+    }
+
+    /**
+     * Returns the colour space to request for the session, or null to leave the
+     * HAL default. Only returns a value that the camera advertises for the
+     * requested dynamic range.
+     */
+    @RequiresApi(api = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private ColorSpace.Named getWantedColorSpace() {
+        ColorSpace.Named wanted = null;
+        switch (video_color_space) {
+            case "srgb":
+                wanted = ColorSpace.Named.SRGB;
+                break;
+            case "display_p3":
+                wanted = ColorSpace.Named.DISPLAY_P3;
+                break;
+            case "bt2020_hlg":
+                wanted = ColorSpace.Named.BT2020_HLG;
+                break;
+            default: // auto
+                if (isWant10BitVideo()) {
+                    wanted = video_dynamic_range.equals("hdr10") ? ColorSpace.Named.BT2020_PQ
+                            : ColorSpace.Named.BT2020_HLG;
+                }
+                break;
+        }
+        if (wanted == null) {
+            return null;
+        }
+        ColorSpaceProfiles csp = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES);
+        if (csp == null) {
+            return null;
+        }
+        long profile = isWant10BitVideo() ? getWantedDynamicRangeProfile() : DynamicRangeProfiles.STANDARD;
+        if (!csp.getSupportedColorSpacesForDynamicRange(ImageFormat.PRIVATE, profile).contains(wanted)) {
+            if (MyDebug.LOG)
+                Log.d(TAG, "color space not supported for this dynamic range: " + wanted);
+            return null;
+        }
+        return wanted;
     }
 
     @Override
@@ -5363,20 +6151,21 @@ public class CameraController2 extends CameraController {
         // available listeners (JPEG+RAW) are
         // using the same handler/thread.
         imageReader.setOnImageAvailableListener(onImageAvailableListener = new OnImageAvailableListener(), null);
-        if (want_raw && raw_size != null && !previewIsVideoMode) {
-            // unlike the JPEG imageReader, we can't read the data and close the image
-            // straight away, so we need to allow a larger
-            // value for maxImages
+        if ((want_raw || ultra_detail_raw_burst) && raw_size != null && !previewIsVideoMode) {
+            // For Ultra Detail RAW burst we stream RAW frames on a dedicated background HandlerThread
+            // directly into pre-allocated native buffers and close each Image immediately; maxImages=10..12
+            // eliminates ImageReader backpressure so CamX HAL streams at full sensor speed.
+            int rawMaxImages = ultra_detail_raw_burst
+                    ? Math.max(10, Math.min(Math.max(max_raw_images, 10), 12))
+                    : max_raw_images;
             imageReaderRaw = ImageReader.newInstance(raw_size.getWidth(), raw_size.getHeight(), ImageFormat.RAW_SENSOR,
-                    max_raw_images);
+                    rawMaxImages);
             if (MyDebug.LOG) {
                 Log.d(TAG, "created new imageReaderRaw: " + imageReaderRaw);
                 Log.d(TAG, "imageReaderRaw surface: " + imageReaderRaw.getSurface().toString());
             }
-            // see note above for imageReader.setOnImageAvailableListener for why we use a
-            // null handler
             imageReaderRaw.setOnImageAvailableListener(onRawImageAvailableListener = new OnRawImageAvailableListener(),
-                    null);
+                    raw_reader_handler);
         }
     }
 
@@ -5386,12 +6175,36 @@ public class CameraController2 extends CameraController {
         pending_burst_images.clear();
         pending_burst_images_raw.clear();
         pending_raw_image = null;
+        if (ultra_detail_native_batch != 0L) {
+            if (ultra_detail_inflight_copies > 0) {
+                ultra_detail_pending_release_batch = ultra_detail_native_batch;
+            } else {
+                net.sourceforge.opencamera.ultraraw.UltraRawProcessor.releaseBatch(ultra_detail_native_batch);
+            }
+            ultra_detail_native_batch = 0L;
+        }
+        ultra_detail_pending_finalize = false;
+        ultra_detail_ref_meta = null;
+        ultra_detail_frames_received = 0;
+        ultra_detail_planned_exp_ns = null;
+        ultra_detail_planned_iso = null;
+        stopUltraDetailGyroSampling();
         if (onImageAvailableListener != null) {
             onImageAvailableListener.skip_next_image = false;
         }
         if (onRawImageAvailableListener != null) {
             onRawImageAvailableListener.clear();
             onRawImageAvailableListener.skip_next_image = false;
+        }
+        if (ultra_detail_raw_burst && imageReaderRaw != null) {
+            // Drain any stale RAW frames left in the ImageReader queue before a new burst starts
+            try {
+                Image stale;
+                while ((stale = imageReaderRaw.acquireNextImage()) != null) {
+                    stale.close();
+                }
+            } catch (Throwable ignored) {
+            }
         }
         slow_burst_capture_requests = null;
         n_burst = 0;
@@ -5711,7 +6524,12 @@ public class CameraController2 extends CameraController {
         camera_settings.sensor_frame_duration = (long) (1.0 / (min / 1000.0) * 1000000000L);
 
         try {
-            if (camera_settings.setAEMode(previewBuilder, false)) {
+            boolean changed = camera_settings.setAEMode(previewBuilder, false);
+            if (previewBuilder != null) {
+                changed |= camera_settings.setEdgeMode(previewBuilder);
+                changed |= camera_settings.setNoiseReductionMode(previewBuilder);
+            }
+            if (changed) {
                 setRepeatingRequest();
             }
         } catch (CameraAccessException e) {
@@ -5807,9 +6625,15 @@ public class CameraController2 extends CameraController {
         }
         camera_settings.has_af_mode = true;
         camera_settings.af_mode = focus_mode;
-        camera_settings.setFocusMode(previewBuilder);
-        camera_settings.setFocusDistance(previewBuilder); // also need to set distance, in case changed between
-                                                          // infinity, manual or other modes
+        if (previewBuilder != null) {
+            camera_settings.setSceneMode(previewBuilder);
+            if (focus_mode == CaptureRequest.CONTROL_AF_MODE_OFF && sessionType != SessionType.SESSIONTYPE_EXTENSION) {
+                previewBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
+            }
+            camera_settings.setFocusMode(previewBuilder);
+            camera_settings.setFocusDistance(previewBuilder); // also need to set distance, in case changed between
+                                                              // infinity, manual or other modes
+        }
         // camera_settings.setTonemapProfile(previewBuilder); // testing - if using
         // focus mode to test video profiles, see test_new flag
         try {
@@ -5870,7 +6694,16 @@ public class CameraController2 extends CameraController {
         }
         camera_settings.focus_distance = focus_distance;
         camera_settings.focus_distance_manual = focus_distance;
-        camera_settings.setFocusDistance(previewBuilder);
+        if (previewBuilder != null) {
+            if (camera_settings.has_af_mode && camera_settings.af_mode == CaptureRequest.CONTROL_AF_MODE_OFF) {
+                camera_settings.setSceneMode(previewBuilder);
+                if (sessionType != SessionType.SESSIONTYPE_EXTENSION) {
+                    previewBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
+                }
+                camera_settings.setFocusMode(previewBuilder);
+            }
+            camera_settings.setFocusDistance(previewBuilder);
+        }
         try {
             setRepeatingRequest();
         } catch (CameraAccessException e) {
@@ -6447,9 +7280,14 @@ public class CameraController2 extends CameraController {
         if (MyDebug.LOG)
             Log.d(TAG, "camera: " + camera);
         try {
-            previewBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-            previewBuilder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW);
-            previewIsVideoMode = false;
+            boolean use_record_template = (persistent_video_surface != null
+                    && persistent_video_surface.isValid() && !want_video_high_speed);
+            previewBuilder = camera.createCaptureRequest(
+                    use_record_template ? CameraDevice.TEMPLATE_RECORD : CameraDevice.TEMPLATE_PREVIEW);
+            previewBuilder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+                    use_record_template ? CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD
+                            : CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW);
+            previewIsVideoMode = use_record_template;
             camera_settings.setupBuilder(previewBuilder, false);
             if (MyDebug.LOG)
                 Log.d(TAG, "successfully created preview request");
@@ -6488,6 +7326,22 @@ public class CameraController2 extends CameraController {
             OutputConfiguration config = new OutputConfiguration(surface);
             if (cameraIdSPhysical != null) {
                 config.setPhysicalCameraId(cameraIdSPhysical);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isTargetingHighNormalFps()
+                    && video_recorder_surface != null && camera_settings.video_stabilization) {
+                if (surface == preview_surface
+                        && supportsStreamUseCase(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW)) {
+                    config.setStreamUseCase(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW);
+                } else if (surface == video_recorder_surface
+                        && supportsStreamUseCase(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD)) {
+                    config.setStreamUseCase(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD);
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isWant10BitVideo()
+                    && (surface == preview_surface || surface == video_recorder_surface
+                            || surface == persistent_video_surface)) {
+                // 10-bit video (HLG10 / HDR10): preview and recorder surfaces must share the profile
+                config.setDynamicRangeProfile(getWantedDynamicRangeProfile());
             }
             // On Galaxy S24+ at least, we seem to get Ultra HDR photos even without setting
             // DynamicRangeProfiles.HLG10
@@ -6567,7 +7421,7 @@ public class CameraController2 extends CameraController {
     }
 
     private void createCaptureSession(boolean wait_until_started, Runnable runnable, Runnable on_failed,
-            final MediaRecorder video_recorder, boolean want_photo_video_recording) throws CameraControllerException {
+            final Surface video_surface, boolean want_photo_video_recording) throws CameraControllerException {
         if (MyDebug.LOG)
             Log.d(TAG, "create capture session");
 
@@ -6616,7 +7470,7 @@ public class CameraController2 extends CameraController {
         }
 
         try {
-            if (video_recorder != null) {
+            if (video_surface != null) {
                 if (supports_photo_video_recording && !want_video_high_speed && want_photo_video_recording) {
                     createPictureImageReader();
                 } else {
@@ -6650,7 +7504,7 @@ public class CameraController2 extends CameraController {
                         Log.d(TAG, "created new target: " + surface_texture);
                 }
             }
-            if (video_recorder != null) {
+            if (video_surface != null) {
                 if (MyDebug.LOG)
                     Log.d(TAG, "creating capture session for video recording");
             } else {
@@ -6666,10 +7520,7 @@ public class CameraController2 extends CameraController {
                 Log.d(TAG, "set preview size: " + this.preview_width + " x " + this.preview_height);
 
             synchronized (background_camera_lock) {
-                if (video_recorder != null)
-                    video_recorder_surface = video_recorder.getSurface();
-                else
-                    video_recorder_surface = null;
+                video_recorder_surface = video_surface;
                 if (MyDebug.LOG)
                     Log.d(TAG, "video_recorder_surface: " + video_recorder_surface);
             }
@@ -6724,7 +7575,7 @@ public class CameraController2 extends CameraController {
                         captureSession = session;
                         extensionSession = eSession;
                         previewBuilder.addTarget(surface_texture);
-                        if (video_recorder != null) {
+                        if (video_surface != null) {
                             if (MyDebug.LOG) {
                                 Log.d(TAG, "add video recorder surface to previewBuilder: " + video_recorder_surface);
                             }
@@ -6843,17 +7694,36 @@ public class CameraController2 extends CameraController {
                 preview_surface = getPreviewSurface();
                 List<Surface> surfaces_list = new ArrayList<>();
                 surfaces_list.add(preview_surface);
-                if (video_recorder != null) {
+                session_has_persistent_video_surface = false;
+                if (video_surface != null) {
                     surfaces_list.add(video_recorder_surface);
-                    if (supports_photo_video_recording && !want_video_high_speed && want_photo_video_recording) {
+                    if (video_recorder_surface == persistent_video_surface) {
+                        session_has_persistent_video_surface = true;
+                    }
+                    // On Qualcomm 60fps sessions (e.g. Vivo V70 4K60/1080p60), attaching a full-res 4:3 JPEG
+                    // snapshot surface forces the HAL back to a 30fps sensor mode — omit it like high-speed mode.
+                    if (supports_photo_video_recording && !want_video_high_speed
+                            && !isTargetingHighNormalFps() && want_photo_video_recording && !isWant10BitVideo()) {
                         surfaces_list.add(imageReader.getSurface());
                     }
                     // n.b., raw not supported for photo snapshots while video recording
-                } else if (want_video_high_speed) {
+                } else if (persistent_video_surface != null && persistent_video_surface.isValid()
+                        && !want_video_high_speed) {
+                    // Attach the persistent USAGE_VIDEO_ENCODE surface during video preview so
+                    // CamX / HAL configures the exact video pipeline upfront (zero FOV/crop shift
+                    // and zero CaptureSession teardown when the user taps Record).
+                    surfaces_list.add(persistent_video_surface);
+                    session_has_persistent_video_surface = true;
+                    if (supports_photo_video_recording && !isTargetingHighNormalFps() && !isWant10BitVideo()
+                            && imageReader != null) {
+                        surfaces_list.add(imageReader.getSurface());
+                    }
+                } else if (want_video_high_speed || isTargetingHighNormalFps()) {
                     // future proofing - at the time of writing want_video_high_speed is only set
                     // when recording video,
                     // but if ever this is changed, can only support the preview_surface as a target
-                    // also OMT not supported in high speed
+                    // also skip full-res JPEG ImageReader during 60fps video preview so Qualcomm CamX
+                    // stays in the 60fps stream-based sensor mode.
                 } else if (imageReaderRaw != null) {
                     surfaces_list.add(imageReader.getSurface());
                     surfaces_list.add(imageReaderRaw.getSurface());
@@ -6861,8 +7731,9 @@ public class CameraController2 extends CameraController {
                     surfaces_list.add(imageReader.getSurface());
                 }
 
-                // Add OMT streaming surface if available (and not high speed)
-                if (omt_streaming_surface != null && !want_video_high_speed) {
+                // Add OMT streaming surface if available (and not high speed). Skipped for 10-bit
+                // video: that surface is a standard 8-bit stream and can't share the HDR session.
+                if (omt_streaming_surface != null && !want_video_high_speed && !isWant10BitVideo()) {
                     if (MyDebug.LOG)
                         Log.d(TAG, "adding omt_streaming_surface: " + omt_streaming_surface);
                     surfaces_list.add(omt_streaming_surface);
@@ -6877,7 +7748,7 @@ public class CameraController2 extends CameraController {
                 }
             }
             if (MyDebug.LOG) {
-                if (video_recorder == null) {
+                if (video_surface == null) {
                     if (imageReaderRaw != null) {
                         Log.d(TAG, "imageReaderRaw: " + imageReaderRaw);
                         Log.d(TAG, "imageReaderRaw: " + imageReaderRaw.getWidth());
@@ -6947,7 +7818,7 @@ public class CameraController2 extends CameraController {
                     }, on_failed);
                 }
                 is_video_high_speed = false;
-            } else if (video_recorder != null && want_video_high_speed
+            } else if (video_surface != null && want_video_high_speed
                     && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 // if( want_video_high_speed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M )
                 // {
@@ -6990,7 +7861,15 @@ public class CameraController2 extends CameraController {
                 if (MyDebug.LOG)
                     Log.d(TAG, "create capture session");
                 try {
-                    if ((cameraIdSPhysical != null || want_jpeg_r) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    final boolean high_normal_fps = isTargetingHighNormalFps();
+                    final boolean want_10bit = isWant10BitVideo();
+                    ColorSpace.Named wanted_color_space = null;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        wanted_color_space = getWantedColorSpace();
+                    }
+                    if ((cameraIdSPhysical != null || want_jpeg_r || high_normal_fps || want_10bit
+                            || wanted_color_space != null)
+                            && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         List<OutputConfiguration> outputs = createOutputConfigurationList(surfaces, preview_surface);
                         /*
                          * camera.createCaptureSessionByOutputConfigurations(outputs,
@@ -6999,6 +7878,29 @@ public class CameraController2 extends CameraController {
                          */
                         SessionConfiguration sessionConfiguration = new SessionConfiguration(
                                 SessionConfiguration.SESSION_REGULAR, outputs, executor, myStateCallback);
+                        if (wanted_color_space != null) {
+                            sessionConfiguration.setColorSpace(wanted_color_space);
+                            if (MyDebug.LOG)
+                                Log.d(TAG, "session color space: " + wanted_color_space);
+                        }
+                        if (high_normal_fps) {
+                            // Qualcomm CamX requires CONTROL_AE_TARGET_FPS_RANGE (0x10005, listed in
+                            // availableSessionKeys) in SessionConfiguration.setSessionParameters() to
+                            // select the 60fps StreamBasedFPS sensor mode at session configuration time.
+                            try {
+                                CaptureRequest.Builder sessionParamsBuilder = camera.createCaptureRequest(
+                                        (video_surface != null || session_has_persistent_video_surface)
+                                                ? CameraDevice.TEMPLATE_RECORD
+                                                : CameraDevice.TEMPLATE_PREVIEW);
+                                camera_settings.setupBuilder(sessionParamsBuilder, false);
+                                sessionConfiguration.setSessionParameters(sessionParamsBuilder.build());
+                                if (MyDebug.LOG)
+                                    Log.d(TAG, "setSessionParameters for high normal fps: "
+                                            + camera_settings.ae_target_fps_range);
+                            } catch (Exception e) {
+                                MyDebug.logStackTrace(TAG, "failed to setSessionParameters for 60fps", e);
+                            }
+                        }
                         launchCameraSession(wait_until_started, new CreateCaptureSessionFunction() {
                             @Override
                             public void call() throws CameraAccessException {
@@ -8289,7 +9191,8 @@ public class CameraController2 extends CameraController {
         }
     }
 
-    private void doTakePhotoBurst(CaptureRequest request, CaptureRequest last_request) throws CameraAccessException {
+    private void doTakePhotoBurst(CaptureRequest request, CaptureRequest last_request,
+            List<CaptureRequest> custom_burst_requests) throws CameraAccessException {
         if (burst_type == BurstType.BURSTTYPE_CONTINUOUS) {
             if (MyDebug.LOG) {
                 Log.d(TAG, "continuous capture");
@@ -8338,10 +9241,15 @@ public class CameraController2 extends CameraController {
                 }, continuous_burst_rate_ms);
             }
         } else {
-            List<CaptureRequest> requests = new ArrayList<>();
-            for (int i = 0; i < n_burst - 1; i++)
-                requests.add(request);
-            requests.add(last_request);
+            List<CaptureRequest> requests;
+            if (custom_burst_requests != null && !custom_burst_requests.isEmpty()) {
+                requests = custom_burst_requests;
+            } else {
+                requests = new ArrayList<>();
+                for (int i = 0; i < n_burst - 1; i++)
+                    requests.add(request);
+                requests.add(last_request);
+            }
             if (MyDebug.LOG)
                 Log.d(TAG, "captureBurst");
             int sequenceId = captureSession.captureBurst(requests, previewCaptureCallback, handler);
@@ -8361,6 +9269,7 @@ public class CameraController2 extends CameraController {
         boolean is_new_burst = true;
         CaptureRequest request = null;
         CaptureRequest last_request = null;
+        List<CaptureRequest> ultra_custom_requests = null;
         boolean ok = true;
         ErrorCallback push_take_picture_error_cb = null;
 
@@ -8376,9 +9285,27 @@ public class CameraController2 extends CameraController {
                     Log.d(TAG, "imageReader surface: " + imageReader.getSurface().toString());
                 }
 
-                CaptureRequest.Builder stillBuilder = camera.createCaptureRequest(previewIsVideoMode
-                        ? CameraDevice.TEMPLATE_VIDEO_SNAPSHOT
-                        : camera_settings.has_iso ? CameraDevice.TEMPLATE_MANUAL : CameraDevice.TEMPLATE_STILL_CAPTURE);
+                final boolean is_ultra_raw_burst = !previewIsVideoMode && ultra_detail_raw_burst
+                        && imageReaderRaw != null && raw_size != null
+                        && burst_type == BurstType.BURSTTYPE_NORMAL;
+
+                CaptureRequest.Builder stillBuilder;
+                if (is_ultra_raw_burst) {
+                    // Use TEMPLATE_ZERO_SHUTTER_LAG (fallback TEMPLATE_PREVIEW) so Qualcomm CamX
+                    // streams all 12 RAW frames directly from the live sensor pipeline at full 30 fps
+                    // without triggering TEMPLATE_STILL_CAPTURE single-shot pipeline stalls!
+                    try {
+                        stillBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_ZERO_SHUTTER_LAG);
+                        ultra_detail_burst_template = "ZSL";
+                    } catch (IllegalArgumentException e) {
+                        stillBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                        ultra_detail_burst_template = "PREVIEW";
+                    }
+                } else {
+                    stillBuilder = camera.createCaptureRequest(previewIsVideoMode
+                            ? CameraDevice.TEMPLATE_VIDEO_SNAPSHOT
+                            : camera_settings.has_iso ? CameraDevice.TEMPLATE_MANUAL : CameraDevice.TEMPLATE_STILL_CAPTURE);
+                }
                 // N.B., takePictureBurst() not currently called if previewIsVideoMode==true,
                 // but have put this code here for possible future use.
                 // Important to use TEMPLATE_MANUAL for manual exposure: this fixes bug on Pixel
@@ -8396,7 +9323,71 @@ public class CameraController2 extends CameraController {
                     test_fake_flash_photo++;
                 }
 
-                if (!is_samsung && burst_type == BurstType.BURSTTYPE_NORMAL && burst_for_noise_reduction) {
+                long ultraBaseExpNs = 0L;
+                int ultraBaseIso = 0;
+                long ultraMinExpNs = 100_000L;
+                boolean ultraHasDualExposure = false;
+
+                if (is_ultra_raw_burst) {
+                    // Ultra Detail v3 Mirrorless RAW burst: keep ZSL/Preview streaming intent,
+                    // disable ISP sharpening/NR, lock AE & AWB, request per-frame Lens Shading Map,
+                    // keep Hardware OIS ON, tighten handheld shutter cap, and append 3 (-2 EV) frames!
+                    stillBuilder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+                            "ZSL".equals(ultra_detail_burst_template)
+                                    ? CaptureRequest.CONTROL_CAPTURE_INTENT_ZERO_SHUTTER_LAG
+                                    : CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                            && sessionType != SessionType.SESSIONTYPE_EXTENSION) {
+                        // Disable ring-buffer ZSL replay so exact per-frame 0 EV / -2 EV exposure is honored live
+                        stillBuilder.set(CaptureRequest.CONTROL_ENABLE_ZSL, false);
+                    }
+                    stillBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_OFF);
+                    stillBuilder.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                            CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_OFF);
+                    stillBuilder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF);
+                    stillBuilder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
+                            CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON);
+                    stillBuilder.set(CaptureRequest.CONTROL_AE_LOCK, true);
+                    stillBuilder.set(CaptureRequest.CONTROL_AWB_LOCK, true);
+                    // Freeze AF lens position during the 12-frame ZSL burst so Continuous AF never hunts mid-burst
+                    Integer burstAfMode = stillBuilder.get(CaptureRequest.CONTROL_AF_MODE);
+                    if (burstAfMode != null
+                            && (burstAfMode == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                                || burstAfMode == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
+                        stillBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+                        stillBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                    }
+                    if (supports_optical_stabilization) {
+                        stillBuilder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+                    }
+                    Range<Long> expRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+                    if (expRange != null && expRange.getLower() != null && expRange.getLower() > 0L) {
+                        ultraMinExpNs = expRange.getLower();
+                    }
+                    if (!camera_settings.has_iso && capture_result_has_exposure_time && capture_result_has_iso
+                            && capture_result_exposure_time > 0L && capture_result_iso > 0) {
+                        final long maxHandheldShutterNs = (capture_result_iso >= 1600)
+                                ? 33_333_333L  // 1/30s in very dark scenes
+                                : (capture_result_iso >= 800 ? 20_000_000L : 16_666_667L); // 1/50s..1/60s crisp handheld
+                        ultraBaseExpNs = capture_result_exposure_time;
+                        ultraBaseIso = capture_result_iso;
+                        if (ultraBaseExpNs > maxHandheldShutterNs) {
+                            double ratio = (double) ultraBaseExpNs / (double) maxHandheldShutterNs;
+                            int maxIso = 3200;
+                            Range<Integer> isoRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+                            if (isoRange != null && isoRange.getUpper() != null) {
+                                maxIso = Math.min(3200, isoRange.getUpper());
+                            }
+                            ultraBaseIso = Math.min(maxIso, Math.max(50, (int) Math.round(ultraBaseIso * ratio)));
+                            ultraBaseExpNs = maxHandheldShutterNs;
+                        }
+                        stillBuilder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+                        stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ultraBaseExpNs);
+                        stillBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, ultraBaseIso);
+                        ultraHasDualExposure = (ultraBaseExpNs >= Math.max(400_000L, ultraMinExpNs * 4L));
+                    }
+                } else if (!is_samsung && burst_type == BurstType.BURSTTYPE_NORMAL && burst_for_noise_reduction) {
                     // Must be done after calling setupBuilder(), so we override the default
                     // EDGE_MODE and NOISE_REDUCTION_MODE.
                     // We disable noise-reduction etc for photo mode NR because on many devices this
@@ -8427,7 +9418,17 @@ public class CameraController2 extends CameraController {
                 }
                 // shouldn't add preview surface as a target - see note in
                 // takePictureAfterPrecapture()
-                stillBuilder.addTarget(imageReader.getSurface());
+                if (!is_ultra_raw_burst) {
+                    stillBuilder.addTarget(imageReader.getSurface());
+                } else {
+                    jpeg_todo = false;
+                    raw_todo = true;
+                    // Keep preview surface active alongside RAW so CamX stays in full-rate streaming mode
+                    Surface previewSurf = getPreviewSurface();
+                    if (previewSurf != null) {
+                        stillBuilder.addTarget(previewSurf);
+                    }
+                }
                 // RAW target added below
 
                 if (use_fake_precapture_mode && fake_precapture_torch_performed) {
@@ -8493,6 +9494,44 @@ public class CameraController2 extends CameraController {
                             }
                         }
                     }
+                } else if (is_ultra_raw_burst) {
+                    if (camera_settings.has_iso && camera_settings.exposure_time >= 4_000_000_000L) {
+                        // Long exposure (>= 4s, e.g. 4s..32s tripod/astro): capture 1 full RAW frame
+                        // so a 32s exposure takes 32s instead of 12 x 32s (6.4 minutes)!
+                        n_burst = 1;
+                    } else if (camera_settings.has_iso && camera_settings.exposure_time >= 1_000_000_000L) {
+                        // Medium long exposure (1s..3.9s): capture 3 clean RAW frames
+                        n_burst = 3;
+                    } else {
+                        n_burst = Math.max(8, Math.min(16, ultra_detail_raw_frames));
+                    }
+                    n_burst_taken = 0;
+                    ultra_detail_burst_gen++;
+                    if (ultra_detail_native_batch != 0L) {
+                        if (ultra_detail_inflight_copies > 0) {
+                            ultra_detail_pending_release_batch = ultra_detail_native_batch;
+                        } else {
+                            net.sourceforge.opencamera.ultraraw.UltraRawProcessor.releaseBatch(ultra_detail_native_batch);
+                        }
+                        ultra_detail_native_batch = 0L;
+                    }
+                    ultra_detail_pending_finalize = false;
+                    int cfa = CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB;
+                    Integer cfaObj = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT);
+                    if (cfaObj != null) {
+                        cfa = cfaObj;
+                    }
+                    ultra_detail_ref_meta = null;
+                    ultra_detail_frames_received = 0;
+                    ultra_detail_copy_total_ns = 0L;
+                    ultra_detail_burst_start_ms = android.os.SystemClock.elapsedRealtime();
+                    ultra_detail_native_batch = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.createBatch(
+                            raw_size.getWidth(), raw_size.getHeight(), cfa, n_burst);
+                    if (ultra_detail_native_batch == 0L) {
+                        Log.e(TAG, "Failed to allocate native UltraRaw batch");
+                        throw new CameraAccessException(CameraAccessException.CAMERA_ERROR);
+                    }
+                    startUltraDetailGyroSampling();
                 } else {
                     if (MyDebug.LOG)
                         Log.d(TAG, "user requested n_burst");
@@ -8508,10 +9547,53 @@ public class CameraController2 extends CameraController {
                 if (MyDebug.LOG)
                     Log.d(TAG, "n_burst: " + n_burst);
 
-                stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
-                request = stillBuilder.build();
-                stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE));
-                last_request = stillBuilder.build();
+                if (is_ultra_raw_burst && ultraHasDualExposure && n_burst >= 8) {
+                    // Build atomic Dual-Exposure RAW burst: (n_burst - nHl) base 0 EV + nHl (-2 EV) highlight frames
+                    final int nHl = (n_burst >= 12) ? 3 : 2;
+                    final int nBase = n_burst - nHl;
+                    final long hlExpNs = Math.max(ultraMinExpNs, ultraBaseExpNs / 4L);
+                    ultra_detail_planned_exp_ns = new long[n_burst];
+                    ultra_detail_planned_iso = new int[n_burst];
+                    ultra_custom_requests = new ArrayList<>(n_burst);
+
+                    stillBuilder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+                    stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ultraBaseExpNs);
+                    stillBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, ultraBaseIso);
+                    stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
+                    CaptureRequest baseReq = stillBuilder.build();
+                    request = baseReq;
+                    for (int i = 0; i < nBase; i++) {
+                        ultra_custom_requests.add(baseReq);
+                        ultra_detail_planned_exp_ns[i] = ultraBaseExpNs;
+                        ultra_detail_planned_iso[i] = ultraBaseIso;
+                    }
+
+                    stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, hlExpNs);
+                    stillBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, ultraBaseIso);
+                    stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
+                    CaptureRequest hlReq = stillBuilder.build();
+                    stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE));
+                    CaptureRequest hlLastReq = stillBuilder.build();
+                    last_request = hlLastReq;
+                    for (int i = 0; i < nHl; i++) {
+                        ultra_custom_requests.add(i == nHl - 1 ? hlLastReq : hlReq);
+                        ultra_detail_planned_exp_ns[nBase + i] = hlExpNs;
+                        ultra_detail_planned_iso[nBase + i] = ultraBaseIso;
+                    }
+                } else {
+                    if (is_ultra_raw_burst) {
+                        ultra_detail_planned_exp_ns = new long[n_burst];
+                        ultra_detail_planned_iso = new int[n_burst];
+                        for (int i = 0; i < n_burst; i++) {
+                            ultra_detail_planned_exp_ns[i] = ultraBaseExpNs;
+                            ultra_detail_planned_iso[i] = ultraBaseIso;
+                        }
+                    }
+                    stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
+                    request = stillBuilder.build();
+                    stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE));
+                    last_request = stillBuilder.build();
+                }
 
                 // n.b., don't stop the preview with stop.Repeating when capturing a burst
             } catch (CameraAccessException e) {
@@ -8547,16 +9629,17 @@ public class CameraController2 extends CameraController {
 
                         final CaptureRequest request_f = request;
                         final CaptureRequest last_request_f = last_request;
+                        final List<CaptureRequest> custom_f = ultra_custom_requests;
                         PostCapture post_capture = new PostCapture() {
                             @Override
                             public void call() throws CameraAccessException {
-                                doTakePhotoBurst(request_f, last_request_f);
+                                doTakePhotoBurst(request_f, last_request_f, custom_f);
                             }
                         };
 
                         adjustPreviewToStill(request, post_capture);
                     } else {
-                        doTakePhotoBurst(request, last_request);
+                        doTakePhotoBurst(request, last_request, ultra_custom_requests);
                     }
 
                     if (!continuing_fast_burst) {
@@ -8987,8 +10070,15 @@ public class CameraController2 extends CameraController {
     @Override
     public void initVideoRecorderPostPrepare(MediaRecorder video_recorder, boolean want_photo_video_recording)
             throws CameraControllerException {
+        initVideoRecorderSurfacePostPrepare(video_recorder != null ? video_recorder.getSurface() : null,
+                want_photo_video_recording);
+    }
+
+    @Override
+    public void initVideoRecorderSurfacePostPrepare(Surface video_surface, boolean want_photo_video_recording)
+            throws CameraControllerException {
         if (MyDebug.LOG)
-            Log.d(TAG, "initVideoRecorderPostPrepare");
+            Log.d(TAG, "initVideoRecorderSurfacePostPrepare");
         if (camera == null) {
             Log.e(TAG, "no camera");
             throw new CameraControllerException();
@@ -8996,7 +10086,7 @@ public class CameraController2 extends CameraController {
         BLOCK_FOR_EXTENSIONS(); // not supported for extension sessions
         try {
             if (MyDebug.LOG)
-                Log.d(TAG, "obtain video_recorder surface");
+                Log.d(TAG, "obtain video recorder surface: " + video_surface);
             previewBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
             if (MyDebug.LOG)
                 Log.d(TAG, "done");
@@ -9010,7 +10100,26 @@ public class CameraController2 extends CameraController {
              * CaptureRequest.CONTROL_AUTOFRAMING_ON); // test
              * }
              */
-            createCaptureSession(true, null, null, video_recorder, want_photo_video_recording);
+            previewCaptureCallback.resetVideoDiag();
+            if (video_surface != null && video_surface == persistent_video_surface
+                    && session_has_persistent_video_surface && captureSession != null && !want_video_high_speed) {
+                // Zero-shift fast path: persistent video surface is already configured in the active
+                // CaptureSession, so simply add it as a target without tearing down the session.
+                synchronized (background_camera_lock) {
+                    video_recorder_surface = video_surface;
+                    Surface preview_surface = getPreviewSurface();
+                    if (preview_surface != null) {
+                        previewBuilder.addTarget(preview_surface);
+                    }
+                    previewBuilder.addTarget(video_recorder_surface);
+                    if (omt_streaming_surface != null && !isWant10BitVideo()) {
+                        previewBuilder.addTarget(omt_streaming_surface);
+                    }
+                    setRepeatingRequest();
+                }
+            } else {
+                createCaptureSession(true, null, null, video_surface, want_photo_video_recording);
+            }
         } catch (CameraAccessException e) {
             MyDebug.logStackTrace(TAG, "failed to create capture request for video", e);
             throw new CameraControllerException();
@@ -9019,11 +10128,34 @@ public class CameraController2 extends CameraController {
 
     @Override
     public void reconnect() throws CameraControllerException {
+        previewCaptureCallback.logVideoDiag();
+        previewCaptureCallback.resetVideoDiag();
         if (MyDebug.LOG)
             Log.d(TAG, "reconnect");
         // if we change where we play the STOP_VIDEO_RECORDING sound, make sure it can't
         // be heard in resultant video
         playSound(MediaActionSound.STOP_VIDEO_RECORDING);
+        if (video_recorder_surface != null && video_recorder_surface == persistent_video_surface
+                && session_has_persistent_video_surface && captureSession != null && !want_video_high_speed) {
+            try {
+                synchronized (background_camera_lock) {
+                    video_recorder_surface = null;
+                    createPreviewRequest();
+                    Surface preview_surface = getPreviewSurface();
+                    if (preview_surface != null) {
+                        previewBuilder.addTarget(preview_surface);
+                    }
+                    if (omt_streaming_surface != null && !isWant10BitVideo()) {
+                        previewBuilder.addTarget(omt_streaming_surface);
+                    }
+                    setRepeatingRequest();
+                }
+                return;
+            } catch (CameraAccessException | IllegalStateException e) {
+                MyDebug.logStackTrace(TAG, "fast persistent reconnect failed, recreating session", e);
+                session_has_persistent_video_surface = false;
+            }
+        }
         createPreviewRequest();
         createCaptureSession(true, null, null, null, false);
         /*
@@ -9262,11 +10394,61 @@ public class CameraController2 extends CameraController {
             return requestTag.getType();
         }
 
+        private long diag_last_ts = 0;
+        private int diag_frames = 0;
+        private int diag_gaps = 0;
+        private long diag_max_dt_ns = 0;
+        private int diag_buf_lost_video = 0;
+        private int diag_buf_lost_preview = 0;
+        private long diag_max_exp_ns = 0;
+        private long diag_max_fd_ns = 0;
+
+        private void resetVideoDiag() {
+            diag_last_ts = 0;
+            diag_frames = 0;
+            diag_gaps = 0;
+            diag_max_dt_ns = 0;
+            diag_buf_lost_video = 0;
+            diag_buf_lost_preview = 0;
+            diag_max_exp_ns = 0;
+            diag_max_fd_ns = 0;
+        }
+
+        private void logVideoDiag() {
+            if (diag_frames > 0) {
+                Log.w(TAG, "VIDEO_DIAG frames=" + diag_frames + " camGaps(>22ms)=" + diag_gaps
+                        + " maxDtMs=" + String.format(java.util.Locale.US, "%.2f", diag_max_dt_ns / 1e6)
+                        + " bufLostVid=" + diag_buf_lost_video + " bufLostPrev=" + diag_buf_lost_preview
+                        + " maxExpMs=" + String.format(java.util.Locale.US, "%.2f", diag_max_exp_ns / 1e6)
+                        + " maxFdMs=" + String.format(java.util.Locale.US, "%.2f", diag_max_fd_ns / 1e6));
+            }
+        }
+
         @Override
         public void onCaptureBufferLost(@NonNull CameraCaptureSession session, @NonNull CaptureRequest request,
                 @NonNull Surface target, long frameNumber) {
+            if (video_recorder_surface != null) {
+                if (target == video_recorder_surface)
+                    diag_buf_lost_video++;
+                else
+                    diag_buf_lost_preview++;
+            }
             if (MyDebug.LOG)
                 Log.d(TAG, "onCaptureBufferLost: " + frameNumber);
+            if (ultra_detail_raw_burst && imageReaderRaw != null && target == imageReaderRaw.getSurface()) {
+                boolean checkFinalize = false;
+                synchronized (background_camera_lock) {
+                    if (raw_todo && n_burst_raw > 0) {
+                        n_burst_raw = Math.max(0, n_burst_raw - 1);
+                        n_burst = Math.max(0, n_burst - 1);
+                        n_burst_taken++;
+                        checkFinalize = (n_burst_raw == 0);
+                    }
+                }
+                if (checkFinalize) {
+                    finalizeUltraDetailBurstIfNeeded(false);
+                }
+            }
             super.onCaptureBufferLost(session, request, target, frameNumber);
         }
 
@@ -9278,6 +10460,25 @@ public class CameraController2 extends CameraController {
                 Log.d(TAG, "reason: " + failure.getReason());
                 Log.d(TAG, "was image captured?: " + failure.wasImageCaptured());
                 Log.d(TAG, "sequenceId: " + failure.getSequenceId());
+            }
+            RequestTagType tagType = getRequestTagType(request);
+            if (ultra_detail_raw_burst
+                    && (tagType == RequestTagType.CAPTURE || tagType == RequestTagType.CAPTURE_BURST_IN_PROGRESS)) {
+                boolean checkFinalize = false;
+                synchronized (background_camera_lock) {
+                    if (raw_todo && n_burst_raw > 0) {
+                        n_burst_raw = Math.max(0, n_burst_raw - 1);
+                        n_burst = Math.max(0, n_burst - 1);
+                        n_burst_taken++;
+                        checkFinalize = (n_burst_raw == 0);
+                    }
+                }
+                if (checkFinalize) {
+                    finalizeUltraDetailBurstIfNeeded(false);
+                }
+                if (tagType == RequestTagType.CAPTURE) {
+                    callCheckImagesCompleted();
+                }
             }
             super.onCaptureFailed(session, request, failure); // API docs say this does nothing, but call it just to be
                                                               // safe
@@ -9366,6 +10567,22 @@ public class CameraController2 extends CameraController {
                     Log.d(TAG, "exposure time: " + request.get(CaptureRequest.SENSOR_EXPOSURE_TIME));
                     Log.d(TAG, "frame duration: " + request.get(CaptureRequest.SENSOR_FRAME_DURATION));
                 }
+            }
+            if (video_recorder_surface != null) {
+                Long ts = result.get(CaptureResult.SENSOR_TIMESTAMP);
+                if (ts != null) {
+                    if (diag_last_ts != 0) {
+                        long dt = ts - diag_last_ts;
+                        if (dt > diag_max_dt_ns) diag_max_dt_ns = dt;
+                        if (dt > 22_000_000L) diag_gaps++;
+                    }
+                    diag_last_ts = ts;
+                    diag_frames++;
+                }
+                Long exp = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+                if (exp != null && exp > diag_max_exp_ns) diag_max_exp_ns = exp;
+                Long fd = result.get(CaptureResult.SENSOR_FRAME_DURATION);
+                if (fd != null && fd > diag_max_fd_ns) diag_max_fd_ns = fd;
             }
             process(request, result);
             processCompleted(request, result);
@@ -10220,6 +11437,24 @@ public class CameraController2 extends CameraController {
             }
 
             callCheckImagesCompleted();
+            if (ultra_detail_raw_burst && handler != null) {
+                final int expectedGen = ultra_detail_burst_gen;
+                handler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        boolean timedOut = false;
+                        synchronized (background_camera_lock) {
+                            if (ultra_detail_raw_burst && raw_todo && ultra_detail_burst_gen == expectedGen) {
+                                timedOut = true;
+                            }
+                        }
+                        if (timedOut) {
+                            Log.w(TAG, "Ultra Detail RAW burst watchdog finalizing with received frames");
+                            finalizeUltraDetailBurstIfNeeded(true);
+                        }
+                    }
+                }, 2500);
+            }
         }
 
         private void callCheckImagesCompleted() {

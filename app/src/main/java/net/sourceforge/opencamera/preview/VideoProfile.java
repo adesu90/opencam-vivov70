@@ -1,6 +1,7 @@
 package net.sourceforge.opencamera.preview;
 
 import android.media.CamcorderProfile;
+import android.os.Build;
 import android.media.MediaRecorder;
 import android.util.Log;
 
@@ -27,6 +28,8 @@ public class VideoProfile {
     public String fileExtension = "mp4";
     public int videoSource;
     public int videoCodec;
+    public int videoEncodingProfile; // 0 = leave to encoder default; e.g. HEVCProfileMain10 for 10-bit video
+    public int videoEncodingLevel;
     public int videoFrameRate;
     public double videoCaptureRate;
     public int videoBitRate;
@@ -102,6 +105,9 @@ public class VideoProfile {
         media_recorder.setVideoSize(this.videoFrameWidth, this.videoFrameHeight);
         media_recorder.setVideoEncodingBitRate(this.videoBitRate);
         media_recorder.setVideoEncoder(this.videoCodec);
+        if( this.videoEncodingProfile != 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ) {
+            media_recorder.setVideoEncodingProfileLevel(this.videoEncodingProfile, this.videoEncodingLevel);
+        }
         if( record_audio ) {
             media_recorder.setAudioEncodingBitRate(this.audioBitRate);
             media_recorder.setAudioChannels(this.audioChannels);

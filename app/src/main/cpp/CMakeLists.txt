@@ -175,6 +175,91 @@ target_link_libraries(omtbridge
 )
 
 # =============================================================================
+# Ultra Detail Computational RAW Pipeline (libultraraw.so)
+# Independent from OMT/VMX; compiled with -O3, ARM64 NEON (or portable x86_64),
+# Hybrid Vulkan 1.1 GPU Compute shaders (dynamically loaded via dlopen with 100%
+# automatic CPU fallback), and 16 KB ELF page alignment for Android 15/16.
+# =============================================================================
+find_program(ULTRA_RAW_GLSLC
+    NAMES glslc
+    HINTS
+        "${ANDROID_NDK}/shader-tools/darwin-x86_64"
+        "${ANDROID_NDK}/shader-tools/linux-x86_64"
+        "${ANDROID_NDK}/shader-tools/windows-x86_64"
+    NO_CMAKE_FIND_ROOT_PATH
+)
+
+set(ULTRA_RAW_SPV_DIR "${CMAKE_BINARY_DIR}/generated_spv")
+set(ULTRA_RAW_SPV_OUTPUTS)
+set(ULTRA_RAW_VULKAN_DEFS)
+
+if(ULTRA_RAW_GLSLC)
+    file(MAKE_DIRECTORY "${ULTRA_RAW_SPV_DIR}")
+    set(ULTRA_RAW_SHADERS
+        sr2x_ewa
+        lanczos2_h
+        lanczos2_v
+        rl_radial_h
+        rl_radial_v_ratio
+        rl_radial_v_step
+        rl_final_clamp
+    )
+    foreach(_shader ${ULTRA_RAW_SHADERS})
+        set(_src "${CMAKE_CURRENT_SOURCE_DIR}/ultraraw/shaders/${_shader}.comp")
+        set(_out "${ULTRA_RAW_SPV_DIR}/${_shader}_spv.inc")
+        add_custom_command(
+            OUTPUT "${_out}"
+            COMMAND "${ULTRA_RAW_GLSLC}" --target-env=vulkan1.1 -O -mfmt=c "${_src}" -o "${_out}"
+            DEPENDS "${_src}"
+            COMMENT "Compiling Vulkan 1.1 compute shader ${_shader}.comp -> SPIR-V"
+            VERBATIM
+        )
+        list(APPEND ULTRA_RAW_SPV_OUTPUTS "${_out}")
+    endforeach()
+    add_custom_target(ultraraw_shaders DEPENDS ${ULTRA_RAW_SPV_OUTPUTS})
+    set(ULTRA_RAW_VULKAN_DEFS ULTRA_RAW_ENABLE_VULKAN=1)
+else()
+    message(WARNING "NDK glslc not found under ${ANDROID_NDK}/shader-tools; building libultraraw.so CPU-only")
+endif()
+
+add_library(ultraraw SHARED
+    ultraraw/ultra_raw_align.cpp
+    ultraraw/ultra_raw_merge.cpp
+    ultraraw/ultra_raw_demosaic.cpp
+    ultraraw/ultra_raw_tone.cpp
+    ultraraw/ultra_raw_vulkan.cpp
+    ultraraw/ultra_raw_jni.cpp
+)
+
+if(ULTRA_RAW_GLSLC)
+    add_dependencies(ultraraw ultraraw_shaders)
+endif()
+
+target_include_directories(ultraraw PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/ultraraw
+    ${ULTRA_RAW_SPV_DIR}
+)
+
+target_compile_definitions(ultraraw PRIVATE
+    ${ULTRA_RAW_VULKAN_DEFS}
+)
+
+target_compile_options(ultraraw PRIVATE
+    -O3
+    -fPIC
+    -std=c++17
+    -ffast-math
+    -DANDROID
+)
+
+target_link_libraries(ultraraw
+    ${log-lib}
+    dl
+)
+
+target_link_options(ultraraw PRIVATE "-Wl,-z,max-page-size=16384")
+
+# =============================================================================
 # Build provenance stamp
 # =============================================================================
 # Each of vmx / omt / omtbridge gets its own copy of a generated translation unit carrying
@@ -210,4 +295,8 @@ set_source_files_properties(${OMT_PROVENANCE_CPP} PROPERTIES GENERATED TRUE)
 foreach(_omt_lib vmx omt omtbridge)
     target_sources(${_omt_lib} PRIVATE ${OMT_PROVENANCE_CPP})
     add_dependencies(${_omt_lib} omt_provenance_generate)
+    # Android 15-16 (including Vivo V70 / OriginOS 6 on Snapdragon 7 Gen 4) requires 16 KB ELF
+    # LOAD segment alignment for 64-bit native libraries. Passing max-page-size=16384 guarantees
+    # 16 KB alignment across both NDK r27 and NDK r28.
+    target_link_options(${_omt_lib} PRIVATE "-Wl,-z,max-page-size=16384")
 endforeach()

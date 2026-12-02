@@ -1,0 +1,60 @@
+#version 450
+
+// Dual-Sigma Separable Horizontal PSF Blur for Spatially-Varying Radial Richardson-Lucy.
+// Reads srcY ONCE and outputs both 5-tap center PSF and 7-tap corner PSF horizontal passes.
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer SrcBuf {
+    float srcY[];
+};
+
+layout(std430, binding = 1) writeonly buffer OutCenterBuf {
+    float tmpHC[];
+};
+
+layout(std430, binding = 2) writeonly buffer OutCornerBuf {
+    float tmpHE[];
+};
+
+layout(push_constant) uniform RlPC {
+    int W;
+    int H;
+    float cx;
+    float cy;
+    float invMaxR2;
+    float kC0;
+    float kC1;
+    float kC2;
+    float kE0;
+    float kE1;
+    float kE2;
+    float kE3;
+    float noiseFloor;
+    float strength;
+} pc;
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    if (x >= pc.W || y >= pc.H) {
+        return;
+    }
+
+    int row = y * pc.W;
+    int xm3 = max(0, x - 3);
+    int xm2 = max(0, x - 2);
+    int xm1 = max(0, x - 1);
+    int xp1 = min(pc.W - 1, x + 1);
+    int xp2 = min(pc.W - 1, x + 2);
+    int xp3 = min(pc.W - 1, x + 3);
+
+    float s0 = srcY[row + x];
+    float s1 = srcY[row + xm1] + srcY[row + xp1];
+    float s2 = srcY[row + xm2] + srcY[row + xp2];
+    float s3 = srcY[row + xm3] + srcY[row + xp3];
+
+    int idx = row + x;
+    tmpHC[idx] = pc.kC0 * s0 + pc.kC1 * s1 + pc.kC2 * s2;
+    tmpHE[idx] = pc.kE0 * s0 + pc.kE1 * s1 + pc.kE2 * s2 + pc.kE3 * s3;
+}

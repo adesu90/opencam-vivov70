@@ -1,539 +1,681 @@
+<?xml version="1.0" encoding="utf-8"?>
 <RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    tools:context=".MainActivity" >
+    android:background="@color/oneui_canvas_black"
+    tools:context=".MainActivity">
 
+    <!-- Full-bleed live camera viewfinder -->
     <FrameLayout
         android:id="@+id/preview"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_centerInParent="true"
-        />
-    
-    <ImageButton
-        android:id="@+id/take_photo"
-        android:layout_width="100dp"
-        android:layout_height="100dp"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/take_photo"
-        app:srcCompat="@drawable/take_photo_selector"
-        android:stateListAnimator="@animator/button_animation"
-        android:onClick="clickedTakePhoto"
-        android:background="@null"
-        />
+        android:layout_centerInParent="true" />
 
-    <ImageButton
-        android:id="@+id/switch_camera"
-        android:layout_width="60dp"
-        android:layout_height="60dp"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/switch_to_front_camera"
-        app:srcCompat="@drawable/switch_camera"
-        android:stateListAnimator="@animator/button_animation"
-        android:onClick="clickedSwitchCamera"
-        android:background="@drawable/circle_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        />
+    <!-- Subtle top & bottom gradient scrims for crisp legibility over bright scenes -->
+    <View
+        android:id="@+id/oneui_top_scrim"
+        android:layout_width="match_parent"
+        android:layout_height="88dp"
+        android:layout_alignParentTop="true"
+        android:background="@drawable/oneui_top_scrim_bg"
+        android:importantForAccessibility="no" />
 
-    <ImageButton
-        android:id="@+id/switch_multi_camera"
-        android:layout_width="60dp"
-        android:layout_height="60dp"
-        android:paddingLeft="15dp"
-        android:paddingRight="15dp"
-        android:paddingTop="12dp"
-        android:paddingBottom="18dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/switch_multi_camera"
-        app:srcCompat="@drawable/baseline_add_a_photo_white_48"
-        android:onClick="clickedSwitchMultiCamera"
-        android:stateListAnimator="@animator/button_animation"
-        android:background="@drawable/circle_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:visibility="gone"
-        />
+    <View
+        android:id="@+id/oneui_bottom_scrim"
+        android:layout_width="match_parent"
+        android:layout_height="210dp"
+        android:layout_alignParentBottom="true"
+        android:background="@drawable/oneui_bottom_scrim_bg"
+        android:importantForAccessibility="no" />
 
-    <ImageButton
-        android:id="@+id/pause_video"
-        android:layout_width="70dp"
-        android:layout_height="70dp"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/pause_video"
-        app:srcCompat="@drawable/ic_pause_circle_outline_white_48dp"
-        android:onClick="clickedPauseVideo"
-        android:background="@null"
-        android:visibility="gone"
-        />
-
-    <ImageButton
-        android:id="@+id/cancel_panorama"
-        android:layout_width="70dp"
-        android:layout_height="70dp"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/cancel_panorama"
-        app:srcCompat="@drawable/baseline_close_white_48"
-        android:onClick="clickedCancelPanorama"
-        android:stateListAnimator="@animator/button_animation"
-        android:background="@null"
-        android:visibility="gone"
-        />
-
-    <!-- don't have alpha too low, as otherwise flags up Google Play prelaunch warning about contrast ratio too low (should be at least 3)-->
-    <ImageButton
-        android:id="@+id/switch_video"
-        android:layout_width="60dp"
-        android:layout_height="60dp"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/switch_to_video"
-        app:srcCompat="@drawable/take_video"
-        android:stateListAnimator="@animator/button_animation"
-        android:alpha="0.61"
-        android:onClick="clickedSwitchVideo"
-        android:background="@null"
-        />
-
-    <!-- need large padding than pause_video, to reflect that pause_video icon has padding built into the png image -->
-    <ImageButton
-        android:id="@+id/take_photo_when_video_recording"
-        android:layout_width="70dp"
-        android:layout_height="70dp"
-        android:padding="14dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/take_photo"
-        app:srcCompat="@drawable/take_photo_selector"
-        android:stateListAnimator="@animator/button_animation"
-        android:onClick="clickedTakePhotoVideoSnapshot"
-        android:background="@null"
-        android:visibility="gone"
-        />
-
-    <!-- OMT Network Streaming button -->
-    <ImageButton
-        android:id="@+id/omt_streaming"
-        android:layout_width="60dp"
-        android:layout_height="60dp"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/omt_streaming"
-        app:srcCompat="@drawable/ic_videocam_white_48dp"
-        android:stateListAnimator="@animator/button_animation"
-        android:onClick="clickedOmtStreaming"
-        android:background="@drawable/circle_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:visibility="gone"
-        />
-
-    <SeekBar
-        android:id="@+id/zoom_seekbar"
-        android:contentDescription="@string/zoom"
-        android:layout_width="150dp"
-        android:layout_height="50dp"
-        android:background="@color/seekbar_background"
-        />
-
-    <!-- n.b., layout_marginLeft set programmatically in DrawPreview -->
-    <SeekBar
-        android:id="@+id/focus_seekbar"
-        android:contentDescription="@string/focus_distance"
-        android:layout_width="150dp"
-        android:layout_height="50dp"
-        android:layout_marginLeft="0dp"
-        android:layout_marginRight="0dp"
-        android:layout_marginTop="0dp"
-        android:layout_marginBottom="0dp"
-        android:visibility="gone"
-        android:background="@color/seekbar_background"
-        />
-
-    <!-- n.b., layout_marginLeft set programmatically in DrawPreview -->
-    <SeekBar
-        android:id="@+id/focus_bracketing_target_seekbar"
-        android:contentDescription="@string/focus_bracketing_target_distance"
-        android:layout_width="150dp"
-        android:layout_height="50dp"
-        android:layout_marginLeft="0dp"
-        android:layout_marginRight="0dp"
-        android:layout_marginTop="0dp"
-        android:layout_marginBottom="0dp"
-        android:visibility="gone"
-        android:background="@color/seekbar_background"
-        />
-
+    <!-- Legacy anchor preserved for compatibility -->
     <View
         android:id="@+id/gui_anchor"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:padding="1dp"
-        android:scaleType="fitCenter"
-        android:visibility="invisible"
-        />
+        android:visibility="invisible" />
 
-    <!-- padding set to 0 to maximise the size of the thumbnail shown; background is transparent for
-        when the thumbnail aspect ratio doesn't match the button aspect ratio, to avoid showing a
-        shaded background
-        -->
-    <ImageButton
-        android:id="@+id/gallery"
-        android:layout_width="44dp"
-        android:layout_height="44dp"
-        android:padding="0dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/gallery"
-        app:srcCompat="@drawable/baseline_photo_library_white_48"
-        android:background="#00000000"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedGallery"
-        />
+    <!-- ==================== TOP STATUS & ACTION BAR ==================== -->
+
+    <!-- Compact One UI live status pill (resolution / FPS), taps open dedicated Video Size & FPS popover -->
+    <TextView
+        android:id="@+id/oneui_status_pill"
+        android:layout_width="wrap_content"
+        android:layout_height="34dp"
+        android:background="@drawable/oneui_pill_surface"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:maxLines="1"
+        android:paddingLeft="14dp"
+        android:paddingRight="14dp"
+        android:text=""
+        android:textColor="@color/oneui_text_primary"
+        android:textSize="12sp"
+        android:textStyle="normal"
+        android:letterSpacing="0.04"
+        android:stateListAnimator="@animator/button_animation" />
+
+    <!-- OMT Live Network Streaming Status Pill -->
+    <TextView
+        android:id="@+id/omt_status_text"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_alignParentTop="true"
+        android:layout_centerHorizontal="true"
+        android:layout_marginTop="74dp"
+        android:background="@drawable/oneui_omt_live_pill"
+        android:fontFeatureSettings="tnum"
+        android:paddingLeft="12dp"
+        android:paddingTop="4dp"
+        android:paddingRight="12dp"
+        android:paddingBottom="4dp"
+        android:text=""
+        android:textColor="@color/oneui_text_primary"
+        android:textSize="11.5sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
 
     <ImageButton
         android:id="@+id/settings"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
+        android:layout_width="@dimen/oneui_context_button_size"
+        android:layout_height="@dimen/oneui_context_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
+        android:contentDescription="@string/action_settings"
+        android:onClick="clickedSettings"
         android:padding="10dp"
         android:scaleType="fitCenter"
-        android:contentDescription="@string/action_settings"
-        app:srcCompat="@drawable/settings"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedSettings"
-        />
+        android:stateListAnimator="@animator/button_animation"
+        app:srcCompat="@drawable/settings" />
+
+    <ImageButton
+        android:id="@+id/oneui_timer"
+        android:layout_width="@dimen/oneui_context_button_size"
+        android:layout_height="@dimen/oneui_context_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
+        android:contentDescription="@string/preference_timer"
+        android:onClick="clickedTimer"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:stateListAnimator="@animator/button_animation"
+        app:srcCompat="@drawable/ic_timer_white_48dp" />
+
+    <ImageButton
+        android:id="@+id/oneui_flash"
+        android:layout_width="@dimen/oneui_context_button_size"
+        android:layout_height="@dimen/oneui_context_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
+        android:contentDescription="@string/flash_mode"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:stateListAnimator="@animator/button_animation"
+        app:srcCompat="@drawable/flash_off" />
 
     <ImageButton
         android:id="@+id/popup"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
+        android:layout_width="@dimen/oneui_context_button_size"
+        android:layout_height="@dimen/oneui_context_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
         android:contentDescription="@string/action_popup"
-        app:srcCompat="@drawable/popup"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
         android:onClick="clickedPopupSettings"
-        />
-    
-    <ImageButton
-        android:id="@+id/exposure"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
         android:padding="10dp"
         android:scaleType="fitCenter"
-        android:contentDescription="@string/exposure"
-        app:srcCompat="@drawable/ic_exposure_white_48dp"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedExposure"
+        android:stateListAnimator="@animator/button_animation"
         android:visibility="gone"
-        />
-
-    <ImageButton
-        android:id="@+id/exposure_lock"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/exposure_lock"
-        app:srcCompat="@drawable/exposure_unlocked"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedExposureLock"
-        android:visibility="gone"
-        />
-
-
-    <ImageButton
-        android:id="@+id/white_balance_lock"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/white_balance_lock"
-        app:srcCompat="@drawable/white_balance_unlocked"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedWhiteBalanceLock"
-        android:visibility="gone"
-        />
-
-    <ImageButton
-        android:id="@+id/cycle_raw"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/cycle_raw"
-        app:srcCompat="@drawable/raw_off_icon"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedCycleRaw"
-        android:visibility="gone"
-        />
-
-    <ImageButton
-        android:id="@+id/store_location"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/preference_location_enable"
-        app:srcCompat="@drawable/ic_gps_fixed_white_48dp"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedStoreLocation"
-        android:visibility="gone"
-        />
-
-    <!--<ImageButton
-        android:id="@+id/switch_video"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/switch_to_video"
-        android:src="@drawable/switch_video"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedSwitchVideo"
-        />-->
-
-    <!--<ImageButton
-        android:id="@+id/switch_camera"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/switch_to_front_camera"
-        android:src="@drawable/baseline_switch_camera_white_48"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedSwitchCamera"
-        />-->
-
-    <ImageButton
-        android:id="@+id/text_stamp"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/preference_textstamp_summary"
-        app:srcCompat="@drawable/baseline_text_fields_white_48"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedTextStamp"
-        android:visibility="gone"
-        />
-
-    <ImageButton
-        android:id="@+id/stamp"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/stamp_enable"
-        app:srcCompat="@drawable/ic_text_format_white_48dp"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedStamp"
-        android:visibility="gone"
-        />
-
-    <ImageButton
-        android:id="@+id/focus_peaking"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/focus_peaking_enable"
-        app:srcCompat="@drawable/key_visualizer"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedFocusPeaking"
-        android:visibility="gone"
-        />
-
-    <ImageButton
-        android:id="@+id/auto_level"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/auto_level_enable"
-        app:srcCompat="@drawable/auto_stabilise_icon"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedAutoLevel"
-        android:visibility="gone"
-        />
-
-    <ImageButton
-        android:id="@+id/cycle_flash"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/cycle_flash"
-        app:srcCompat="@drawable/flash_off"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedCycleFlash"
-        android:visibility="gone"
-        />
-
-    <ImageButton
-        android:id="@+id/face_detection"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/face_detection_enable"
-        app:srcCompat="@drawable/ic_face_white_48dp"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedFaceDetection"
-        android:visibility="gone"
-        />
-
-    <ImageButton
-        android:id="@+id/audio_control"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="@string/audio_control_start"
-        app:srcCompat="@drawable/ic_mic_white_48dp"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedAudioControl"
-        android:visibility="gone"
-        />
+        app:srcCompat="@drawable/popup" />
 
     <ImageView
         android:id="@+id/kraken_icon"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
+        android:layout_width="@dimen/oneui_context_button_size"
+        android:layout_height="@dimen/oneui_context_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
+        android:contentDescription="@string/remote_connected"
         android:padding="10dp"
         android:scaleType="fitCenter"
-        android:contentDescription="@string/remote_connected"
-        app:srcCompat="@drawable/baseline_bluetooth_white_48"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
         android:visibility="gone"
-        />
+        app:srcCompat="@drawable/baseline_bluetooth_white_48" />
 
-    <!-- should be at left-most -->
     <ImageButton
         android:id="@+id/trash"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
+        android:layout_width="@dimen/oneui_context_button_size"
+        android:layout_height="@dimen/oneui_context_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
+        android:contentDescription="@string/trash"
+        android:onClick="clickedTrash"
         android:padding="10dp"
         android:scaleType="fitCenter"
-        android:contentDescription="@string/trash"
-        app:srcCompat="@drawable/baseline_delete_white_48"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedTrash"
+        android:stateListAnimator="@animator/button_animation"
         android:visibility="gone"
-        />
+        app:srcCompat="@drawable/baseline_delete_white_48" />
 
     <ImageButton
         android:id="@+id/share"
-        android:layout_width="@dimen/onscreen_button_size"
-        android:layout_height="@dimen/onscreen_button_size"
+        android:layout_width="@dimen/oneui_context_button_size"
+        android:layout_height="@dimen/oneui_context_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
+        android:contentDescription="@string/share"
+        android:onClick="clickedShare"
         android:padding="10dp"
         android:scaleType="fitCenter"
-        android:contentDescription="@string/share"
-        app:srcCompat="@drawable/share"
-        android:background="@color/icons_background"
-        android:backgroundTint="@color/icons_background_tint"
-        android:backgroundTintMode="src_in"
-        android:onClick="clickedShare"
+        android:stateListAnimator="@animator/button_animation"
         android:visibility="gone"
-        />
+        app:srcCompat="@drawable/share" />
+
+    <!-- ==================== THUMB ZONE: EXPANDABLE QUICK CONTROLS DRAWER ==================== -->
+
+    <!-- Collapsible One UI horizontal pill containing enabled quick toggles -->
+    <HorizontalScrollView
+        android:id="@+id/oneui_quick_drawer"
+        android:layout_width="wrap_content"
+        android:layout_height="@dimen/oneui_quick_drawer_height"
+        android:background="@drawable/oneui_floating_capsule_bg"
+        android:clipToPadding="false"
+        android:overScrollMode="never"
+        android:paddingLeft="6dp"
+        android:paddingRight="6dp"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/oneui_quick_drawer_items"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/exposure_lock"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginLeft="2dp"
+                android:layout_marginRight="2dp"
+                android:background="@drawable/oneui_popup_option_normal"
+                android:contentDescription="@string/exposure_lock"
+                android:onClick="clickedExposureLock"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:stateListAnimator="@animator/button_animation"
+                android:visibility="gone"
+                app:srcCompat="@drawable/exposure_unlocked" />
+
+            <ImageButton
+                android:id="@+id/white_balance_lock"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginLeft="2dp"
+                android:layout_marginRight="2dp"
+                android:background="@drawable/oneui_popup_option_normal"
+                android:contentDescription="@string/white_balance_lock"
+                android:onClick="clickedWhiteBalanceLock"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:stateListAnimator="@animator/button_animation"
+                android:visibility="gone"
+                app:srcCompat="@drawable/white_balance_unlocked" />
+
+            <ImageButton
+                android:id="@+id/cycle_flash"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginLeft="2dp"
+                android:layout_marginRight="2dp"
+                android:background="@drawable/oneui_popup_option_normal"
+                android:contentDescription="@string/cycle_flash"
+                android:onClick="clickedCycleFlash"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:stateListAnimator="@animator/button_animation"
+                android:visibility="gone"
+                app:srcCompat="@drawable/flash_off" />
+
+            <ImageButton
+                android:id="@+id/cycle_raw"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginLeft="2dp"
+                android:layout_marginRight="2dp"
+                android:background="@drawable/oneui_popup_option_normal"
+                android:contentDescription="@string/cycle_raw"
+                android:onClick="clickedCycleRaw"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:stateListAnimator="@animator/button_animation"
+                android:visibility="gone"
+                app:srcCompat="@drawable/raw_off_icon" />
+
+            <ImageButton
+                android:id="@+id/focus_peaking"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginLeft="2dp"
+                android:layout_marginRight="2dp"
+                android:background="@drawable/oneui_popup_option_normal"
+                android:contentDescription="@string/focus_peaking_enable"
+                android:onClick="clickedFocusPeaking"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:stateListAnimator="@animator/button_animation"
+                android:visibility="gone"
+                app:srcCompat="@drawable/key_visualizer" />
+
+            <ImageButton
+                android:id="@+id/auto_level"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginLeft="2dp"
+                android:layout_marginRight="2dp"
+                android:background="@drawable/oneui_popup_option_normal"
+                android:contentDescription="@string/auto_level_enable"
+                android:onClick="clickedAutoLevel"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:stateListAnimator="@animator/button_animation"
+                android:visibility="gone"
+                app:srcCompat="@drawable/auto_stabilise_icon" />
+
+            <ImageButton
+                android:id="@+id/face_detection"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginLeft="2dp"
+                android:layout_marginRight="2dp"
+                android:background="@drawable/oneui_popup_option_normal"
+                android:contentDescription="@string/face_detection_enable"
+                android:onClick="clickedFaceDetection"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:stateListAnimator="@animator/button_animation"
+                android:visibility="gone"
+                app:srcCompat="@drawable/ic_face_white_48dp" />
+
+            <ImageButton
+                android:id="@+id/audio_control"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginLeft="2dp"
+                android:layout_marginRight="2dp"
+                android:background="@drawable/oneui_popup_option_normal"
+                android:contentDescription="@string/audio_control_start"
+                android:onClick="clickedAudioControl"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:stateListAnimator="@animator/button_animation"
+                android:visibility="gone"
+                app:srcCompat="@drawable/ic_mic_white_48dp" />
+
+            <ImageButton
+                android:id="@+id/omt_streaming"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginLeft="2dp"
+                android:layout_marginRight="2dp"
+                android:background="@drawable/oneui_popup_option_normal"
+                android:contentDescription="@string/omt_streaming"
+                android:onClick="clickedOmtStreaming"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:stateListAnimator="@animator/button_animation"
+                android:visibility="gone"
+                app:srcCompat="@drawable/ic_videocam_white_48dp" />
+
+            <ImageButton
+                android:id="@+id/store_location"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginLeft="2dp"
+                android:layout_marginRight="2dp"
+                android:background="@drawable/oneui_popup_option_normal"
+                android:contentDescription="@string/preference_location_enable"
+                android:onClick="clickedStoreLocation"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:stateListAnimator="@animator/button_animation"
+                android:visibility="gone"
+                app:srcCompat="@drawable/ic_gps_fixed_white_48dp" />
+
+            <ImageButton
+                android:id="@+id/stamp"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginLeft="2dp"
+                android:layout_marginRight="2dp"
+                android:background="@drawable/oneui_popup_option_normal"
+                android:contentDescription="@string/stamp_enable"
+                android:onClick="clickedStamp"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:stateListAnimator="@animator/button_animation"
+                android:visibility="gone"
+                app:srcCompat="@drawable/ic_text_format_white_48dp" />
+
+            <ImageButton
+                android:id="@+id/text_stamp"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginLeft="2dp"
+                android:layout_marginRight="2dp"
+                android:background="@drawable/oneui_popup_option_normal"
+                android:contentDescription="@string/preference_textstamp_summary"
+                android:onClick="clickedTextStamp"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:stateListAnimator="@animator/button_animation"
+                android:visibility="gone"
+                app:srcCompat="@drawable/baseline_text_fields_white_48" />
+
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <!-- ==================== THUMB ZONE: ZOOM / FOCUS / CONTEXT ROW ==================== -->
+
+    <!-- Manual Focus Distance SeekBar (visible only in Manual Focus mode) -->
+    <SeekBar
+        android:id="@+id/focus_seekbar"
+        android:layout_width="240dp"
+        android:layout_height="36dp"
+        android:background="@drawable/oneui_pill_surface"
+        android:contentDescription="@string/focus_distance"
+        android:paddingLeft="14dp"
+        android:paddingRight="14dp"
+        android:progressDrawable="@drawable/oneui_seekbar_progress"
+        android:splitTrack="false"
+        android:thumb="@drawable/oneui_seekbar_thumb"
+        android:visibility="gone" />
+
+    <!-- Focus Bracketing Target SeekBar -->
+    <SeekBar
+        android:id="@+id/focus_bracketing_target_seekbar"
+        android:layout_width="220dp"
+        android:layout_height="34dp"
+        android:background="@drawable/oneui_floating_capsule_bg"
+        android:contentDescription="@string/focus_bracketing_target_distance"
+        android:paddingLeft="14dp"
+        android:paddingRight="14dp"
+        android:progressDrawable="@drawable/oneui_seekbar_progress"
+        android:splitTrack="false"
+        android:thumb="@drawable/oneui_seekbar_thumb"
+        android:visibility="gone" />
+
+    <!-- Zoom SeekBar (styled as sleek One UI floating track) -->
+    <SeekBar
+        android:id="@+id/zoom_seekbar"
+        android:layout_width="210dp"
+        android:layout_height="32dp"
+        android:background="@drawable/oneui_pill_surface"
+        android:contentDescription="@string/zoom"
+        android:paddingLeft="14dp"
+        android:paddingRight="14dp"
+        android:progressDrawable="@drawable/oneui_zoom_seekbar_progress"
+        android:splitTrack="false"
+        android:thumb="@drawable/oneui_seekbar_thumb" />
+
+    <!-- Pro ISO / Shutter / EV / WB toggle button (left side of context row, symmetrical with 4-dot button) -->
+    <ImageButton
+        android:id="@+id/exposure"
+        android:layout_width="@dimen/oneui_context_button_size"
+        android:layout_height="@dimen/oneui_context_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
+        android:contentDescription="@string/iso"
+        android:onClick="clickedExposure"
+        android:padding="9dp"
+        android:scaleType="fitCenter"
+        android:stateListAnimator="@animator/button_animation"
+        android:visibility="visible"
+        app:srcCompat="@drawable/iso_icon" />
+
+    <!-- Samsung One UI Zoom Preset Lens Pill (0.6x · 1x · 2x · 5x) -->
+    <LinearLayout
+        android:id="@+id/oneui_zoom_pill"
+        android:layout_width="wrap_content"
+        android:layout_height="@dimen/oneui_zoom_pill_height"
+        android:background="@drawable/oneui_pill_surface"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingLeft="4dp"
+        android:paddingRight="4dp"
+        android:visibility="gone" />
+
+    <!-- Samsung One UI 4-dot Quick Controls Drawer Entry Button (right side of context row) -->
+    <ImageButton
+        android:id="@+id/oneui_quick_drawer_toggle"
+        android:layout_width="@dimen/oneui_context_button_size"
+        android:layout_height="@dimen/oneui_context_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
+        android:contentDescription="@string/action_popup"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:stateListAnimator="@animator/button_animation"
+        android:visibility="gone"
+        app:srcCompat="@drawable/oneui_ic_quick_dots" />
+
+    <!-- ==================== THUMB ZONE: SHUTTER ROW ==================== -->
+
+    <!-- Circular Gallery Thumbnail Button -->
+    <ImageButton
+        android:id="@+id/gallery"
+        android:layout_width="@dimen/oneui_side_button_size"
+        android:layout_height="@dimen/oneui_side_button_size"
+        android:background="@drawable/oneui_gallery_frame"
+        android:contentDescription="@string/gallery"
+        android:onClick="clickedGallery"
+        android:padding="12dp"
+        android:scaleType="fitCenter"
+        android:stateListAnimator="@animator/button_animation"
+        app:srcCompat="@drawable/baseline_photo_library_white_48" />
+
+    <!-- Primary Shutter Button (Photo white disc / Video coral dot / Recording stop square) -->
+    <ImageButton
+        android:id="@+id/take_photo"
+        android:layout_width="@dimen/oneui_shutter_touch_size"
+        android:layout_height="@dimen/oneui_shutter_touch_size"
+        android:background="@null"
+        android:contentDescription="@string/take_photo"
+        android:onClick="clickedTakePhoto"
+        android:padding="6dp"
+        android:scaleType="fitCenter"
+        android:stateListAnimator="@animator/button_animation"
+        app:srcCompat="@drawable/take_photo_selector" />
+
+    <!-- Pause / Resume Video Recording Button -->
+    <ImageButton
+        android:id="@+id/pause_video"
+        android:layout_width="@dimen/oneui_side_button_size"
+        android:layout_height="@dimen/oneui_side_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
+        android:contentDescription="@string/pause_video"
+        android:onClick="clickedPauseVideo"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:stateListAnimator="@animator/button_animation"
+        android:visibility="gone"
+        app:srcCompat="@drawable/ic_pause_circle_outline_white_48dp" />
+
+    <!-- Cancel Panorama Button -->
+    <ImageButton
+        android:id="@+id/cancel_panorama"
+        android:layout_width="@dimen/oneui_side_button_size"
+        android:layout_height="@dimen/oneui_side_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
+        android:contentDescription="@string/cancel_panorama"
+        android:onClick="clickedCancelPanorama"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:stateListAnimator="@animator/button_animation"
+        android:visibility="gone"
+        app:srcCompat="@drawable/baseline_close_white_48" />
+
+    <!-- Switch Camera Button -->
+    <ImageButton
+        android:id="@+id/switch_camera"
+        android:layout_width="@dimen/oneui_side_button_size"
+        android:layout_height="@dimen/oneui_side_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
+        android:contentDescription="@string/switch_to_front_camera"
+        android:onClick="clickedSwitchCamera"
+        android:padding="11dp"
+        android:scaleType="fitCenter"
+        android:stateListAnimator="@animator/button_animation"
+        app:srcCompat="@drawable/switch_camera" />
+
+    <!-- Multi-Camera Lens Switch Button -->
+    <ImageButton
+        android:id="@+id/switch_multi_camera"
+        android:layout_width="@dimen/oneui_context_button_size"
+        android:layout_height="@dimen/oneui_context_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
+        android:contentDescription="@string/switch_multi_camera"
+        android:onClick="clickedSwitchMultiCamera"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:stateListAnimator="@animator/button_animation"
+        android:visibility="gone"
+        app:srcCompat="@drawable/baseline_add_a_photo_white_48" />
+
+    <!-- Photo Snapshot While Recording Video -->
+    <ImageButton
+        android:id="@+id/take_photo_when_video_recording"
+        android:layout_width="@dimen/oneui_side_button_size"
+        android:layout_height="@dimen/oneui_side_button_size"
+        android:background="@drawable/oneui_circle_button_bg"
+        android:contentDescription="@string/take_photo"
+        android:onClick="clickedTakePhotoVideoSnapshot"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:stateListAnimator="@animator/button_animation"
+        android:visibility="gone"
+        app:srcCompat="@drawable/take_photo_selector" />
+
+    <!-- Compatibility mirror for legacy switch_video references (replaced visually by oneui_mode_bar) -->
+    <ImageButton
+        android:id="@+id/switch_video"
+        android:layout_width="1dp"
+        android:layout_height="1dp"
+        android:background="@null"
+        android:contentDescription="@string/switch_to_video"
+        android:onClick="clickedSwitchVideo"
+        android:visibility="gone"
+        app:srcCompat="@drawable/take_video" />
+
+    <!-- ==================== BOTTOM MODE CAROUSEL (PHOTO | VIDEO) ==================== -->
+
+    <LinearLayout
+        android:id="@+id/oneui_mode_bar"
+        android:layout_width="wrap_content"
+        android:layout_height="@dimen/oneui_mode_bar_height"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingLeft="4dp"
+        android:paddingRight="4dp">
+
+        <TextView
+            android:id="@+id/oneui_mode_photo"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginEnd="6dp"
+            android:gravity="center"
+            android:letterSpacing="0.08"
+            android:paddingLeft="18dp"
+            android:paddingRight="18dp"
+            android:text="@string/photo"
+            android:textAllCaps="true"
+            android:textColor="@color/oneui_text_secondary"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/oneui_mode_video"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginStart="6dp"
+            android:gravity="center"
+            android:letterSpacing="0.08"
+            android:paddingLeft="18dp"
+            android:paddingRight="18dp"
+            android:text="@string/video"
+            android:textAllCaps="true"
+            android:textColor="@color/oneui_text_secondary"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+    </LinearLayout>
+
+    <!-- ==================== FLOATING PRO MANUAL SLIDERS CAPSULE ==================== -->
 
     <LinearLayout
         android:id="@+id/sliders_container"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_centerHorizontal="true"
-        android:layout_centerVertical="true"
+        android:background="@drawable/oneui_floating_capsule_bg"
+        android:elevation="8dp"
         android:orientation="vertical"
-        android:background="@color/seekbar_background"
-        android:visibility="gone"
-        >
+        android:paddingLeft="14dp"
+        android:paddingTop="12dp"
+        android:paddingRight="14dp"
+        android:paddingBottom="12dp"
+        android:visibility="gone">
 
-        <RelativeLayout
+        <HorizontalScrollView
             android:id="@+id/iso_container"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:visibility="gone"
-            >
+            android:layout_gravity="center_horizontal"
+            android:layout_marginBottom="8dp"
+            android:overScrollMode="never"
+            android:scrollbars="none"
+            android:visibility="gone">
 
-            <RelativeLayout
+            <LinearLayout
                 android:id="@+id/iso_buttons"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                >
-            </RelativeLayout>
-
-        </RelativeLayout>
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
 
         <RelativeLayout
             android:id="@+id/exposure_container"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
-            android:visibility="gone"
-            >
+            android:visibility="gone">
 
             <ImageView
                 android:id="@+id/exposure_seekbar_text"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:layout_centerVertical="true"
+                android:layout_marginEnd="6dp"
                 android:contentDescription="@string/exposure_compensation"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                app:srcCompat="@drawable/ic_exposure_white_48dp"
-                />
+                app:srcCompat="@drawable/ic_exposure_white_48dp" />
 
-            <!-- alpha set as workaround for Android 7 bug where seekbar doesn't show when rotated -->
             <SeekBar
                 android:id="@+id/exposure_seekbar"
-                android:contentDescription="@string/exposure_compensation_seekbar"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_height="36dp"
+                android:layout_centerVertical="true"
                 android:layout_toRightOf="@+id/exposure_seekbar_text"
-                android:layout_alignTop="@+id/exposure_seekbar_text"
-                android:layout_alignBottom="@+id/exposure_seekbar_text"
-                android:alpha="0.9"
-                />
+                android:alpha="0.95"
+                android:contentDescription="@string/exposure_compensation_seekbar"
+                android:progressDrawable="@drawable/oneui_seekbar_progress"
+                android:splitTrack="false"
+                android:thumb="@drawable/oneui_seekbar_thumb" />
+
+            <TextView
+                android:id="@+id/exposure_value_text"
+                android:layout_width="52dp"
+                android:layout_height="wrap_content"
+                android:layout_centerVertical="true"
+                android:layout_marginStart="4dp"
+                android:layout_toRightOf="@+id/exposure_seekbar"
+                android:fontFeatureSettings="tnum"
+                android:gravity="end|center_vertical"
+                android:singleLine="true"
+                android:text="0.0 EV"
+                android:textColor="@color/oneui_accent_amber"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
         </RelativeLayout>
 
         <RelativeLayout
@@ -541,50 +683,102 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
-            android:visibility="gone"
-            >
+            android:visibility="gone">
 
             <ImageView
                 android:id="@+id/iso_seekbar_text"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:layout_alignTop="@+id/iso_seekbar"
+                android:layout_alignBottom="@+id/iso_seekbar"
+                android:layout_marginEnd="6dp"
                 android:contentDescription="@string/iso"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                app:srcCompat="@drawable/iso_icon"
-                />
+                android:scaleType="centerInside"
+                app:srcCompat="@drawable/iso_icon" />
 
-            <!-- alpha set as workaround for Android 7 bug where seekbar doesn't show when rotated -->
             <SeekBar
                 android:id="@+id/iso_seekbar"
-                android:contentDescription="@string/iso"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_height="36dp"
                 android:layout_toRightOf="@+id/iso_seekbar_text"
-                android:layout_alignTop="@+id/iso_seekbar_text"
-                android:layout_alignBottom="@+id/iso_seekbar_text"
-                android:alpha="0.9"
-                />
+                android:alpha="0.95"
+                android:contentDescription="@string/iso"
+                android:progressDrawable="@drawable/oneui_seekbar_progress"
+                android:splitTrack="false"
+                android:thumb="@drawable/oneui_seekbar_thumb" />
+
+            <TextView
+                android:id="@+id/iso_value_text"
+                android:layout_width="54dp"
+                android:layout_height="wrap_content"
+                android:layout_alignTop="@+id/iso_seekbar"
+                android:layout_alignBottom="@+id/iso_seekbar"
+                android:layout_marginStart="4dp"
+                android:layout_toRightOf="@+id/iso_seekbar"
+                android:fontFeatureSettings="tnum"
+                android:gravity="end|center_vertical"
+                android:singleLine="true"
+                android:text="ISO 100"
+                android:textColor="@color/oneui_accent_amber"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
 
             <ImageView
                 android:id="@+id/exposure_time_seekbar_text"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:layout_alignTop="@+id/exposure_time_seekbar"
+                android:layout_alignBottom="@+id/exposure_time_seekbar"
+                android:layout_marginEnd="6dp"
                 android:contentDescription="@string/exposure_shutter_speed"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                android:layout_below="@+id/iso_seekbar"
-                app:srcCompat="@drawable/baseline_shutter_speed_white_48"
-                />
+                android:scaleType="centerInside"
+                app:srcCompat="@drawable/baseline_shutter_speed_white_48" />
 
-            <!-- alpha set as workaround for Android 7 bug where seekbar doesn't show when rotated -->
             <SeekBar
                 android:id="@+id/exposure_time_seekbar"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_below="@+id/iso_seekbar"
+                android:layout_toRightOf="@+id/exposure_time_seekbar_text"
+                android:alpha="0.95"
                 android:contentDescription="@string/exposure_shutter_speed"
+                android:progressDrawable="@drawable/oneui_seekbar_progress"
+                android:splitTrack="false"
+                android:thumb="@drawable/oneui_seekbar_thumb" />
+
+            <TextView
+                android:id="@+id/shutter_value_text"
+                android:layout_width="54dp"
+                android:layout_height="wrap_content"
+                android:layout_alignTop="@+id/exposure_time_seekbar"
+                android:layout_alignBottom="@+id/exposure_time_seekbar"
+                android:layout_marginStart="4dp"
+                android:layout_toRightOf="@+id/exposure_time_seekbar"
+                android:fontFeatureSettings="tnum"
+                android:gravity="end|center_vertical"
+                android:singleLine="true"
+                android:text="1/60s"
+                android:textColor="@color/oneui_accent_amber"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+
+            <HorizontalScrollView
+                android:id="@+id/shutter_presets_scroll"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_toRightOf="@+id/exposure_time_seekbar_text"
-                android:layout_alignTop="@+id/exposure_time_seekbar_text"
-                android:layout_alignBottom="@+id/exposure_time_seekbar_text"
-                android:alpha="0.9"
-                />
+                android:layout_below="@+id/exposure_time_seekbar"
+                android:layout_centerHorizontal="true"
+                android:layout_marginTop="4dp"
+                android:overScrollMode="never"
+                android:scrollbars="none">
 
+                <LinearLayout
+                    android:id="@+id/shutter_presets_row"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
         </RelativeLayout>
 
         <RelativeLayout
@@ -592,70 +786,107 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
-            android:visibility="gone"
-            >
+            android:visibility="gone">
 
             <ImageView
                 android:id="@+id/white_balance_seekbar_text"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:layout_centerVertical="true"
+                android:layout_marginEnd="6dp"
                 android:contentDescription="@string/white_balance"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                app:srcCompat="@drawable/ic_colorize_white_48dp"
-                />
+                android:scaleType="centerInside"
+                app:srcCompat="@drawable/ic_colorize_white_48dp" />
 
-            <!-- alpha set as workaround for Android 7 bug where seekbar doesn't show when rotated -->
             <SeekBar
                 android:id="@+id/white_balance_seekbar"
-                android:contentDescription="@string/white_balance"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_height="36dp"
+                android:layout_centerVertical="true"
                 android:layout_toRightOf="@+id/white_balance_seekbar_text"
-                android:layout_alignTop="@+id/white_balance_seekbar_text"
-                android:layout_alignBottom="@+id/white_balance_seekbar_text"
-                android:alpha="0.9"
-                />
+                android:alpha="0.95"
+                android:contentDescription="@string/white_balance"
+                android:progressDrawable="@drawable/oneui_seekbar_progress"
+                android:splitTrack="false"
+                android:thumb="@drawable/oneui_seekbar_thumb" />
 
+            <TextView
+                android:id="@+id/wb_value_text"
+                android:layout_width="54dp"
+                android:layout_height="wrap_content"
+                android:layout_centerVertical="true"
+                android:layout_marginStart="4dp"
+                android:layout_toRightOf="@+id/white_balance_seekbar"
+                android:fontFeatureSettings="tnum"
+                android:gravity="end|center_vertical"
+                android:singleLine="true"
+                android:text="5000K"
+                android:textColor="@color/oneui_accent_amber"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
         </RelativeLayout>
 
     </LinearLayout>
 
+    <!-- Screen locker overlay -->
     <FrameLayout
         android:id="@+id/locker"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        />
+        android:layout_height="match_parent" />
 
+    <!-- Frosted One UI Quick Options Popup Sheet -->
     <ScrollView
         android:id="@+id/popup_container"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:fadeScrollbars="false"
-        />
-    
+        android:background="@drawable/oneui_popup_sheet_bg"
+        android:clipToOutline="true"
+        android:elevation="12dp"
+        android:fadeScrollbars="true"
+        android:overScrollMode="never"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
+        android:scrollbars="vertical"
+        android:visibility="gone" />
+
+    <!-- Dedicated One UI Video Size (720p / 1080p / 2K / 4K) & FPS Popover -->
+    <LinearLayout
+        android:id="@+id/oneui_video_size_popover"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/oneui_popup_sheet_bg"
+        android:clipToOutline="true"
+        android:elevation="12dp"
+        android:orientation="vertical"
+        android:paddingLeft="12dp"
+        android:paddingTop="10dp"
+        android:paddingRight="12dp"
+        android:paddingBottom="12dp"
+        android:visibility="gone" />
+
+    <!-- Dedicated One UI Flash / Lightning Popover (drops below top-bar Flash button) -->
+    <LinearLayout
+        android:id="@+id/oneui_flash_popover"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/oneui_popup_sheet_bg"
+        android:clipToOutline="true"
+        android:elevation="12dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="10dp"
+        android:paddingTop="8dp"
+        android:paddingRight="10dp"
+        android:paddingBottom="8dp"
+        android:visibility="gone" />
+
+    <!-- Black overlay when Settings fragment is open -->
     <ScrollView
         android:id="@+id/hide_container"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@android:color/black"
-        android:visibility="gone"
+        android:background="@color/oneui_surface_settings_bg"
         android:importantForAccessibility="no"
-        />
-    
-    <TextView
-        android:id="@+id/omt_status_text"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_centerHorizontal="true"
-        android:layout_alignParentTop="true"
-        android:layout_marginTop="80dp"
-        android:text=""
-        android:textColor="#FFFF00"
-        android:textSize="14sp"
-        android:shadowColor="#000000"
-        android:shadowDx="1"
-        android:shadowDy="1"
-        android:shadowRadius="1"
-        android:visibility="gone"
-        />
+        android:visibility="gone" />
 
 </RelativeLayout>

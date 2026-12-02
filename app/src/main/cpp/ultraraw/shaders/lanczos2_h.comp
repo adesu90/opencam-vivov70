@@ -1,0 +1,85 @@
+#version 450
+
+// Separable Horizontal 8-Tap Anti-Ringing Lanczos2 (2W -> W) on 2x SR strip.
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(std140, binding = 0) uniform SrParams {
+    int W;
+    int H;
+    int cfaPattern;
+    int numAlt;
+
+    int hasHighlightFrames;
+    int lscWidth;
+    int lscHeight;
+    int tilesX;
+
+    int tilesY;
+    int tileSizeFull;
+    float tau;
+    float isoSigma;
+
+    float sigPerpMin;
+    float sigParMax;
+    float clipKnee;
+    float clipCeil;
+
+    vec4 blackLevel;
+    vec4 invRange;
+    vec4 wb;
+    vec4 noiseS;
+    vec4 noiseO;
+    vec4 lanczosK0;
+    vec4 lanczosK1;
+} u;
+
+layout(std430, binding = 1) readonly buffer Strip2xBuf {
+    vec4 strip2x[];
+};
+
+layout(std430, binding = 2) writeonly buffer HorizTmpBuf {
+    vec4 horizTmp[];
+};
+
+layout(push_constant) uniform StripPC {
+    int haloY0;
+    int haloRows1x;
+    int refSliceY0;
+    int refSliceRows;
+    int stripY0;
+    int stripRows1x;
+} pc;
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int hy = int(gl_GlobalInvocationID.y);
+    int haloRows2x = pc.haloRows1x * 2;
+    if (x >= u.W || hy >= haloRows2x) {
+        return;
+    }
+
+    int W2 = u.W * 2;
+    int rowBase = hy * W2;
+    int baseHx = x * 2;
+
+    float K[8] = float[8](
+        u.lanczosK0.x, u.lanczosK0.y, u.lanczosK0.z, u.lanczosK0.w,
+        u.lanczosK1.x, u.lanczosK1.y, u.lanczosK1.z, u.lanczosK1.w
+    );
+
+    vec3 c0 = strip2x[rowBase + baseHx].rgb;
+    vec3 c1 = strip2x[rowBase + baseHx + 1].rgb;
+    vec3 minC = min(c0, c1);
+    vec3 maxC = max(c0, c1);
+
+    vec3 sum = vec3(0.0);
+    for (int t = 0; t < 8; ++t) {
+        int hx = clamp(baseHx - 3 + t, 0, W2 - 1);
+        sum += K[t] * strip2x[rowBase + hx].rgb;
+    }
+
+    vec3 pad = 0.08 * (maxC - minC) + vec3(1e-4);
+    vec3 clamped = max(vec3(0.0), clamp(sum, minC - pad, maxC + pad));
+    horizTmp[hy * u.W + x] = vec4(clamped, 0.0);
+}

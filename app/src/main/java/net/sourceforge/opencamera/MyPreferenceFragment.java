@@ -917,7 +917,18 @@ public class MyPreferenceFragment extends PreferenceFragment implements OnShared
 			int b = (backgroundColor >> 0) & 0xFF;
 			Log.d(TAG, "backgroundColor: " + r + " , " + g + " , " + b);
 		}*/
-        fragment.getView().setBackgroundColor(backgroundColor);
+        View root = fragment.getView();
+        if( root != null ) {
+            root.setBackgroundColor(backgroundColor);
+            View listView = root.findViewById(android.R.id.list);
+            if( listView instanceof android.widget.ListView ) {
+                android.widget.ListView lv = (android.widget.ListView) listView;
+                lv.setDivider(androidx.core.content.ContextCompat.getDrawable(
+                        fragment.getActivity(), R.drawable.oneui_settings_divider));
+                lv.setDividerHeight(1);
+                lv.setClipToPadding(false);
+            }
+        }
         array.recycle();
     }
 

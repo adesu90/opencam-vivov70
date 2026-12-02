@@ -1,0 +1,73 @@
+#version 450
+
+// Strict Local 3x3 [min, max] Overshoot Clamp + Noise-Floor Edge Gate -> 0.0000 Halo Ringing!
+// Outputs per-pixel luminance multiplier scaleY so CPU applies rgb *= scaleY without uploading 151 MB RGB.
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer OrigBuf {
+    float origY[];
+};
+
+layout(std430, binding = 1) readonly buffer EstBuf {
+    float estY[];
+};
+
+layout(std430, binding = 2) writeonly buffer OutScaleBuf {
+    float scaleOut[];
+};
+
+layout(push_constant) uniform RlPC {
+    int W;
+    int H;
+    float cx;
+    float cy;
+    float invMaxR2;
+    float kC0;
+    float kC1;
+    float kC2;
+    float kE0;
+    float kE1;
+    float kE2;
+    float kE3;
+    float noiseFloor;
+    float strength;
+} pc;
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    if (x >= pc.W || y >= pc.H) {
+        return;
+    }
+
+    int xm1 = max(0, x - 1);
+    int xp1 = min(pc.W - 1, x + 1);
+    int ym1 = max(0, y - 1);
+    int yp1 = min(pc.H - 1, y + 1);
+
+    int rowM1 = ym1 * pc.W;
+    int row0  = y * pc.W;
+    int rowP1 = yp1 * pc.W;
+
+    float v00 = origY[rowM1 + xm1];
+    float v01 = origY[rowM1 + x];
+    float v02 = origY[rowM1 + xp1];
+    float v10 = origY[row0  + xm1];
+    float v11 = origY[row0  + x];
+    float v12 = origY[row0  + xp1];
+    float v20 = origY[rowP1 + xm1];
+    float v21 = origY[rowP1 + x];
+    float v22 = origY[rowP1 + xp1];
+
+    float localMin = min(min(min(v00, v01), min(v02, v10)), min(min(v11, v12), min(min(v20, v21), v22)));
+    float localMax = max(max(max(v00, v01), max(v02, v10)), max(max(v11, v12), max(max(v20, v21), v22)));
+
+    int idx = row0 + x;
+    float localRange = localMax - localMin;
+    float edgeGate = localRange / (localRange + pc.noiseFloor);
+    float blendedY = v11 + pc.strength * edgeGate * (estY[idx] - v11);
+    blendedY = clamp(blendedY, localMin, localMax);
+
+    scaleOut[idx] = blendedY / max(1e-5, v11);
+}

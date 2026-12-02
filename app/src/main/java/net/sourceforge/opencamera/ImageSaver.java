@@ -712,6 +712,246 @@ public class ImageSaver extends Thread {
      *  If do_in_background is false, the photo is saved on the current thread, and the function returns whether the photo was saved
      *  successfully.
      */
+    private final java.util.concurrent.ExecutorService ultraDetailExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private long lastUltraDetailSecond = -1L;
+    private int ultraDetailSameSecondCounter = 0;
+
+    private static int resolveUltraDetailRotationDegrees(int orientationHint) {
+        if (orientationHint == ExifInterface.ORIENTATION_ROTATE_90) return 90;
+        if (orientationHint == ExifInterface.ORIENTATION_ROTATE_180) return 180;
+        if (orientationHint == ExifInterface.ORIENTATION_ROTATE_270) return 270;
+        if (orientationHint == ExifInterface.ORIENTATION_NORMAL || orientationHint == 0) return 0;
+        int deg = ((orientationHint % 360) + 360) % 360;
+        if (deg == 90 || deg == 180 || deg == 270) return deg;
+        return 0;
+    }
+
+    /**
+     * Processes a captured multi-frame Ultra Detail RAW burst in the background via libultraraw.so
+     * and saves the result as an upright 100% quality JPEG with full EXIF metadata.
+     */
+    boolean saveUltraDetailRaw(
+            final long nativeBatchHandle,
+            final net.sourceforge.opencamera.ultraraw.UltraRawMetadata meta,
+            final Date current_date,
+            final boolean store_location,
+            final Location location) {
+        if (nativeBatchHandle == 0L || meta == null) {
+            return false;
+        }
+        final int suffixCount;
+        synchronized (this) {
+            n_real_images_to_save++;
+            long sec = current_date.getTime() / 1000L;
+            if (sec == lastUltraDetailSecond) {
+                ultraDetailSameSecondCounter++;
+                suffixCount = ultraDetailSameSecondCounter;
+            } else {
+                lastUltraDetailSecond = sec;
+                ultraDetailSameSecondCounter = 0;
+                suffixCount = 0;
+            }
+        }
+        ultraDetailExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final long tStart = System.currentTimeMillis();
+                Bitmap bitmap = null;
+                Bitmap rotatedBitmap = null;
+                File tempJpeg = null;
+                try {
+                    double[] timingsMs = new double[7];
+                    bitmap = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.processBatchToBitmap(
+                            nativeBatchHandle, meta, timingsMs);
+                    if (bitmap == null) {
+                        Log.e(TAG, "Ultra Detail native processing returned null bitmap");
+                        return;
+                    }
+
+                    final long tSaveStart = System.currentTimeMillis();
+                    // Physically rotate bitmap upright (e.g., 4096x3072 -> 3072x4096 for portrait)
+                    // so every gallery, messenger, desktop viewer, and thumbnail displays upright
+                    // without relying on EXIF orientation tags.
+                    final int rotDeg = resolveUltraDetailRotationDegrees(meta.jpegOrientation);
+                    Bitmap outputBitmap = bitmap;
+                    if (rotDeg != 0) {
+                        Matrix m = new Matrix();
+                        m.postRotate(rotDeg);
+                        rotatedBitmap = Bitmap.createBitmap(
+                                bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), m, false);
+                        if (rotatedBitmap != null && rotatedBitmap != bitmap) {
+                            bitmap.recycle();
+                            bitmap = null;
+                            outputBitmap = rotatedBitmap;
+                        }
+                    }
+
+                    tempJpeg = File.createTempFile("ultra_detail_", ".jpg", main_activity.getCacheDir());
+                    try (FileOutputStream fos = new FileOutputStream(tempJpeg)) {
+                        outputBitmap.compress(Bitmap.CompressFormat.JPEG, 100, fos);
+                    }
+
+                    // Write complete EXIF metadata (camera, exposure, upright ORIENTATION_NORMAL, GPS)
+                    try {
+                        ExifInterface exif = new ExifInterface(tempJpeg.getAbsolutePath());
+                        exif.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER);
+                        exif.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL);
+                        exif.setAttribute(ExifInterface.TAG_SOFTWARE, "Open Camera OMT Ultra Detail");
+                        java.text.SimpleDateFormat df = new java.text.SimpleDateFormat(
+                                "yyyy:MM:dd HH:mm:ss", Locale.US);
+                        String dt = df.format(current_date);
+                        exif.setAttribute(ExifInterface.TAG_DATETIME, dt);
+                        exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, dt);
+                        exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, dt);
+                        exif.setAttribute(ExifInterface.TAG_ORIENTATION,
+                                String.valueOf(ExifInterface.ORIENTATION_NORMAL));
+                        if (meta.iso > 0) {
+                            exif.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+                                    String.valueOf(meta.iso));
+                        }
+                        if (meta.exposureTimeNs > 0) {
+                            double expSec = meta.exposureTimeNs / 1_000_000_000.0;
+                            exif.setAttribute(ExifInterface.TAG_EXPOSURE_TIME,
+                                    String.format(Locale.US, "%.6f", expSec));
+                        }
+                        if (meta.aperture > 0f) {
+                            exif.setAttribute(ExifInterface.TAG_F_NUMBER,
+                                    String.format(Locale.US, "%.2f", meta.aperture));
+                        }
+                        if (meta.focalLength > 0f) {
+                            exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH,
+                                    Math.round(meta.focalLength * 100) + "/100");
+                        }
+                        if (store_location && location != null) {
+                            exif.setGpsInfo(location);
+                        }
+                        exif.saveAttributes();
+                    } catch (Throwable exifErr) {
+                        Log.w(TAG, "Failed writing Ultra Detail EXIF: " + exifErr.getMessage());
+                    }
+
+                    // Save into Open Camera's configured storage (SAF / MediaStore / File)
+                    StorageUtils storageUtils = main_activity.getStorageUtils();
+                    String suffix = (suffixCount > 0) ? ("_ULTRA_" + suffixCount) : "_ULTRA";
+                    Uri saveUri = null;
+                    File picFile = null;
+                    if (storageUtils.isUsingSAF()) {
+                        saveUri = storageUtils.createOutputMediaFileSAF(
+                                StorageUtils.MEDIA_TYPE_IMAGE, suffix, "jpg", current_date);
+                    } else if (MainActivity.useScopedStorage()) {
+                        String picName = storageUtils.createMediaFilename(
+                                StorageUtils.MEDIA_TYPE_IMAGE, suffix, 0, ".jpg", current_date);
+                        ContentValues cv = new ContentValues();
+                        cv.put(MediaStore.Images.Media.DISPLAY_NAME, picName);
+                        cv.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            cv.put(MediaStore.Images.Media.RELATIVE_PATH, storageUtils.getSaveRelativeFolder());
+                            cv.put(MediaStore.Images.Media.IS_PENDING, 1);
+                        }
+                        saveUri = main_activity.getContentResolver().insert(
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                    } else {
+                        picFile = storageUtils.createOutputMediaFile(
+                                StorageUtils.MEDIA_TYPE_IMAGE, suffix, "jpg", current_date);
+                    }
+
+                    OutputStream out = null;
+                    boolean wroteBytes = false;
+                    try {
+                        if (saveUri != null) {
+                            out = main_activity.getContentResolver().openOutputStream(saveUri);
+                        } else if (picFile != null) {
+                            out = new FileOutputStream(picFile);
+                        }
+                        if (out != null) {
+                            byte[] buf = new byte[65536];
+                            try (java.io.FileInputStream fis = new java.io.FileInputStream(tempJpeg)) {
+                                int n;
+                                while ((n = fis.read(buf)) > 0) {
+                                    out.write(buf, 0, n);
+                                    wroteBytes = true;
+                                }
+                            }
+                            out.flush();
+                        }
+                    } finally {
+                        if (out != null) {
+                            try {
+                                out.close();
+                            } catch (IOException ignored) {
+                            }
+                        }
+                    }
+
+                    if (saveUri != null && MainActivity.useScopedStorage()
+                            && !storageUtils.isUsingSAF() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ContentValues done = new ContentValues();
+                        done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                        main_activity.getContentResolver().update(saveUri, done, null, null);
+                    }
+                    if (wroteBytes) {
+                        MyApplicationInterface applicationInterface = main_activity.getApplicationInterface();
+                        if (picFile != null) {
+                            applicationInterface.addLastImage(picFile, false);
+                            storageUtils.broadcastFile(picFile, true, false, true, false, null);
+                        } else if (saveUri != null) {
+                            if (storageUtils.isUsingSAF()) {
+                                applicationInterface.addLastImageSAF(saveUri, false);
+                            } else {
+                                applicationInterface.addLastImageMediaStore(saveUri, false);
+                            }
+                            storageUtils.broadcastUri(saveUri, true, false, true, false, false);
+                        }
+                    } else {
+                        Log.e(TAG, "Ultra Detail failed to write output file/uri");
+                    }
+
+                    // Build lightweight upright thumbnail for gallery button
+                    final int outW = outputBitmap.getWidth();
+                    final int outH = outputBitmap.getHeight();
+                    int thumbW = (outW >= outH) ? 256 : Math.max(1, (256 * outW) / Math.max(1, outH));
+                    int thumbH = (outH > outW) ? 256 : Math.max(1, (256 * outH) / Math.max(1, outW));
+                    Bitmap thumb = Bitmap.createScaledBitmap(outputBitmap, thumbW, thumbH, true);
+                    final Bitmap finalThumb = thumb;
+                    final long saveMs = System.currentTimeMillis() - tSaveStart;
+                    final long wallMs = System.currentTimeMillis() - tStart;
+                    Log.i(TAG, String.format(Locale.US,
+                            "ULTRA_RAW_SAVED wall=%dms native=%.1fms save=%dms %dx%d rot=%d",
+                            wallMs, timingsMs[6], saveMs, outW, outH, rotDeg));
+
+                    main_activity.runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            main_activity.updateGalleryIcon(finalThumb);
+                            main_activity.getPreview().showToast(null, R.string.ultra_detail_saved);
+                        }
+                    });
+                } catch (Throwable e) {
+                    Log.e(TAG, "Ultra Detail processing failed", e);
+                } finally {
+                    net.sourceforge.opencamera.ultraraw.UltraRawProcessor.releaseBatch(nativeBatchHandle);
+                    if (rotatedBitmap != null && !rotatedBitmap.isRecycled()) {
+                        rotatedBitmap.recycle();
+                    }
+                    if (bitmap != null && !bitmap.isRecycled()) {
+                        bitmap.recycle();
+                    }
+                    if (tempJpeg != null && tempJpeg.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tempJpeg.delete();
+                    }
+                    synchronized (ImageSaver.this) {
+                        if (n_real_images_to_save > 0) {
+                            n_real_images_to_save--;
+                        }
+                    }
+                }
+            }
+        });
+        return true;
+    }
+
     boolean saveImageRaw(boolean do_in_background,
                          boolean force_suffix,
                          int suffix_offset,

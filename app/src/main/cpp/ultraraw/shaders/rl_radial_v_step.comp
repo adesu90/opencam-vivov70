@@ -1,0 +1,67 @@
+#version 450
+
+// Dual-Sigma Separable Vertical PSF Blur + Radial Smoothstep Blend + In-Place RL Estimate Update.
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer InCenterBuf {
+    float tmpHC[];
+};
+
+layout(std430, binding = 1) readonly buffer InCornerBuf {
+    float tmpHE[];
+};
+
+layout(std430, binding = 2) buffer EstBuf {
+    float estY[];
+};
+
+layout(push_constant) uniform RlPC {
+    int W;
+    int H;
+    float cx;
+    float cy;
+    float invMaxR2;
+    float kC0;
+    float kC1;
+    float kC2;
+    float kE0;
+    float kE1;
+    float kE2;
+    float kE3;
+    float noiseFloor;
+    float strength;
+} pc;
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    if (x >= pc.W || y >= pc.H) {
+        return;
+    }
+
+    int ym3 = max(0, y - 3) * pc.W + x;
+    int ym2 = max(0, y - 2) * pc.W + x;
+    int ym1 = max(0, y - 1) * pc.W + x;
+    int y0  = y * pc.W + x;
+    int yp1 = min(pc.H - 1, y + 1) * pc.W + x;
+    int yp2 = min(pc.H - 1, y + 2) * pc.W + x;
+    int yp3 = min(pc.H - 1, y + 3) * pc.W + x;
+
+    float vC = pc.kC0 * tmpHC[y0]
+             + pc.kC1 * (tmpHC[ym1] + tmpHC[yp1])
+             + pc.kC2 * (tmpHC[ym2] + tmpHC[yp2]);
+
+    float vE = pc.kE0 * tmpHE[y0]
+             + pc.kE1 * (tmpHE[ym1] + tmpHE[yp1])
+             + pc.kE2 * (tmpHE[ym2] + tmpHE[yp2])
+             + pc.kE3 * (tmpHE[ym3] + tmpHE[yp3]);
+
+    float dx = float(x) - pc.cx;
+    float dy = float(y) - pc.cy;
+    float r2 = (dx * dx + dy * dy) * pc.invMaxR2;
+    float alpha = smoothstep(0.18, 0.95, r2);
+    float corr = mix(vC, vE, alpha);
+
+    estY[y0] = max(1e-5, estY[y0] * corr);
+}

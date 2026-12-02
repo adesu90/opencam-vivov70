@@ -26,6 +26,24 @@
         android:defaultValue="preference_video_output_format_default"
         />
 
+    <ListPreference
+        android:key="preference_video_dynamic_range"
+        android:title="@string/preference_video_dynamic_range"
+        android:summary="@string/preference_video_dynamic_range_summary"
+        android:entries="@array/preference_video_dynamic_range_entries"
+        android:entryValues="@array/preference_video_dynamic_range_values"
+        android:defaultValue="off"
+        />
+
+    <ListPreference
+        android:key="preference_video_color_space"
+        android:title="@string/preference_video_color_space"
+        android:summary="@string/preference_video_color_space_summary"
+        android:entries="@array/preference_video_color_space_entries"
+        android:entryValues="@array/preference_video_color_space_values"
+        android:defaultValue="auto"
+        />
+
     <!--  if we move this to another PreferenceGroup, we should update code for the findPreference() call -->
     <ListPreference
         android:key="preference_video_log"
@@ -197,6 +215,13 @@
             android:summary="Leave empty for auto-generated unique name"
             android:defaultValue=""
             android:dependency="preference_omt_streaming_enabled"
+            />
+
+        <Preference
+            android:key="preference_battery_optimization"
+            android:title="@string/preference_battery_optimization"
+            android:summary="@string/preference_battery_optimization_restricted"
+            android:persistent="false"
             />
 
     </PreferenceCategory>

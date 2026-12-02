@@ -120,6 +120,8 @@ public interface ApplicationInterface {
     String getVideoFPSPref(); // return "default" to let Preview choose; if getVideoCaptureRateFactor() returns a value other than 1.0, this is the capture fps; the resultant video's fps will be getVideoFPSPref()*getVideoCaptureRateFactor()
     float getVideoCaptureRateFactor(); // return 1.0f for standard operation, less than 1.0 for slow motion, more than 1.0 for timelapse; consider using a higher fps for slow motion, see getVideoFPSPref()
     CameraController.TonemapProfile getVideoTonemapProfile(); // tonemap profile to use for video mode
+    String getVideoDynamicRangePref(); // "off" (8-bit SDR), "hlg10" or "hdr10" (10-bit HEVC Main10)
+    String getVideoColorSpacePref(); // "auto", "srgb" (BT.709 primaries), "display_p3", "bt2020_hlg"
     float getVideoLogProfileStrength(); // strength of the log profile for video mode, if getVideoTonemapProfile() returns TONEMAPPROFILE_LOG
     float getVideoProfileGamma(); // gamma for video mode, if getVideoTonemapProfile() returns TONEMAPPROFILE_GAMMA
     long getVideoMaxDurationPref(); // time in ms after which to automatically stop video recording (return 0 for off)
@@ -172,6 +174,8 @@ public interface ApplicationInterface {
     boolean isCameraBurstPref(); // whether to shoot the camera in burst mode (n.b., not the same as the "auto-repeat" mode)
     int getBurstNImages(); // only relevant if isCameraBurstPref() returns true; see CameraController doc for setBurstNImages().
     boolean getBurstForNoiseReduction(); // only relevant if isCameraBurstPref() returns true; see CameraController doc for setBurstForNoiseReduction().
+    boolean isUltraDetailRawPref();
+    int getUltraDetailFramesPref();
     enum NRModePref {
         NRMODE_NORMAL,
         NRMODE_LOW_LIGHT
@@ -270,6 +274,8 @@ public interface ApplicationInterface {
     boolean onBurstPictureTaken(List<byte []> images, Date current_date);
     boolean onRawPictureTaken(RawImage raw_image, Date current_date);
     boolean onRawBurstPictureTaken(List<RawImage> raw_images, Date current_date);
+    boolean onUltraRawBurstCaptured(long nativeBatchHandle,
+            net.sourceforge.opencamera.ultraraw.UltraRawMetadata meta, Date current_date);
     void onCaptureStarted(); // called immediately before we start capturing the picture
     void onPictureCompleted(); // called after all picture callbacks have been called and returned
     void onExtensionProgress(int progress); // Reports percentage progress for vendor camera extensions. Note that not all devices support this being called.

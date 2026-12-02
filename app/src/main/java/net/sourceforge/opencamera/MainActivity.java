@@ -93,6 +93,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.Menu;
+import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.OrientationEventListener;
 import android.view.Surface;
@@ -105,9 +106,11 @@ import android.view.WindowManager;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.EditText;
 import android.widget.ImageButton;
+import android.widget.PopupMenu;
 import android.widget.SeekBar;
 import android.widget.SeekBar.OnSeekBarChangeListener;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
@@ -1034,16 +1037,47 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                     default_to_camera2 = true;
                 else if (is_oneplus && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
                     default_to_camera2 = true;
+                else if (VivoDeviceProfile.shouldDefaultToCamera2(
+                        Build.MANUFACTURER, Build.MODEL, Build.DEVICE, Build.VERSION.SDK_INT,
+                        supports_camera2, all_supports_camera2))
+                    default_to_camera2 = true;
 
                 if (default_to_camera2) {
                     if (MyDebug.LOG)
                         Log.d(TAG, "default to camera2 API");
                     SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
                     SharedPreferences.Editor editor = sharedPreferences.edit();
-                    editor.putString(PreferenceKeys.CameraAPIPreferenceKey, "preference_camera_api_camera2");
+                    editor.putString(PreferenceKeys.CameraAPIPreferenceKey, VivoDeviceProfile.CAMERA_API_CAMERA2);
                     editor.apply();
                 }
+            } else if (VivoDeviceProfile.shouldDefaultToCamera2(
+                    Build.MANUFACTURER, Build.MODEL, Build.DEVICE, Build.VERSION.SDK_INT,
+                    supports_camera2, false)) {
+                // Vivo V70 / OriginOS 6 (Android 16) runs HAL3 natively on its primary/tele/UW/front lenses
+                // even if a vendor auxiliary ID reports a lower level.
+                if (MyDebug.LOG)
+                    Log.d(TAG, "default to camera2 API for Vivo V70 / OriginOS 6");
+                SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
+                SharedPreferences.Editor editor = sharedPreferences.edit();
+                editor.putString(PreferenceKeys.CameraAPIPreferenceKey, VivoDeviceProfile.CAMERA_API_CAMERA2);
+                editor.apply();
             }
+        }
+        if (!is_test && VivoDeviceProfile.shouldApplyV70HardwareDefaults(
+                Build.MANUFACTURER, Build.MODEL, Build.DEVICE, Build.VERSION.SDK_INT)) {
+            if (MyDebug.LOG)
+                Log.d(TAG, "applying Vivo V70 / OriginOS 6 hardware defaults");
+            SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
+            SharedPreferences.Editor editor = sharedPreferences.edit();
+            // 50MP ZEISS optics + UFS 4.1 storage: higher JPEG quality preserves sensor detail.
+            editor.putString(PreferenceKeys.QualityPreferenceKey, VivoDeviceProfile.VIVO_V70_DEFAULT_JPEG_QUALITY);
+            // Snapdragon 7 Gen 4 hardware HEVC encoder for efficient 1080p/4K30/4K60 recording.
+            editor.putString(PreferenceKeys.VideoFormatPreferenceKey, VivoDeviceProfile.VIVO_V70_DEFAULT_VIDEO_FORMAT);
+            // Multi-camera button & lens ID indicator for 50MP Main / 50MP 3x Tele / 8MP UW / 50MP Front.
+            editor.putBoolean(PreferenceKeys.MultiCamButtonPreferenceKey, true);
+            editor.putBoolean(PreferenceKeys.ShowCameraIDPreferenceKey, true);
+            editor.putBoolean(PreferenceKeys.ShowZoomSliderControlsPreferenceKey, true);
+            editor.apply();
         }
     }
 
@@ -1437,6 +1471,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         // (SO_REUSEADDR does not help against a live listener), nativeInit returns false, and
         // since registerService() runs only after a successful init, the phone stops appearing in
         // OBS entirely until the device is rebooted.
+        OMTStreamingService.setStopRequestListener(null);
+        OMTStreamingService.stop(this);
         if (omtStreamingManager != null) {
             omtStreamingManager.stopAll();
         }
@@ -1909,6 +1945,25 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         }
     }
 
+    public void setSustainedPerformanceModeEnabled(boolean enabled) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return;
+        }
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null && pm.isSustainedPerformanceModeSupported() && getWindow() != null) {
+                getWindow().setSustainedPerformanceMode(enabled);
+                if (MyDebug.LOG) {
+                    Log.d(TAG, "setSustainedPerformanceMode: " + enabled);
+                }
+            }
+        } catch (Throwable e) {
+            if (MyDebug.LOG) {
+                Log.w(TAG, "Unable to set sustained performance mode: " + e.getMessage());
+            }
+        }
+    }
+
     @Override
     protected void onPause() {
         long debug_time = 0;
@@ -1916,6 +1971,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             Log.d(TAG, "onPause");
             debug_time = System.currentTimeMillis();
         }
+        setSustainedPerformanceModeEnabled(false);
         super.onPause(); // docs say to call this before freeing other things
         this.app_is_paused = true;
 
@@ -2502,6 +2558,9 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             Log.d(TAG, "OMT stream: " + width + "x" + height + "@" + fps + "fps, quality=" + quality);
         }
 
+        // Request notification permission on Android 13+/OriginOS 6 so active streaming status & Stop button are visible.
+        permissionHandler.requestNotificationPermissionIfNeeded();
+
         // Ensure streaming manager exists (may have been created by auto-announcement)
         if (omtStreamingManager == null) {
             startOmtAnnouncement(); // This creates the manager
@@ -2510,8 +2569,11 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         // Start streaming (will use existing announcement if available)
         if (omtStreamingManager != null
                 && !omtStreamingManager.startStreaming(width, height, fps, quality, streamName)) {
+            OMTStreamingService.stop(this);
             preview.showToast(null, R.string.omt_streaming_failed, true);
         } else if (omtStreamingManager != null) {
+            OMTStreamingService.setStopRequestListener(() -> runOnUiThread(this::stopOmtStreaming));
+            OMTStreamingService.start(this, streamName, width, height, fps);
             preview.setOmtStreamingSurface(omtStreamingManager.getStreamingSurface());
         }
     }
@@ -2523,6 +2585,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         if (MyDebug.LOG)
             Log.d(TAG, "stopOmtStreaming");
 
+        OMTStreamingService.stop(this);
         if (omtStreamingManager != null) {
             // Remove surface from camera (reopens camera without OMT surface)
             preview.setOmtStreamingSurface(null);
@@ -3483,6 +3546,52 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         mainUI.togglePopupSettings();
     }
 
+    /** One UI top-bar timer button: pick a self-timer duration without opening Settings. */
+    public void clickedTimer(View view) {
+        if (MyDebug.LOG)
+            Log.d(TAG, "clickedTimer");
+        // Curated quick-timer choices for the One UI top-bar button.
+        final String[] timer_entries = new String[] { "Off", "3s", "5s", "10s" };
+        final String[] timer_values = new String[] { "0", "3", "5", "10" };
+        final SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
+        final String current_timer = sharedPreferences.getString(PreferenceKeys.TimerPreferenceKey, "0");
+        PopupMenu popup = new PopupMenu(this, view);
+        for (int i = 0; i < timer_entries.length; i++) {
+            MenuItem item = popup.getMenu().add(Menu.NONE, i, i, timer_entries[i]);
+            item.setCheckable(true);
+            item.setChecked(timer_values[i].equals(current_timer));
+        }
+        popup.getMenu().setGroupCheckable(Menu.NONE, true, true);
+        popup.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
+            @Override
+            public boolean onMenuItemClick(MenuItem item) {
+                int index = item.getItemId();
+                if (index < 0 || index >= timer_values.length) {
+                    return false;
+                }
+                sharedPreferences.edit().putString(PreferenceKeys.TimerPreferenceKey, timer_values[index]).apply();
+                updateOneUiTimerButton();
+                Toast.makeText(MainActivity.this, timer_entries[index], Toast.LENGTH_SHORT).show();
+                return true;
+            }
+        });
+        popup.show();
+    }
+
+    /** Highlights the top-bar timer button while a self-timer delay is active. */
+    public void updateOneUiTimerButton() {
+        View timerButton = findViewById(R.id.oneui_timer);
+        if (timerButton == null) {
+            return;
+        }
+        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
+        boolean active = !"0".equals(sharedPreferences.getString(PreferenceKeys.TimerPreferenceKey, "0"));
+        timerButton.setBackgroundResource(active
+                ? R.drawable.oneui_circle_button_active_bg
+                : R.drawable.oneui_circle_button_bg);
+        timerButton.setAlpha(active ? 1.0f : 0.75f);
+    }
+
     private final PreferencesListener preferencesListener = new PreferencesListener();
 
     /**
@@ -3530,6 +3639,10 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             }
 
             any_change = true;
+
+            if (PreferenceKeys.TimerPreferenceKey.equals(key)) {
+                updateOneUiTimerButton();
+            }
 
             switch (key) {
                 // we whitelist preferences where we're sure that we don't need to call
@@ -3696,6 +3809,40 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                 case PreferenceKeys.WaterType:
                     boolean wt = sharedPreferences.getBoolean(PreferenceKeys.WaterType, true);
                     mWaterDensity = wt ? WATER_DENSITY_SALTWATER : WATER_DENSITY_FRESHWATER;
+                    break;
+                case PreferenceKeys.OmtStreamingEnabledKey:
+                    if (!applicationInterface.getOmtStreamingEnabled()) {
+                        OMTStreamingService.stop(MainActivity.this);
+                        if (omtStreamingManager != null) {
+                            if (omtStreamingManager.isStreaming()) {
+                                preview.setOmtStreamingSurface(null);
+                            }
+                            omtStreamingManager.stopAll();
+                            omtStreamingManager = null;
+                        }
+                        omtAnnouncementStarted = false;
+                        updateOmtStreamingUI(false);
+                    } else if (preview != null && preview.usingCamera2API()) {
+                        omtAnnouncementStarted = false;
+                        autoStartOmtAnnouncement();
+                    }
+                    mainUI.updateOmtStreamingIcon();
+                    break;
+                case PreferenceKeys.OmtStreamingNameKey:
+                    if (omtStreamingManager != null) {
+                        boolean wasStreaming = omtStreamingManager.isStreaming();
+                        if (wasStreaming) {
+                            preview.setOmtStreamingSurface(null);
+                            OMTStreamingService.stop(MainActivity.this);
+                        }
+                        omtStreamingManager.stopAll();
+                        omtStreamingManager = null;
+                        omtAnnouncementStarted = false;
+                        if (applicationInterface.getOmtStreamingEnabled()) {
+                            autoStartOmtAnnouncement();
+                        }
+                        updateOmtStreamingUI(false);
+                    }
                     break;
                 case PreferenceKeys.OmtStreamingQualityKey:
                     if (omtStreamingManager != null && omtStreamingManager.isStreaming()) {
@@ -5534,18 +5681,12 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         if (MyDebug.LOG)
             Log.d(TAG, "updateGalleryIconToBlank");
         ImageButton galleryButton = this.findViewById(R.id.gallery);
-        int bottom = galleryButton.getPaddingBottom();
-        int top = galleryButton.getPaddingTop();
-        int right = galleryButton.getPaddingRight();
-        int left = galleryButton.getPaddingLeft();
-        /*
-         * if( MyDebug.LOG )
-         * Log.d(TAG, "padding: " + bottom);
-         */
+        int blankPad = Math.round(12 * getResources().getDisplayMetrics().density);
         galleryButton.setImageBitmap(null);
+        galleryButton.setScaleType(ImageButton.ScaleType.FIT_CENTER);
         galleryButton.setImageResource(R.drawable.baseline_photo_library_white_48);
         // workaround for setImageResource also resetting padding, Android bug
-        galleryButton.setPadding(left, top, right, bottom);
+        galleryButton.setPadding(blankPad, blankPad, blankPad, blankPad);
         gallery_bitmap = null;
     }
 
@@ -5568,6 +5709,9 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             update_gallery_future.cancel(true);
         }
         ImageButton galleryButton = this.findViewById(R.id.gallery);
+        int thumbPad = Math.round(2 * getResources().getDisplayMetrics().density);
+        galleryButton.setScaleType(ImageButton.ScaleType.CENTER_CROP);
+        galleryButton.setPadding(thumbPad, thumbPad, thumbPad, thumbPad);
         galleryButton.setImageBitmap(thumbnail);
         gallery_bitmap = thumbnail;
     }
@@ -5933,6 +6077,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                     Log.d(TAG, "try REVIEW_ACTION");
                 try {
                     Intent intent = new Intent(REVIEW_ACTION, uri);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     this.startActivity(intent);
                     done = true;
                 } catch (ActivityNotFoundException e) {
@@ -5944,6 +6089,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                     Log.d(TAG, "try ACTION_VIEW");
                 try {
                     Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     this.startActivity(intent);
                 } catch (ActivityNotFoundException e) {
                     MyDebug.logStackTrace(TAG, "failed to start ACTION_VIEW intent", e);
@@ -6738,6 +6884,9 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
     }
 
     public boolean supportsExposureButton() {
+        if (preview == null) {
+            return false;
+        }
         if (preview.isVideoHighSpeed()) {
             // manual ISO/exposure not supported for high speed video mode
             // it's safer not to allow opening the panel at all (otherwise the user could
@@ -6749,10 +6898,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             // balance) is supported for camera extensions
             return false;
         }
-        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
-        String iso_value = sharedPreferences.getString(PreferenceKeys.ISOPreferenceKey, CameraController.ISO_DEFAULT);
-        boolean manual_iso = !iso_value.equals(CameraController.ISO_DEFAULT);
-        return preview.supportsExposures() || (manual_iso && preview.supportsISORange());
+        return preview.supportsExposures() || preview.supportsISORange();
     }
 
     void cameraSetup() {
@@ -6901,18 +7047,14 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                 });
 
                 if (sharedPreferences.getBoolean(PreferenceKeys.ShowZoomSliderControlsPreferenceKey, true)) {
-                    if (!mainUI.inImmersiveMode()) {
-                        zoomSeekBar.setVisibility(View.VISIBLE);
-                    }
+                    mainUI.onZoomSetup();
                 } else {
-                    zoomSeekBar.setVisibility(View.INVISIBLE); // should be INVISIBLE not GONE, as the focus_seekbar is
-                                                               // aligned to be left to this; in future we might want
-                                                               // this similarly for exposure panel
+                    zoomSeekBar.setVisibility(View.INVISIBLE);
+                    mainUI.onZoomSetup();
                 }
             } else {
-                zoomSeekBar.setVisibility(View.INVISIBLE); // should be INVISIBLE not GONE, as the focus_seekbar is
-                                                           // aligned to be left to this; in future we might want this
-                                                           // similarly for the exposure panel
+                zoomSeekBar.setVisibility(View.INVISIBLE);
+                mainUI.onZoomSetup();
             }
             if (MyDebug.LOG)
                 Log.d(TAG, "cameraSetup: time after setting up zoom: " + (System.currentTimeMillis() - debug_time));
@@ -6975,6 +7117,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                         // MainUI.setupExposureUI())
                         preview.setISO(manualSeekbars.getISO(progress));
                         mainUI.updateSelectedISOButton();
+                        mainUI.updateManualExposureValueLabels();
                         if (fromUser) {
                             last_haptic_time = performHapticFeedback(seekBar, last_haptic_time);
                         }
@@ -7018,6 +7161,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                              * max_exposure_time);
                              */
                             preview.setExposureTime(manualSeekbars.getExposureTime(progress));
+                            mainUI.updateManualExposureValueLabels();
                             if (fromUser) {
                                 last_haptic_time = performHapticFeedback(seekBar, last_haptic_time);
                             }
@@ -7097,6 +7241,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                             }
                         }
                         preview.setExposure(new_exposure);
+                        mainUI.updateManualExposureValueLabels();
                     }
 
                     @Override
@@ -7111,6 +7256,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         }
         if (MyDebug.LOG)
             Log.d(TAG, "cameraSetup: time after setting up exposure: " + (System.currentTimeMillis() - debug_time));
+        mainUI.updateManualExposureValueLabels();
 
         // On-screen icons such as exposure lock, white balance lock, face detection etc
         // are made visible if necessary in
@@ -7234,6 +7380,14 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             return;
         }
 
+        if (app_is_paused || isFinishing() || isDestroyed()
+                || preview == null || preview.getCameraController() == null) {
+            if (MyDebug.LOG)
+                Log.d(TAG, "Deferring OMT announcement: camera is not currently open");
+            omtAnnouncementStarted = false;
+            return;
+        }
+
         // Get streaming settings for announcement
         String streamName = applicationInterface.getOmtStreamingName();
         int quality = applicationInterface.getOmtStreamingQuality();
@@ -7243,6 +7397,12 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         int width = profile.videoFrameWidth;
         int height = profile.videoFrameHeight;
         int fps = profile.videoCaptureRate > 0 ? (int) profile.videoCaptureRate : 30;
+        if (width <= 0 || height <= 0) {
+            if (MyDebug.LOG)
+                Log.w(TAG, "Deferring OMT announcement: video profile size is 0x0");
+            omtAnnouncementStarted = false;
+            return;
+        }
 
         if (MyDebug.LOG) {
             Log.d(TAG, "OMT announcement: " + streamName + " (" + width + "x" + height + "@" + fps + "fps)");
@@ -7272,6 +7432,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                 @Override
                 public void onStreamingStopped() {
                     runOnUiThread(() -> {
+                        OMTStreamingService.stop(MainActivity.this);
                         preview.showToast(null, R.string.omt_streaming_stopped, true);
                         updateOmtStreamingUI(false);
                     });
@@ -7280,6 +7441,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                 @Override
                 public void onStreamingError(String error) {
                     runOnUiThread(() -> {
+                        OMTStreamingService.stop(MainActivity.this);
                         preview.showToast(null, getString(R.string.omt_streaming_failed) + ": " + error, true);
                         updateOmtStreamingUI(false);
                     });
@@ -7441,6 +7603,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             applicationInterface.getDrawPreview().updateSettings(); // needed so that we reset
                                                                     // focus_seekbars_margin_left, as the focus seekbars
                                                                     // can only be updated when visible
+            mainUI.syncFocusSliderPosition();
         }
     }
 
@@ -7474,6 +7637,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                     // int temperature = minimum_temperature + progress;
                     // preview.setWhiteBalanceTemperature(temperature);
                     preview.setWhiteBalanceTemperature(manualSeekbars.getWhiteBalanceTemperature(progress));
+                    mainUI.updateManualExposureValueLabels();
                     if (fromUser) {
                         last_haptic_time = performHapticFeedback(seekBar, last_haptic_time);
                     }
@@ -7572,6 +7736,16 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         return (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && preview.usingCamera2API() && large_heap_memory >= 512
                 && preview.supportsBurst() && preview.supportsExposureTime());
         // return false; // currently blocked for release
+    }
+
+    public boolean supportsUltraDetail() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                && preview != null
+                && !preview.isVideo()
+                && preview.usingCamera2API()
+                && preview.supportsRaw()
+                && preview.supportsBurst()
+                && net.sourceforge.opencamera.ultraraw.UltraRawProcessor.ensureNativeLoaded();
     }
 
     /**
@@ -7720,6 +7894,9 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             }
             case NoiseReduction:
                 photo_mode_string = getResources().getString(R.string.photo_mode_noise_reduction_full);
+                break;
+            case UltraDetail:
+                photo_mode_string = getResources().getString(R.string.photo_mode_ultra_detail);
                 break;
             case Panorama:
                 photo_mode_string = getResources().getString(R.string.photo_mode_panorama_full);

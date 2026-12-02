@@ -306,6 +306,11 @@
     <string name="permission_rationale_record_audio">Microphone permission is required to record video with audio, as well as use the \"Audio control\" options</string>
     <string name="permission_rationale_location">Location permission is required for geotagging (storing location data in
         photos and videos, including stamp and subtitles options). Location permission is also required (at least for Android 11 and earlier) for connecting to Bluetooth LE remote control devices.</string>
+    <string name="permission_rationale_notifications">Notification permission is recommended on Android 13+/OriginOS so active OMT streaming status and controls remain visible and protected from background restrictions.</string>
+    <string name="permission_open_settings">App Settings</string>
+    <string name="permission_permanently_denied_camera">Camera permission was denied. Please enable Camera permission in App Settings (OriginOS: Apps &gt; Permissions).</string>
+    <string name="permission_permanently_denied_record_audio">Microphone permission was denied. Please enable Microphone permission in App Settings to record audio.</string>
+    <string name="permission_permanently_denied_location">Location permission was denied. Please enable Location permission in App Settings to geotag photos.</string>
 
     <string name="preference_category_photo_debugging">Debugging options</string>
     <string name="preference_category_video_debugging">Debugging options</string>
@@ -406,6 +411,14 @@
     <string name="omt_streaming_failed">Failed to start OMT streaming</string>
     <string name="omt_streaming_connections">OMT Connections</string>
     <string name="omt_frames_dropped">⚠ %1$d frames dropped (%2$s%% total)</string>
+    <string name="omt_notification_channel_name">OMT Streaming</string>
+    <string name="omt_notification_channel_desc">Shows active Open Media Transport camera streaming status</string>
+    <string name="omt_notification_title">OMT Streaming Active</string>
+    <string name="omt_notification_text">%1$s (%2$dx%3$d @ %4$dfps)</string>
+    <string name="omt_notification_stop">Stop</string>
+    <string name="preference_battery_optimization">Battery &amp; Background Settings</string>
+    <string name="preference_battery_optimization_unrestricted">Unrestricted (recommended for OriginOS / OMT streaming)</string>
+    <string name="preference_battery_optimization_restricted">Optimized — tap to set Unrestricted in OriginOS/Android settings for stable OMT streaming</string>
 
     <string name="capturing">Capturing…</string>
 
@@ -546,6 +559,17 @@
     <string name="preference_camera2_photo_video_recording">Allow photos whilst recording video</string>
     <string name="preference_camera2_photo_video_recording_summary">Allows taking photos whilst recording videos. Disable this if there are problems with video recording with Camera2 API enabled on your device.</string>
 
+    <string name="preference_video_dynamic_range">Video dynamic range (10-bit)</string>
+    <string name="preference_video_dynamic_range_summary">10-bit HDR needs HEVC Main10 and device support. Photo snapshots and OMT streaming are disabled while recording 10-bit.</string>
+    <string name="preference_video_dynamic_range_off">8-bit SDR (default)</string>
+    <string name="preference_video_dynamic_range_hlg10">10-bit HLG10</string>
+    <string name="preference_video_dynamic_range_hdr10">10-bit HDR10</string>
+    <string name="preference_video_color_space">Video colour space</string>
+    <string name="preference_video_color_space_summary">Explicit colour space for the capture session, if the camera supports it. Unsupported choices are ignored.</string>
+    <string name="preference_video_color_space_auto">Automatic</string>
+    <string name="preference_video_color_space_srgb">sRGB / Rec.709 primaries</string>
+    <string name="preference_video_color_space_display_p3">Display P3</string>
+    <string name="preference_video_color_space_bt2020_hlg">BT.2020 HLG</string>
     <string name="preference_video_log">Video picture profiles</string>
     <string name="preference_video_log_summary">Set standard or flat picture profile for video mode\n%s</string>
     <string name="preference_video_log_off">Default</string>
@@ -793,6 +817,12 @@
     <string name="exposure_unlock">Unlock exposure</string>
 
     <string name="preference_nr_mode_low_light_message">Low light mode: please hold the camera steady</string>
+
+    <string name="photo_mode_ultra_detail">Ultra Detail</string>
+    <string name="preference_ultra_detail_frames">Ultra Detail RAW frames</string>
+    <string name="preference_ultra_detail_frames_summary">Number of RAW frames merged in Ultra Detail mode (default 10; 3–7s background processing)</string>
+    <string name="ultra_detail_processing">Processing Ultra Detail RAW…</string>
+    <string name="ultra_detail_saved">Ultra Detail saved</string>
 
     <string name="photo_mode_panorama">Pano</string> <!-- keep short, as this shows in the popup menu; probably shouldn't be translated? -->
     <string name="photo_mode_panorama_full">Panorama</string>

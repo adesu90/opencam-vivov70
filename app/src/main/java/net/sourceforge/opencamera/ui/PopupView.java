@@ -53,12 +53,12 @@ public class PopupView extends LinearLayout {
     public static final float ALPHA_BUTTON_SELECTED = 1.0f;
     public static final float ALPHA_BUTTON = 0.6f; // 0.4f tends to be hard to see in bright light
 
-    private static final float button_text_size_dip = 12.0f;
-    private static final float title_text_size_dip = 17.0f;
-    private static final float standard_text_size_dip = 16.0f;
-    private static final float arrow_text_size_dip = 16.0f;
-    private static final float arrow_button_w_dp = 60.0f;
-    private static final float arrow_button_h_dp = 48.0f; // should be at least 48.0 (Google Play's prelaunch warnings)
+    private static final float button_text_size_dip = 10.5f;
+    private static final float title_text_size_dip = 10.0f;
+    private static final float standard_text_size_dip = 12.0f;
+    private static final float arrow_text_size_dip = 15.0f;
+    private static final float arrow_button_w_dp = 36.0f;
+    private static final float arrow_button_h_dp = 32.0f;
     private final int arrow_button_w;
     private final int arrow_button_h;
 
@@ -87,6 +87,9 @@ public class PopupView extends LinearLayout {
         this.setOrientation(LinearLayout.VERTICAL);
 
         final float scale = getResources().getDisplayMetrics().density;
+        final int outer_pad_h = (int) (14 * scale + 0.5f);
+        final int outer_pad_v = (int) (10 * scale + 0.5f);
+        this.setPadding(outer_pad_h, outer_pad_v, outer_pad_h, outer_pad_v);
 
         arrow_button_w = (int) (arrow_button_w_dp * scale + 0.5f); // convert dps to pixels
         arrow_button_h = (int) (arrow_button_h_dp * scale + 0.5f); // convert dps to pixels
@@ -94,10 +97,14 @@ public class PopupView extends LinearLayout {
         final MainActivity main_activity = (MainActivity)this.getContext();
 
         boolean small_screen = false;
-        total_width_dp = 280;
+        int screen_w_dp = (int) (getResources().getDisplayMetrics().widthPixels / scale);
+        int desired_width_dp = Math.max(280, Math.min(340, screen_w_dp - 44));
+        total_width_dp = desired_width_dp;
         int max_width_dp = main_activity.getMainUI().getMaxHeightDp(false);
-        if( total_width_dp > max_width_dp ) {
+        if( max_width_dp > 220 && total_width_dp > max_width_dp ) {
             total_width_dp = max_width_dp;
+        }
+        if( total_width_dp < 240 ) {
             small_screen = true;
         }
         if( MyDebug.LOG ) {
@@ -121,31 +128,7 @@ public class PopupView extends LinearLayout {
         if( MyDebug.LOG )
             Log.d(TAG, "PopupView time 2: " + (System.nanoTime() - debug_time));
 
-        if( !main_activity.getMainUI().showCycleFlashIcon() )
-        {
-            List<String> supported_flash_values = preview.getSupportedFlashValues();
-            if( preview.isVideo() && supported_flash_values != null ) {
-                // filter flash modes we don't want to show
-                List<String> filter = new ArrayList<>();
-                for(String flash_value : supported_flash_values) {
-                    if( Preview.isFlashSupportedForVideo(flash_value) )
-                        filter.add(flash_value);
-                }
-                supported_flash_values = filter;
-            }
-            if( supported_flash_values != null && supported_flash_values.size() > 1 ) { // no point showing flash options if only one available!
-                addButtonOptionsToPopup(supported_flash_values, R.array.flash_icons, R.array.flash_values, getResources().getString(R.string.flash_mode), preview.getCurrentFlashValue(), 0, "TEST_FLASH", new ButtonOptionsPopupListener() {
-                    @Override
-                    public void onClick(String option) {
-                        if( MyDebug.LOG )
-                            Log.d(TAG, "clicked flash: " + option);
-                        preview.updateFlash(option);
-                        main_activity.getMainUI().setPopupIcon();
-                        main_activity.getMainUI().destroyPopup(); // need to recreate popup for new selection
-                    }
-                });
-            }
-        }
+        // Flash / Lightning controls are now on the dedicated top-bar button next to Timer.
         if( MyDebug.LOG )
             Log.d(TAG, "PopupView time 3: " + (System.nanoTime() - debug_time));
 
@@ -163,6 +146,7 @@ public class PopupView extends LinearLayout {
             }
             if( supported_focus_values != null ) {
                 supported_focus_values = new ArrayList<>(supported_focus_values);
+                supported_focus_values.remove("focus_mode_edof");
                 // only show appropriate continuous focus mode
                 if( preview.isVideo() ) {
                     supported_focus_values.remove("focus_mode_continuous_picture");
@@ -183,67 +167,23 @@ public class PopupView extends LinearLayout {
             if( MyDebug.LOG )
                 Log.d(TAG, "PopupView time 4: " + (System.nanoTime() - debug_time));
 
+            // Manual ISO / Shutter controls are accessed directly via the dedicated Exposure/ISO button on the main screen.
+
             SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
 
             //final boolean use_expanded_menu = true;
             final boolean use_expanded_menu = false;
             final List<String> photo_modes = new ArrayList<>();
             final List<MyApplicationInterface.PhotoMode> photo_mode_values = new ArrayList<>();
-            photo_modes.add( getResources().getString(use_expanded_menu ? R.string.photo_mode_standard_full : R.string.photo_mode_standard) );
-            photo_mode_values.add( MyApplicationInterface.PhotoMode.Standard );
-            if( main_activity.supportsNoiseReduction() ) {
-                photo_modes.add(getResources().getString(use_expanded_menu ? R.string.photo_mode_noise_reduction_full : R.string.photo_mode_noise_reduction));
-                photo_mode_values.add(MyApplicationInterface.PhotoMode.NoiseReduction);
-            }
-            if( main_activity.supportsDRO() ) {
-                photo_modes.add( getResources().getString(R.string.photo_mode_dro) );
-                photo_mode_values.add( MyApplicationInterface.PhotoMode.DRO );
-            }
-            if( main_activity.supportsHDR() ) {
-                photo_modes.add( getResources().getString(R.string.photo_mode_hdr) );
-                photo_mode_values.add( MyApplicationInterface.PhotoMode.HDR );
-            }
-            if( main_activity.supportsPanorama() ) {
-                photo_modes.add(getResources().getString(use_expanded_menu ? R.string.photo_mode_panorama_full : R.string.photo_mode_panorama));
-                photo_mode_values.add(MyApplicationInterface.PhotoMode.Panorama);
-            }
-            if( main_activity.supportsFastBurst() ) {
-                photo_modes.add(getResources().getString(use_expanded_menu ? R.string.photo_mode_fast_burst_full : R.string.photo_mode_fast_burst));
-                photo_mode_values.add(MyApplicationInterface.PhotoMode.FastBurst);
-            }
-            if( main_activity.supportsExpoBracketing() ) {
-                photo_modes.add( getResources().getString(use_expanded_menu ? R.string.photo_mode_expo_bracketing_full : R.string.photo_mode_expo_bracketing) );
-                photo_mode_values.add( MyApplicationInterface.PhotoMode.ExpoBracketing );
-            }
-            if( main_activity.supportsFocusBracketing() ) {
-                photo_modes.add( getResources().getString(use_expanded_menu ? R.string.photo_mode_focus_bracketing_full : R.string.photo_mode_focus_bracketing) );
-                photo_mode_values.add( MyApplicationInterface.PhotoMode.FocusBracketing );
-            }
-            if( main_activity.supportsCameraExtension(CameraExtensionCharacteristics.EXTENSION_AUTOMATIC) ) {
-                photo_modes.add( getResources().getString(use_expanded_menu ? R.string.photo_mode_x_auto_full : R.string.photo_mode_x_auto) );
-                photo_mode_values.add( MyApplicationInterface.PhotoMode.X_Auto );
-            }
-            if( main_activity.supportsCameraExtension(CameraExtensionCharacteristics.EXTENSION_HDR) ) {
-                photo_modes.add( getResources().getString(use_expanded_menu ? R.string.photo_mode_x_hdr_full : R.string.photo_mode_x_hdr) );
-                photo_mode_values.add( MyApplicationInterface.PhotoMode.X_HDR );
-            }
-            if( main_activity.supportsCameraExtension(CameraExtensionCharacteristics.EXTENSION_NIGHT) ) {
-                photo_modes.add( getResources().getString(use_expanded_menu ? R.string.photo_mode_x_night_full : R.string.photo_mode_x_night) );
-                photo_mode_values.add( MyApplicationInterface.PhotoMode.X_Night );
-            }
-            if( main_activity.supportsCameraExtension(CameraExtensionCharacteristics.EXTENSION_BOKEH) ) {
-                photo_modes.add( getResources().getString(use_expanded_menu ? R.string.photo_mode_x_bokeh_full : R.string.photo_mode_x_bokeh) );
-                photo_mode_values.add( MyApplicationInterface.PhotoMode.X_Bokeh );
-            }
-            if( main_activity.supportsCameraExtension(CameraExtensionCharacteristics.EXTENSION_BEAUTY) ) {
-                photo_modes.add( getResources().getString(use_expanded_menu ? R.string.photo_mode_x_beauty_full : R.string.photo_mode_x_beauty) );
-                photo_mode_values.add( MyApplicationInterface.PhotoMode.X_Beauty );
+            if( main_activity.supportsUltraDetail() ) {
+                photo_modes.add(getResources().getString(R.string.photo_mode_ultra_detail));
+                photo_mode_values.add(MyApplicationInterface.PhotoMode.UltraDetail);
             }
             if( preview.isVideo() ) {
                 // only show photo modes when in photo mode, not video mode!
                 // (photo modes not supported for photo snapshot whilst recording video)
             }
-            else if( photo_modes.size() > 1 ) {
+            else if( !photo_modes.isEmpty() ) {
                 String current_mode = null;
                 for(int i=0;i<photo_modes.size() && current_mode==null;i++) {
                     if( photo_mode_values.get(i) == photo_mode ) {
@@ -454,83 +394,7 @@ public class PopupView extends LinearLayout {
             if( MyDebug.LOG )
                 Log.d(TAG, "PopupView time 9: " + (System.nanoTime() - debug_time));
 
-            if( preview.isVideo() ) {
-                // only show video resolutions in video mode
-                //final List<String> video_sizes = preview.getVideoQualityHander().getSupportedVideoQuality();
-                //video_size_index = preview.getVideoQualityHander().getCurrentVideoQualityIndex();
-                List<String> video_sizes = preview.getSupportedVideoQuality(main_activity.getApplicationInterface().getVideoFPSPref());
-                if( video_sizes.isEmpty() ) {
-                    Log.e(TAG, "can't find any supported video sizes for current fps!");
-                    // fall back to unfiltered list
-                    video_sizes = preview.getVideoQualityHander().getSupportedVideoQuality();
-                }
-                // take a copy so that we can reorder
-                video_sizes = new ArrayList<>(video_sizes);
-                // video_sizes is sorted high to low, but we want to order low to high
-                Collections.reverse(video_sizes);
-
-                final List<String> video_sizes_f = video_sizes;
-                video_size_index = video_sizes.size()-1; // default to largest (just in case current size not found??)
-                for(int i=0;i<video_sizes.size();i++) {
-                    String video_size = video_sizes.get(i);
-                    if( video_size.equals(preview.getVideoQualityHander().getCurrentVideoQuality()) ) {
-                        video_size_index = i;
-                        break;
-                    }
-                }
-                if( MyDebug.LOG )
-                    Log.d(TAG, "video_size_index:" + video_size_index);
-                final List<String> video_size_strings = new ArrayList<>();
-                for(String video_size : video_sizes) {
-                    String quality_string = preview.getCamcorderProfileDescriptionShort(video_size);
-                    video_size_strings.add(quality_string);
-                }
-                addArrayOptionsToPopup(video_size_strings, getResources().getString(R.string.video_quality), false, false, video_size_index, false, "VIDEO_RESOLUTIONS", new ArrayOptionsPopupListener() {
-                    final Handler handler = new Handler();
-                    final Runnable update_runnable = new Runnable() {
-                        @Override
-                        public void run() {
-                            if( MyDebug.LOG )
-                                Log.d(TAG, "update settings due to video resolution change");
-                            main_activity.updateForSettings(true, "", true, false); // keep the popupview open
-                        }
-                    };
-
-                    private void update() {
-                        if( video_size_index == -1 )
-                            return;
-                        String quality = video_sizes_f.get(video_size_index);
-                        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
-                        SharedPreferences.Editor editor = sharedPreferences.edit();
-                        editor.putString(PreferenceKeys.getVideoQualityPreferenceKey(preview.getCameraId(), main_activity.getApplicationInterface().getCameraIdSPhysicalPref(), main_activity.getApplicationInterface().fpsIsHighSpeed()), quality);
-                        editor.apply();
-
-                        // make it easier to scroll through the list of resolutions without a pause each time
-                        handler.removeCallbacks(update_runnable);
-                        handler.postDelayed(update_runnable, 400);
-                    }
-
-                    @Override
-                    public int onClickPrev() {
-                        if( video_size_index != -1 && video_size_index > 0 ) {
-                            video_size_index--;
-                            update();
-                            return video_size_index;
-                        }
-                        return -1;
-                    }
-
-                    @Override
-                    public int onClickNext() {
-                        if( video_size_index != -1 && video_size_index < video_sizes_f.size() - 1 ) {
-                            video_size_index++;
-                            update();
-                            return video_size_index;
-                        }
-                        return -1;
-                    }
-                });
-            }
+            // Video resolution is now configured directly from the dedicated top-left Video Size & FPS pill.
             if( MyDebug.LOG )
                 Log.d(TAG, "PopupView time 10: " + (System.nanoTime() - debug_time));
 
@@ -862,98 +726,7 @@ public class PopupView extends LinearLayout {
                 }
             }
 
-            if( photo_mode != MyApplicationInterface.PhotoMode.Panorama ) {
-                // timer not supported with panorama
-
-                final String [] timer_values = getResources().getStringArray(R.array.preference_timer_values);
-                String [] timer_entries = getResources().getStringArray(R.array.preference_timer_entries);
-                String timer_value = sharedPreferences.getString(PreferenceKeys.TimerPreferenceKey, "0");
-                timer_index = Arrays.asList(timer_values).indexOf(timer_value);
-                if( timer_index == -1 ) {
-                    if( MyDebug.LOG )
-                        Log.d(TAG, "can't find timer_value " + timer_value + " in timer_values!");
-                    timer_index = 0;
-                }
-                // title_in_options should be false for small screens: e.g., problems with pt-rBR or pt-rPT on 4.5" screens or less, see https://sourceforge.net/p/opencamera/discussion/photography/thread/3aa940c636/
-                addArrayOptionsToPopup(Arrays.asList(timer_entries), getResources().getString(R.string.preference_timer), !small_screen, false, timer_index, false, "TIMER", new ArrayOptionsPopupListener() {
-                    private void update() {
-                        if( timer_index == -1 )
-                            return;
-                        String new_timer_value = timer_values[timer_index];
-                        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
-                        SharedPreferences.Editor editor = sharedPreferences.edit();
-                        editor.putString(PreferenceKeys.TimerPreferenceKey, new_timer_value);
-                        editor.apply();
-                    }
-                    @Override
-                    public int onClickPrev() {
-                        if( timer_index != -1 && timer_index > 0 ) {
-                            timer_index--;
-                            update();
-                            return timer_index;
-                        }
-                        return -1;
-                    }
-                    @Override
-                    public int onClickNext() {
-                        if( timer_index != -1 && timer_index < timer_values.length-1 ) {
-                            timer_index++;
-                            update();
-                            return timer_index;
-                        }
-                        return -1;
-                    }
-                });
-            }
-            if( MyDebug.LOG )
-                Log.d(TAG, "PopupView time 11: " + (System.nanoTime() - debug_time));
-
-            if( photo_mode != MyApplicationInterface.PhotoMode.Panorama ) {
-                // auto-repeat not supported with panorama
-
-                final String [] repeat_mode_values = getResources().getStringArray(R.array.preference_burst_mode_values);
-                String [] repeat_mode_entries = getResources().getStringArray(R.array.preference_burst_mode_entries);
-                String repeat_mode_value = sharedPreferences.getString(PreferenceKeys.RepeatModePreferenceKey, "1");
-                repeat_mode_index = Arrays.asList(repeat_mode_values).indexOf(repeat_mode_value);
-                if( repeat_mode_index == -1 ) {
-                    if( MyDebug.LOG )
-                        Log.d(TAG, "can't find repeat_mode_value " + repeat_mode_value + " in repeat_mode_values!");
-                    repeat_mode_index = 0;
-                }
-                // title_in_options should be false for small screens: e.g., problems with pt-rBR or pt-rPT on 4.5" screens or less, see https://sourceforge.net/p/opencamera/discussion/photography/thread/3aa940c636/
-                // set title_in_options_first_only to true, as displaying "Repeat: Unlimited" can be too long in some languages, e.g., Vietnamese (vi)
-                addArrayOptionsToPopup(Arrays.asList(repeat_mode_entries), getResources().getString(R.string.preference_burst_mode), !small_screen, true, repeat_mode_index, false, "REPEAT_MODE", new ArrayOptionsPopupListener() {
-                    private void update() {
-                        if( repeat_mode_index == -1 )
-                            return;
-                        String new_repeat_mode_value = repeat_mode_values[repeat_mode_index];
-                        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
-                        SharedPreferences.Editor editor = sharedPreferences.edit();
-                        editor.putString(PreferenceKeys.RepeatModePreferenceKey, new_repeat_mode_value);
-                        editor.apply();
-                    }
-                    @Override
-                    public int onClickPrev() {
-                        if( repeat_mode_index != -1 && repeat_mode_index > 0 ) {
-                            repeat_mode_index--;
-                            update();
-                            return repeat_mode_index;
-                        }
-                        return -1;
-                    }
-                    @Override
-                    public int onClickNext() {
-                        if( repeat_mode_index != -1 && repeat_mode_index < repeat_mode_values.length-1 ) {
-                            repeat_mode_index++;
-                            update();
-                            return repeat_mode_index;
-                        }
-                        return -1;
-                    }
-                });
-                if( MyDebug.LOG )
-                    Log.d(TAG, "PopupView time 12: " + (System.nanoTime() - debug_time));
-            }
+            // Timer (already available on the top bar) and Repeat/Looping mode are intentionally omitted from this popup.
 
             final String [] grid_values = getResources().getStringArray(R.array.preference_grid_values);
             String [] grid_entries = getResources().getStringArray(R.array.preference_grid_entries);
@@ -1023,54 +796,7 @@ public class PopupView extends LinearLayout {
                 if( MyDebug.LOG )
                     Log.d(TAG, "PopupView time 14: " + (System.nanoTime() - debug_time));
 
-                List<String> supported_scene_modes = preview.getSupportedSceneModes();
-                List<String> supported_scene_modes_entries = null;
-                if( supported_scene_modes != null ) {
-                    supported_scene_modes_entries = new ArrayList<>();
-                    for(String value : supported_scene_modes) {
-                        String entry = main_activity.getMainUI().getEntryForSceneMode(value);
-                        supported_scene_modes_entries.add(entry);
-                    }
-                }
-                addRadioOptionsToPopup(sharedPreferences, supported_scene_modes_entries, supported_scene_modes, getResources().getString(R.string.scene_mode), PreferenceKeys.SceneModePreferenceKey, CameraController.SCENE_MODE_DEFAULT, null, "TEST_SCENE_MODE", new RadioOptionsListener() {
-                    @Override
-                    public void onClick(String selected_value) {
-                        if( preview.getCameraController() != null ) {
-                            if( preview.getCameraController().sceneModeAffectsFunctionality() ) {
-                                // need to call updateForSettings() and close the popup, as changing scene mode can change available camera features
-                                main_activity.updateForSettings(true, getResources().getString(R.string.scene_mode) + ": " + main_activity.getMainUI().getEntryForSceneMode(selected_value));
-                                main_activity.closePopup();
-                            }
-                            else {
-                                preview.getCameraController().setSceneMode(selected_value);
-                                // keep popup open
-                            }
-                        }
-                    }
-                });
-                if( MyDebug.LOG )
-                    Log.d(TAG, "PopupView time 15: " + (System.nanoTime() - debug_time));
-
-                List<String> supported_color_effects = preview.getSupportedColorEffects();
-                List<String> supported_color_effects_entries = null;
-                if( supported_color_effects != null ) {
-                    supported_color_effects_entries = new ArrayList<>();
-                    for(String value : supported_color_effects) {
-                        String entry = main_activity.getMainUI().getEntryForColorEffect(value);
-                        supported_color_effects_entries.add(entry);
-                    }
-                }
-                addRadioOptionsToPopup(sharedPreferences, supported_color_effects_entries, supported_color_effects, getResources().getString(R.string.color_effect), PreferenceKeys.ColorEffectPreferenceKey, CameraController.COLOR_EFFECT_DEFAULT, null, "TEST_COLOR_EFFECT", new RadioOptionsListener() {
-                    @Override
-                    public void onClick(String selected_value) {
-                        if( preview.getCameraController() != null ) {
-                            preview.getCameraController().setColorEffect(selected_value);
-                        }
-                        // keep popup open
-                    }
-                });
-                if( MyDebug.LOG )
-                    Log.d(TAG, "PopupView time 16: " + (System.nanoTime() - debug_time));
+                // Scene mode and Color effect options are intentionally removed for both Photo and Video.
             }
 
         }
@@ -1119,6 +845,9 @@ public class PopupView extends LinearLayout {
                 case NoiseReduction:
                     toast_message = getResources().getString(R.string.photo_mode_noise_reduction_full);
                     break;
+                case UltraDetail:
+                    toast_message = getResources().getString(R.string.photo_mode_ultra_detail);
+                    break;
                 case Panorama:
                     toast_message = getResources().getString(R.string.photo_mode_panorama_full);
                     break;
@@ -1161,6 +890,9 @@ public class PopupView extends LinearLayout {
                     break;
                 case NoiseReduction:
                     editor.putString(PreferenceKeys.PhotoModePreferenceKey, "preference_photo_mode_noise_reduction");
+                    break;
+                case UltraDetail:
+                    editor.putString(PreferenceKeys.PhotoModePreferenceKey, "preference_photo_mode_ultra_detail");
                     break;
                 case Panorama:
                     editor.putString(PreferenceKeys.PhotoModePreferenceKey, "preference_photo_mode_panorama");
@@ -1447,7 +1179,7 @@ public class PopupView extends LinearLayout {
                         Log.d(TAG, "addButtonOptionsToPopup time 2.13: " + (System.nanoTime() - debug_time));
                     image_button.setScaleType(ScaleType.FIT_CENTER);
                     image_button.setBackgroundColor(Color.TRANSPARENT);
-                    final int padding = (int) (10 * scale + 0.5f); // convert dps to pixels
+                    final int padding = (int) (7 * scale + 0.5f); // convert dps to pixels
                     view.setPadding(padding, padding, padding, padding);
                 }
                 else {
@@ -1462,6 +1194,7 @@ public class PopupView extends LinearLayout {
 
                     button.setText(button_string);
                     button.setTextSize(TypedValue.COMPLEX_UNIT_SP, button_text_size_dip);
+                    button.setTypeface(null, Typeface.NORMAL);
                     button.setTextColor(Color.WHITE);
                     // need 0 padding so we have enough room to display text for ISO buttons, when there are 6 ISO settings
                     final int padding = (int) (0 * scale + 0.5f); // convert dps to pixels
@@ -1470,11 +1203,12 @@ public class PopupView extends LinearLayout {
                 if( MyDebug.LOG )
                     Log.d(TAG, "addButtonOptionsToPopup time 2.2: " + (System.nanoTime() - debug_time));
 
-                ViewGroup.LayoutParams params = view.getLayoutParams();
-                params.width = button_width;
-                // be careful of making the height too smaller, as harder to touch buttons; remember that this also affects the
-                // ISO buttons on exposure panel, and not just the main popup!
-                params.height = (int) (55 * ((resource != -1) ? scale : scale_font) + 0.5f); // convert dps to pixels
+                int btnGapH = (int) (2 * scale + 0.5f);
+                int btnGapV = (int) (3 * scale + 0.5f);
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                        Math.max(1, button_width - 2 * btnGapH),
+                        (int) (34 * ((resource != -1) ? scale : scale_font) + 0.5f));
+                params.setMargins(btnGapH, btnGapV, btnGapH, btnGapV);
                 view.setLayoutParams(params);
 
                 view.setContentDescription(button_string);
@@ -1548,6 +1282,10 @@ public class PopupView extends LinearLayout {
 
     static void setButtonSelected(View view, boolean selected) {
         view.setAlpha(selected ? ALPHA_BUTTON_SELECTED : ALPHA_BUTTON);
+        view.setBackgroundResource(selected ? R.drawable.oneui_popup_option_selected : R.drawable.oneui_popup_option_normal);
+        if (view instanceof Button) {
+            ((Button) view).setTextColor(selected ? 0xFFFFCB0C : 0xFFFCFCFC);
+        }
     }
 
     private void addTitleToPopup(final String title) {
@@ -1557,10 +1295,7 @@ public class PopupView extends LinearLayout {
         final View view = LayoutInflater.from(this.getContext()).inflate(R.layout.popupview_textview, null);
         final TextView text_view = view.findViewById(R.id.text_view);
 
-        text_view.setText(title + ":");
-        text_view.setTextSize(TypedValue.COMPLEX_UNIT_SP, title_text_size_dip);
-        text_view.setTypeface(null, Typeface.BOLD);
-        //text_view.setBackgroundColor(Color.GRAY); // debug
+        text_view.setText(title);
         this.addView(text_view);
         if( MyDebug.LOG )
             Log.d(TAG, "addTitleToPopup time: " + (System.nanoTime() - debug_time));
@@ -1608,10 +1343,19 @@ public class PopupView extends LinearLayout {
             final View button_view = LayoutInflater.from(this.getContext()).inflate(R.layout.popupview_button, null);
             final Button button = button_view.findViewById(R.id.button);
 
-            button.setBackgroundColor(Color.TRANSPARENT); // workaround for Android 6 crash!
+            final float radioScale = getResources().getDisplayMetrics().density;
+            button.setBackgroundResource(R.drawable.oneui_popup_option_normal);
             button.setText(title + "...");
             button.setAllCaps(false);
-            button.setTextSize(TypedValue.COMPLEX_UNIT_SP, title_text_size_dip);
+            button.setTextSize(TypedValue.COMPLEX_UNIT_SP, standard_text_size_dip);
+            button.setTypeface(null, Typeface.NORMAL);
+            button.setTextColor(0xFFFCFCFC);
+            LinearLayout.LayoutParams radioBtnLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, (int) (32 * radioScale + 0.5f));
+            int rGapH = (int) (2 * radioScale + 0.5f);
+            int rGapV = (int) (3 * radioScale + 0.5f);
+            radioBtnLp.setMargins(rGapH, rGapV, rGapH, rGapV);
+            button.setLayoutParams(radioBtnLp);
             this.addView(button);
             if( MyDebug.LOG )
                 Log.d(TAG, "addRadioOptionsToPopup time 1: " + (System.nanoTime() - debug_time));
@@ -1817,9 +1561,10 @@ public class PopupView extends LinearLayout {
             final int padding = (int) (0 * scale + 0.5f); // convert dps to pixels
             prev_button.setBackgroundColor(Color.TRANSPARENT); // workaround for Android 6 crash!
             //ll2.addView(prev_button);
-            prev_button.setText("<");
-            prev_button.setTextSize(TypedValue.COMPLEX_UNIT_SP, arrow_text_size_dip);
-            prev_button.setTypeface(null, Typeface.BOLD);
+            prev_button.setText("‹");
+            prev_button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.0f);
+            prev_button.setTextColor(0xFFFCFCFC);
+            prev_button.setTypeface(null, Typeface.NORMAL);
             prev_button.setPadding(padding, padding, padding, padding);
             ViewGroup.LayoutParams vg_params = prev_button.getLayoutParams();
             vg_params.width = arrow_button_w;
@@ -1834,9 +1579,10 @@ public class PopupView extends LinearLayout {
 
             next_button.setBackgroundColor(Color.TRANSPARENT); // workaround for Android 6 crash!
             //ll2.addView(next_button);
-            next_button.setText(">");
-            next_button.setTextSize(TypedValue.COMPLEX_UNIT_SP, arrow_text_size_dip);
-            next_button.setTypeface(null, Typeface.BOLD);
+            next_button.setText("›");
+            next_button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.0f);
+            next_button.setTextColor(0xFFFCFCFC);
+            next_button.setTypeface(null, Typeface.NORMAL);
             next_button.setPadding(padding, padding, padding, padding);
             vg_params = next_button.getLayoutParams();
             vg_params.width = arrow_button_w;
@@ -1875,6 +1621,12 @@ public class PopupView extends LinearLayout {
                 }
             });
 
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            int aGapH = (int) (2 * scale + 0.5f);
+            int aGapV = (int) (3 * scale + 0.5f);
+            rowLp.setMargins(aGapH, aGapV, aGapH, aGapV);
+            ll2.setLayoutParams(rowLp);
             this.addView(ll2);
 
             if( MyDebug.LOG )

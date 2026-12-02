@@ -346,6 +346,14 @@ public abstract class CameraController {
         void onRawPictureTaken(RawImage raw_image);
 
         /**
+         * Called when Ultra Detail Computational RAW burst finishes streaming all RAW frames
+         * into native memory. Ownership of nativeBatchHandle transfers to the callback.
+         */
+        default void onUltraRawBurstCaptured(long nativeBatchHandle,
+                net.sourceforge.opencamera.ultraraw.UltraRawMetadata meta) {
+        }
+
+        /**
          * Only called if burst is requested.
          */
         void onBurstPictureTaken(List<byte[]> images);
@@ -684,6 +692,22 @@ public abstract class CameraController {
      * This should be called only when the preview is paused or not yet started.
      */
     public abstract void setVideoHighSpeed(boolean setVideoHighSpeed);
+
+    /**
+     * Request a 10-bit dynamic range for video recording: "off", "hlg10" or "hdr10".
+     * Must be called before the capture session is created. Unsupported values fall back to "off".
+     * @return the value actually applied.
+     */
+    public String setVideoDynamicRange(String value) {
+        return "off";
+    }
+
+    /**
+     * Request an explicit capture colour space: "auto", "srgb", "display_p3" or "bt2020_hlg".
+     * Must be called before the capture session is created. Unsupported values fall back to "auto".
+     */
+    public void setVideoColorSpace(String value) {
+    }
 
     /**
      * setUseCamera2FakeFlash() should be called after creating the
@@ -1027,7 +1051,24 @@ public abstract class CameraController {
     public abstract void initVideoRecorderPostPrepare(MediaRecorder video_recorder, boolean want_photo_video_recording)
             throws CameraControllerException;
 
+    /**
+     * Variant of initVideoRecorderPostPrepare taking a raw recording Surface directly
+     * (e.g. from MediaCodec.createInputSurface()).
+     */
+    public void initVideoRecorderSurfacePostPrepare(android.view.Surface video_surface,
+            boolean want_photo_video_recording) throws CameraControllerException {
+        throw new CameraControllerException();
+    }
+
     public void setOmtStreamingSurface(android.view.Surface surface) {
+        // default implementation does nothing
+    }
+
+    public void setPersistentVideoSurface(android.view.Surface surface) {
+        // default implementation does nothing
+    }
+
+    public void setUltraDetailRawBurst(boolean enabled, int n_frames) {
         // default implementation does nothing
     }
 

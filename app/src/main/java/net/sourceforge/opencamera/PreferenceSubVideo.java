@@ -1,14 +1,19 @@
 package net.sourceforge.opencamera;
 
+import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.preference.EditTextPreference;
 import android.preference.ListPreference;
 import android.preference.Preference;
 import android.preference.PreferenceGroup;
 import android.preference.PreferenceManager;
 import android.preference.SwitchPreference;
+import android.provider.Settings;
 import android.util.Log;
 
 public class PreferenceSubVideo extends PreferenceSubScreen {
@@ -205,10 +210,17 @@ public class PreferenceSubVideo extends PreferenceSubScreen {
         }
 
         setupOmtStreamingPreferences(sharedPreferences);
+        setupBatteryOptimizationPreference();
         setupDependencies();
 
         if (MyDebug.LOG)
             Log.d(TAG, "onCreate done");
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        updateBatteryOptimizationSummary();
     }
 
     /**
@@ -338,6 +350,60 @@ public class PreferenceSubVideo extends PreferenceSubScreen {
                     return true;
                 }
             });
+        }
+    }
+
+    private void setupBatteryOptimizationPreference() {
+        final Preference batteryPref = findPreference("preference_battery_optimization");
+        if (batteryPref == null) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            PreferenceGroup pg = (PreferenceGroup) findPreference("preference_category_omt_streaming");
+            if (pg != null) {
+                pg.removePreference(batteryPref);
+            }
+            return;
+        }
+        updateBatteryOptimizationSummary();
+        batteryPref.setOnPreferenceClickListener(new Preference.OnPreferenceClickListener() {
+            @Override
+            public boolean onPreferenceClick(Preference preference) {
+                openBatteryOrAppSettings();
+                return true;
+            }
+        });
+    }
+
+    private void updateBatteryOptimizationSummary() {
+        final Preference batteryPref = findPreference("preference_battery_optimization");
+        if (batteryPref == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M || getActivity() == null) {
+            return;
+        }
+        PowerManager pm = (PowerManager) getActivity().getSystemService(Context.POWER_SERVICE);
+        boolean ignoring = pm != null && pm.isIgnoringBatteryOptimizations(getActivity().getPackageName());
+        batteryPref.setSummary(ignoring
+                ? R.string.preference_battery_optimization_unrestricted
+                : R.string.preference_battery_optimization_restricted);
+    }
+
+    private void openBatteryOrAppSettings() {
+        if (getActivity() == null) {
+            return;
+        }
+        try {
+            // On OriginOS 6, App Details leads directly to Battery -> Unrestricted & Permissions -> Autostart.
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.fromParts("package", getActivity().getPackageName(), null));
+            startActivity(intent);
+        } catch (Exception e) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                }
+            } catch (Exception e2) {
+                MyDebug.logStackTrace(TAG, "failed to open battery settings", e2);
+            }
         }
     }
 

@@ -121,9 +121,9 @@ public class CameraControllerManager2 extends CameraControllerManager {
                     description += ", ";
                 description += context.getResources().getString(R.string.ultrawide);
             }
-            else if( view_angle.getWidth() < 29.5f ) {
+            else if( view_angle.getWidth() < 32.0f ) {
                 // count as telephoto
-                // Galaxy S24+ telephoto is 29x22 degrees
+                // e.g., Galaxy S24+ telephoto is 29x22 degrees; Vivo V70 3x periscope telephoto is ~33° diag (~27-30° horiz)
                 if( !description.isEmpty() )
                     description += ", ";
                 description += context.getResources().getString(R.string.telephoto);

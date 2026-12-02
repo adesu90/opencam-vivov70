@@ -83,6 +83,8 @@ public class PreferenceKeys {
 
     public static final String ImageFormatPreferenceKey = "preference_image_format";
 
+    public static final String UltraDetailFramesPreferenceKey = "preference_ultra_detail_frames";
+
     public static final String IsVideoPreferenceKey = "is_video";
 
     public static final String ExposurePreferenceKey = "preference_exposure";
@@ -361,6 +363,8 @@ public class PreferenceKeys {
     }
 
     public static final String VideoLogPreferenceKey = "preference_video_log";
+    public static final String VideoDynamicRangePreferenceKey = "preference_video_dynamic_range";
+    public static final String VideoColorSpacePreferenceKey = "preference_video_color_space";
 
     public static final String VideoProfileGammaPreferenceKey = "preference_video_profile_gamma";
 

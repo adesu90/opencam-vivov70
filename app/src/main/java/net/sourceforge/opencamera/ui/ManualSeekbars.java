@@ -101,7 +101,15 @@ public class ManualSeekbars {
     }
 
     void setISOProgressBarToClosest(SeekBar seekBar, long current_iso) {
-        setProgressBarToClosest(seekBar, seekbar_values_iso, current_iso);
+        if (seekbar_values_iso != null && !seekbar_values_iso.isEmpty()) {
+            setProgressBarToClosest(seekBar, seekbar_values_iso, current_iso);
+        }
+    }
+
+    public void setShutterProgressBarToClosest(SeekBar seekBar, long current_exposure_time) {
+        if (seekbar_values_shutter_speed != null && !seekbar_values_shutter_speed.isEmpty()) {
+            setProgressBarToClosest(seekBar, seekbar_values_shutter_speed, current_exposure_time);
+        }
     }
 
     public void setProgressSeekbarWhiteBalance(SeekBar seekBar, long min_white_balance, long max_white_balance, long current_white_balance) {

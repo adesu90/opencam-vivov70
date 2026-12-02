@@ -20,6 +20,9 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -55,6 +58,24 @@ public class DeviceScanner extends AppCompatActivity {
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_device_select);
+        // Android 15-16 / OriginOS 6 enforces edge-to-edge: pad root view for status bar, cutout, and navigation bar.
+        final View rootView = findViewById(android.R.id.content);
+        if (rootView != null) {
+            final int baseLeft = rootView.getPaddingLeft();
+            final int baseTop = rootView.getPaddingTop();
+            final int baseRight = rootView.getPaddingRight();
+            final int baseBottom = rootView.getPaddingBottom();
+            ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, windowInsets) -> {
+                Insets insets = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                v.setPadding(
+                        baseLeft + insets.left,
+                        baseTop + insets.top,
+                        baseRight + insets.right,
+                        baseBottom + insets.bottom);
+                return WindowInsetsCompat.CONSUMED;
+            });
+        }
         bluetoothHandler = new Handler();
 
         if( !getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) ) {
@@ -313,7 +334,14 @@ public class DeviceScanner extends AppCompatActivity {
                 break;
             }
             case REQUEST_BLUETOOTHSCANCONNECT_PERMISSIONS: {
-                if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                boolean allGranted = grantResults.length > 0;
+                for (int res : grantResults) {
+                    if (res != PackageManager.PERMISSION_GRANTED) {
+                        allGranted = false;
+                        break;
+                    }
+                }
+                if (allGranted) {
                     if( MyDebug.LOG )
                         Log.d(TAG, "bluetooth scan/connect permission granted");
                     checkBluetoothEnabled();

@@ -1,9 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-
-    <!-- Default screen margins, per the Android Design guidelines. -->
+    <!-- Default screen margins -->
     <dimen name="activity_horizontal_margin">16dp</dimen>
     <dimen name="activity_vertical_margin">16dp</dimen>
 
-    <!-- used for the on-screen icons, e.g., Settings etc -->
-	<dimen name="onscreen_button_size">60dp</dimen>
+    <!-- One UI 8.5 Camera Dimensions -->
+    <dimen name="onscreen_button_size">46dp</dimen>
+    <dimen name="oneui_shutter_size">72dp</dimen>
+    <dimen name="oneui_shutter_touch_size">84dp</dimen>
+    <dimen name="oneui_side_button_size">48dp</dimen>
+    <dimen name="oneui_context_button_size">44dp</dimen>
+    <dimen name="oneui_top_bar_height">46dp</dimen>
+    <dimen name="oneui_mode_bar_height">38dp</dimen>
+    <dimen name="oneui_zoom_pill_height">36dp</dimen>
+    <dimen name="oneui_quick_drawer_height">48dp</dimen>
+    <dimen name="oneui_pill_radius">24dp</dimen>
+    <dimen name="oneui_capsule_radius">26dp</dimen>
+    <dimen name="oneui_sheet_radius">24dp</dimen>
 </resources>

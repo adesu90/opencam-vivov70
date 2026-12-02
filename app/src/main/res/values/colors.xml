@@ -1,9 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="seekbar_background">#20000000</color>
-    <color name="icons_background">#20000000</color> <!-- when used as background color for imagebutton, the rgb color seems to be ignored for Android 6 onwards, but still relevant for older versions -->
-    <color name="icons_background_tint">#ff000000</color>
-    <color name="shutter_icon">#2F9CF2</color>
-    <color name="shutter_icon_pressed">#40C4FF</color>
-    <color name="shutter_icon_video_recording">#F44336</color>
+    <!-- One UI 8.5 Camera Color System -->
+    <color name="oneui_canvas_black">#FF000000</color>
+    <color name="oneui_surface_pill">#47000000</color>
+    <color name="oneui_surface_pill_dark">#2BFFFFFF</color>
+    <color name="oneui_surface_pill_pressed">#4DFFFFFF</color>
+    <color name="oneui_surface_capsule">#D9141416</color>
+    <color name="oneui_surface_sheet">#EB161618</color>
+    <color name="oneui_surface_toast">#CC1E1E22</color>
+    <color name="oneui_surface_settings_bg">#FF0A0A0C</color>
+    <color name="oneui_surface_card">#FF1C1C1E</color>
+
+    <color name="oneui_stroke_glass">#26FFFFFF</color>
+    <color name="oneui_stroke_subtle">#1AFFFFFF</color>
+    <color name="oneui_divider">#1FFFFFFF</color>
+
+    <!-- Primary Text & Icons -->
+    <color name="oneui_text_primary">#FFFCFCFC</color>
+    <color name="oneui_text_secondary">#B3FCFCFC</color>
+    <color name="oneui_text_muted">#73FCFCFC</color>
+    <color name="oneui_text_stroke">#4D000000</color>
+
+    <!-- Strict 3-Accent Discipline -->
+    <color name="oneui_accent_amber">#FFFFCB0C</color>
+    <color name="oneui_accent_amber_bg">#2EFFCB0C</color>
+    <color name="oneui_accent_record">#FFEF5A40</color>
+    <color name="oneui_accent_record_pressed">#FFD9472E</color>
+    <color name="oneui_accent_settings">#FF387AFF</color>
+    <color name="oneui_ripple">#33FFFFFF</color>
+
+    <!-- Legacy / Mapped Open Camera Tokens -->
+    <color name="seekbar_background">#00000000</color>
+    <color name="icons_background">#47000000</color>
+    <color name="icons_background_tint">#00000000</color>
+    <color name="shutter_icon">#FFFCFCFC</color>
+    <color name="shutter_icon_pressed">#FFDADADA</color>
+    <color name="shutter_icon_video_recording">#FFEF5A40</color>
 </resources>

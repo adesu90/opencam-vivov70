@@ -15,24 +15,30 @@ import android.content.DialogInterface;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.Point;
 import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.preference.PreferenceManager;
 import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.OrientationEventListener;
 import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.ViewTreeObserver.OnGlobalLayoutListener;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.AlphaAnimation;
 import android.view.animation.Animation;
 import android.view.animation.AnimationSet;
 import android.view.animation.AnimationUtils;
+import android.view.animation.DecelerateInterpolator;
 import android.view.animation.ScaleAnimation;
 import android.widget.Button;
 import android.widget.HorizontalScrollView;
@@ -40,6 +46,9 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
 import android.widget.SeekBar;
+import android.widget.TextView;
+
+import androidx.core.content.ContextCompat;
 
 import java.util.ArrayList;
 import java.util.Hashtable;
@@ -99,6 +108,15 @@ public class MainUI {
     private final int highlightColor = Color.rgb(183, 28, 28); // Red 900
     private final int highlightColorExposureUIElement = Color.rgb(244, 67, 54); // Red 500
 
+    // One UI 8.5 HUD state
+    private boolean oneui_quick_drawer_open = false;
+    private boolean oneui_zoom_slider_expanded = false;
+    private final List<TextView> oneui_zoom_chips = new ArrayList<>();
+    private final List<Float> oneui_zoom_chip_ratios = new ArrayList<>();
+    private final List<Integer> oneui_zoom_chip_indices = new ArrayList<>();
+    private int oneui_cached_zoom_max = -1;
+    private float oneui_cached_min_zoom_ratio = -1f;
+
     // for testing:
     private final Map<String, View> test_ui_buttons = new Hashtable<>();
     public int test_saved_popup_width;
@@ -113,43 +131,88 @@ public class MainUI {
         this.main_activity = main_activity;
 
         this.setSeekbarColors();
+        this.initOneUiControls();
+    }
+
+    private void initOneUiControls() {
+        // Circular clipping on gallery thumbnail button matching Samsung One UI
+        final View galleryButton = main_activity.findViewById(R.id.gallery);
+        if (galleryButton != null) {
+            galleryButton.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setOval(0, 0, view.getWidth(), view.getHeight());
+                }
+            });
+            galleryButton.setClipToOutline(true);
+        }
+
+        // One UI bottom mode switcher (PHOTO | VIDEO) wired strictly to existing clickedSwitchVideo()
+        final View photoTab = main_activity.findViewById(R.id.oneui_mode_photo);
+        if (photoTab != null) {
+            photoTab.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (main_activity.getPreview() != null && main_activity.getPreview().isVideo()
+                            && !main_activity.getPreview().isVideoRecording()) {
+                        main_activity.clickedSwitchVideo(v);
+                    }
+                }
+            });
+        }
+        final View videoTab = main_activity.findViewById(R.id.oneui_mode_video);
+        if (videoTab != null) {
+            videoTab.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (main_activity.getPreview() != null && !main_activity.getPreview().isVideo()) {
+                        main_activity.clickedSwitchVideo(v);
+                    }
+                }
+            });
+        }
+
+        // One UI 4-dot Quick Options toggle (bottom-right) opens the main PopupView modal
+        final View drawerToggle = main_activity.findViewById(R.id.oneui_quick_drawer_toggle);
+        if (drawerToggle != null) {
+            drawerToggle.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    main_activity.clickedPopupSettings(v);
+                }
+            });
+        }
+
+        // Dedicated top-bar Flash / Lightning button (next to Timer)
+        final View flashBtn = main_activity.findViewById(R.id.oneui_flash);
+        if (flashBtn != null) {
+            flashBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    toggleOneUiFlashPopover();
+                }
+            });
+        }
+
+        // One UI top-left Video Size (720p/1080p/2K/4K) & FPS pill popover
+        final View statusPill = main_activity.findViewById(R.id.oneui_status_pill);
+        if (statusPill != null) {
+            statusPill.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    toggleOneUiVideoSizePopover();
+                }
+            });
+        }
+
+        main_activity.updateOneUiTimerButton();
     }
 
     private void setSeekbarColors() {
         if (MyDebug.LOG)
             Log.d(TAG, "setSeekbarColors");
-        {
-            ColorStateList progress_color = ColorStateList.valueOf(Color.argb(255, 240, 240, 240));
-            ColorStateList thumb_color = ColorStateList.valueOf(Color.argb(255, 255, 255, 255));
-
-            SeekBar seekBar = main_activity.findViewById(R.id.zoom_seekbar);
-            seekBar.setProgressTintList(progress_color);
-            seekBar.setThumbTintList(thumb_color);
-
-            seekBar = main_activity.findViewById(R.id.focus_seekbar);
-            seekBar.setProgressTintList(progress_color);
-            seekBar.setThumbTintList(thumb_color);
-
-            seekBar = main_activity.findViewById(R.id.focus_bracketing_target_seekbar);
-            seekBar.setProgressTintList(progress_color);
-            seekBar.setThumbTintList(thumb_color);
-
-            seekBar = main_activity.findViewById(R.id.exposure_seekbar);
-            seekBar.setProgressTintList(progress_color);
-            seekBar.setThumbTintList(thumb_color);
-
-            seekBar = main_activity.findViewById(R.id.iso_seekbar);
-            seekBar.setProgressTintList(progress_color);
-            seekBar.setThumbTintList(thumb_color);
-
-            seekBar = main_activity.findViewById(R.id.exposure_time_seekbar);
-            seekBar.setProgressTintList(progress_color);
-            seekBar.setThumbTintList(thumb_color);
-
-            seekBar = main_activity.findViewById(R.id.white_balance_seekbar);
-            seekBar.setProgressTintList(progress_color);
-            seekBar.setThumbTintList(thumb_color);
-        }
+        // Custom One UI amber/glass SeekBar drawables (oneui_seekbar_progress & oneui_seekbar_thumb)
+        // are configured directly in XML so we intentionally avoid overriding tints with flat gray.
     }
 
     /**
@@ -223,7 +286,1660 @@ public class MainUI {
     public int layoutUI_display_w = -1;
     public int layoutUI_display_h = -1;
 
+    private int dp(float dps) {
+        final float scale = main_activity.getResources().getDisplayMetrics().density;
+        return (int) (dps * scale + 0.5f);
+    }
+
+    private static void clearRelativeRules(RelativeLayout.LayoutParams lp) {
+        lp.addRule(RelativeLayout.ALIGN_PARENT_LEFT, 0);
+        lp.addRule(RelativeLayout.ALIGN_PARENT_RIGHT, 0);
+        lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, 0);
+        lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, 0);
+        lp.addRule(RelativeLayout.CENTER_HORIZONTAL, 0);
+        lp.addRule(RelativeLayout.CENTER_VERTICAL, 0);
+        lp.addRule(RelativeLayout.CENTER_IN_PARENT, 0);
+        lp.addRule(RelativeLayout.ABOVE, 0);
+        lp.addRule(RelativeLayout.BELOW, 0);
+        lp.addRule(RelativeLayout.LEFT_OF, 0);
+        lp.addRule(RelativeLayout.RIGHT_OF, 0);
+        lp.addRule(RelativeLayout.ALIGN_TOP, 0);
+        lp.addRule(RelativeLayout.ALIGN_BOTTOM, 0);
+        lp.addRule(RelativeLayout.ALIGN_LEFT, 0);
+        lp.addRule(RelativeLayout.ALIGN_RIGHT, 0);
+    }
+
     private void layoutUI(boolean popup_container_only) {
+        layoutOneUI(popup_container_only);
+    }
+
+    /**
+     * Samsung One UI 8.5 inspired ergonomic layout for Portrait, Landscape, and Reverse Landscape.
+     * Preserves all existing Open Camera OMT features, view IDs, and click callbacks.
+     */
+    private void layoutOneUI(boolean popup_container_only) {
+        long debug_time = 0;
+        if (MyDebug.LOG) {
+            Log.d(TAG, "layoutOneUI: popup_only=" + popup_container_only);
+            debug_time = System.currentTimeMillis();
+        }
+
+        MainActivity.SystemOrientation system_orientation = main_activity.getSystemOrientation();
+        boolean is_portrait = system_orientation == MainActivity.SystemOrientation.PORTRAIT;
+        boolean is_rev_land = system_orientation == MainActivity.SystemOrientation.REVERSE_LANDSCAPE;
+
+        this.ui_placement = computeUIPlacement();
+        int relative_orientation = 0;
+        if (MainActivity.lock_to_landscape) {
+            int rotation = main_activity.getWindowManager().getDefaultDisplay().getRotation();
+            int degrees = 0;
+            switch (rotation) {
+                case Surface.ROTATION_90:
+                    degrees = 90;
+                    break;
+                case Surface.ROTATION_180:
+                    degrees = 180;
+                    break;
+                case Surface.ROTATION_270:
+                    degrees = 270;
+                    break;
+                default:
+                    break;
+            }
+            relative_orientation = (current_orientation + degrees) % 360;
+        }
+        final int ui_rotation = (360 - relative_orientation) % 360;
+        main_activity.getPreview().setUIRotation(ui_rotation);
+
+        Point display_size = new Point();
+        main_activity.getApplicationInterface().getDisplaySize(display_size, true);
+        this.layoutUI_display_w = display_size.x;
+        this.layoutUI_display_h = display_size.y;
+        final int display_height = Math.min(display_size.x, display_size.y);
+
+        int navigation_gap = main_activity.getNavigationGap();
+        int navigation_gap_landscape = main_activity.getNavigationGapLandscape();
+        int navigation_gap_reverse_landscape = main_activity.getNavigationGapReverseLandscape();
+        this.navigation_gap_landscape_align_parent_bottom = navigation_gap_landscape;
+        this.navigation_gap_reverse_landscape_align_parent_bottom = navigation_gap_reverse_landscape;
+        test_navigation_gap = navigation_gap;
+        test_navigation_gap_landscape = navigation_gap_landscape;
+        test_navigation_gap_reversed_landscape = navigation_gap_reverse_landscape;
+
+        final int top_inset = is_portrait ? dp(6) : dp(8);
+        final int bottom_inset = is_portrait ? (navigation_gap + dp(12))
+                : (Math.max(navigation_gap_landscape, navigation_gap_reverse_landscape) + dp(10));
+        final int side_margin = dp(16);
+
+        if (!popup_container_only) {
+            top_icon = main_activity.findViewById(R.id.settings);
+
+            // Position preview cleanly at top in Portrait so 16:9 video viewfinder never overlaps
+            // the bottom PHOTO | VIDEO mode bar (and keep centered in Landscape).
+            View previewContainer = main_activity.findViewById(R.id.preview);
+            if (previewContainer != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) previewContainer.getLayoutParams();
+                clearRelativeRules(lp);
+                if (is_portrait) {
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                } else {
+                    lp.addRule(RelativeLayout.CENTER_IN_PARENT, RelativeLayout.TRUE);
+                }
+                lp.setMargins(0, 0, 0, 0);
+                previewContainer.setLayoutParams(lp);
+            }
+
+            // Top & bottom subtle legibility scrims
+            View topScrim = main_activity.findViewById(R.id.oneui_top_scrim);
+            if (topScrim != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) topScrim.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.width = RelativeLayout.LayoutParams.MATCH_PARENT;
+                lp.height = is_portrait ? (top_inset + dp(56)) : dp(72);
+                lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                lp.setMargins(0, 0, 0, 0);
+                topScrim.setLayoutParams(lp);
+            }
+            View bottomScrim = main_activity.findViewById(R.id.oneui_bottom_scrim);
+            if (bottomScrim != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) bottomScrim.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.width = RelativeLayout.LayoutParams.MATCH_PARENT;
+                lp.height = is_portrait ? (bottom_inset + dp(210)) : (bottom_inset + dp(108));
+                lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                lp.setMargins(0, 0, 0, 0);
+                bottomScrim.setLayoutParams(lp);
+            }
+
+            // -------- TOP BAR (Status Pill, Settings, Popup, Remote, Review Trash/Share) --------
+            int top_right_edge = is_rev_land ? RelativeLayout.ALIGN_PARENT_LEFT : RelativeLayout.ALIGN_PARENT_RIGHT;
+            int top_left_edge = is_rev_land ? RelativeLayout.ALIGN_PARENT_RIGHT : RelativeLayout.ALIGN_PARENT_LEFT;
+            int top_inward_from_right = is_rev_land ? RelativeLayout.RIGHT_OF : RelativeLayout.LEFT_OF;
+            int top_inward_from_left = is_rev_land ? RelativeLayout.LEFT_OF : RelativeLayout.RIGHT_OF;
+            int side_nav_inset = is_portrait ? side_margin : (navigation_gap + dp(16));
+
+            View settingsBtn = main_activity.findViewById(R.id.settings);
+            if (settingsBtn != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) settingsBtn.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.width = dp(44);
+                lp.height = dp(44);
+                lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                lp.addRule(top_right_edge, RelativeLayout.TRUE);
+                lp.setMargins(is_rev_land ? side_nav_inset : 0, top_inset, is_rev_land ? 0 : side_nav_inset, 0);
+                settingsBtn.setLayoutParams(lp);
+                setViewRotation(settingsBtn, ui_rotation);
+            }
+
+            View popupBtn = main_activity.findViewById(R.id.popup);
+            if (popupBtn != null) {
+                popupBtn.setVisibility(View.GONE);
+            }
+
+            View timerBtn = main_activity.findViewById(R.id.oneui_timer);
+            if (timerBtn != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) timerBtn.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.width = dp(44);
+                lp.height = dp(44);
+                lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                lp.addRule(top_inward_from_right, R.id.settings);
+                lp.setMargins(is_rev_land ? dp(8) : 0, top_inset, is_rev_land ? 0 : dp(8), 0);
+                timerBtn.setLayoutParams(lp);
+                setViewRotation(timerBtn, ui_rotation);
+            }
+
+            View flashBtn = main_activity.findViewById(R.id.oneui_flash);
+            if (flashBtn != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) flashBtn.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.width = dp(44);
+                lp.height = dp(44);
+                lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                lp.addRule(top_inward_from_right, R.id.oneui_timer);
+                lp.setMargins(is_rev_land ? dp(8) : 0, top_inset, is_rev_land ? 0 : dp(8), 0);
+                flashBtn.setLayoutParams(lp);
+                setViewRotation(flashBtn, ui_rotation);
+            }
+
+            View flashPopover = main_activity.findViewById(R.id.oneui_flash_popover);
+            if (flashPopover != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) flashPopover.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.width = RelativeLayout.LayoutParams.WRAP_CONTENT;
+                lp.height = RelativeLayout.LayoutParams.WRAP_CONTENT;
+                lp.addRule(RelativeLayout.BELOW, R.id.oneui_flash);
+                lp.addRule(is_rev_land ? RelativeLayout.ALIGN_PARENT_LEFT : RelativeLayout.ALIGN_PARENT_RIGHT,
+                        RelativeLayout.TRUE);
+                int sidePad = is_portrait ? dp(14) : (navigation_gap + dp(14));
+                lp.setMargins(is_rev_land ? sidePad : dp(12), dp(8), is_rev_land ? dp(12) : sidePad, 0);
+                flashPopover.setLayoutParams(lp);
+            }
+
+            View trashBtn = main_activity.findViewById(R.id.trash);
+            if (trashBtn != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) trashBtn.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.width = dp(44);
+                lp.height = dp(44);
+                lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                lp.addRule(top_inward_from_right, R.id.oneui_flash);
+                lp.setMargins(is_rev_land ? dp(8) : 0, top_inset, is_rev_land ? 0 : dp(8), 0);
+                trashBtn.setLayoutParams(lp);
+                setViewRotation(trashBtn, ui_rotation);
+            }
+
+            View shareBtn = main_activity.findViewById(R.id.share);
+            if (shareBtn != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) shareBtn.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.width = dp(44);
+                lp.height = dp(44);
+                lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                lp.addRule(top_inward_from_right, R.id.trash);
+                lp.setMargins(is_rev_land ? dp(8) : 0, top_inset, is_rev_land ? 0 : dp(8), 0);
+                shareBtn.setLayoutParams(lp);
+                setViewRotation(shareBtn, ui_rotation);
+            }
+
+            View statusPill = main_activity.findViewById(R.id.oneui_status_pill);
+            if (statusPill != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) statusPill.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                lp.addRule(top_left_edge, RelativeLayout.TRUE);
+                int statusSide = is_portrait ? side_margin : dp(20);
+                lp.setMargins(is_rev_land ? 0 : statusSide, top_inset + dp(5), is_rev_land ? statusSide : 0, 0);
+                statusPill.setLayoutParams(lp);
+                setViewRotation(statusPill, ui_rotation);
+            }
+
+            View videoSizePopover = main_activity.findViewById(R.id.oneui_video_size_popover);
+            if (videoSizePopover != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) videoSizePopover.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                lp.addRule(top_left_edge, RelativeLayout.TRUE);
+                int popSide = is_portrait ? side_margin : dp(20);
+                lp.setMargins(is_rev_land ? 0 : popSide, top_inset + dp(46), is_rev_land ? popSide : 0, 0);
+                videoSizePopover.setLayoutParams(lp);
+            }
+
+            View krakenIcon = main_activity.findViewById(R.id.kraken_icon);
+            if (krakenIcon != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) krakenIcon.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.width = dp(40);
+                lp.height = dp(40);
+                lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                lp.addRule(top_inward_from_left, R.id.oneui_status_pill);
+                lp.setMargins(is_rev_land ? 0 : dp(8), top_inset + dp(2), is_rev_land ? dp(8) : 0, 0);
+                krakenIcon.setLayoutParams(lp);
+                setViewRotation(krakenIcon, ui_rotation);
+            }
+
+            View omtStatus = main_activity.findViewById(R.id.omt_status_text);
+            if (omtStatus != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) omtStatus.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                lp.setMargins(0, top_inset + dp(48), 0, 0);
+                omtStatus.setLayoutParams(lp);
+            }
+
+            // -------- SHUTTER, MODE BAR, CONTEXT ROW & FLOATING CAPSULES --------
+            View modeBar = main_activity.findViewById(R.id.oneui_mode_bar);
+            View takePhoto = main_activity.findViewById(R.id.take_photo);
+            View gallery = main_activity.findViewById(R.id.gallery);
+            View switchCamera = main_activity.findViewById(R.id.switch_camera);
+            View switchMultiCam = main_activity.findViewById(R.id.switch_multi_camera);
+            View pauseVideo = main_activity.findViewById(R.id.pause_video);
+            View videoSnap = main_activity.findViewById(R.id.take_photo_when_video_recording);
+            View cancelPano = main_activity.findViewById(R.id.cancel_panorama);
+            View exposureBtn = main_activity.findViewById(R.id.exposure);
+            View zoomPill = main_activity.findViewById(R.id.oneui_zoom_pill);
+            View quickToggle = main_activity.findViewById(R.id.oneui_quick_drawer_toggle);
+            View quickDrawer = main_activity.findViewById(R.id.oneui_quick_drawer);
+            View zoomSeek = main_activity.findViewById(R.id.zoom_seekbar);
+            View focusSeek = main_activity.findViewById(R.id.focus_seekbar);
+            View focusTargetSeek = main_activity.findViewById(R.id.focus_bracketing_target_seekbar);
+            View slidersContainer = main_activity.findViewById(R.id.sliders_container);
+
+            // Always keep legacy switch_video hidden (modeBar replaces it cleanly)
+            View legacySwitchVideo = main_activity.findViewById(R.id.switch_video);
+            if (legacySwitchVideo != null) {
+                legacySwitchVideo.setVisibility(View.GONE);
+            }
+
+            if (is_portrait) {
+                // Bottom Mode Bar: PHOTO | VIDEO
+                if (modeBar != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) modeBar.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, 0, bottom_inset);
+                    modeBar.setLayoutParams(lp);
+                    setViewRotation(modeBar, ui_rotation);
+                }
+
+                // Primary Shutter centered directly above Mode Bar
+                int shutter_bottom = bottom_inset + dp(38) + dp(8);
+                int side_btn_bottom = shutter_bottom + dp(18);
+                int side_btn_gap = dp(34);
+
+                if (takePhoto != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) takePhoto.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, 0, shutter_bottom);
+                    takePhoto.setLayoutParams(lp);
+                    setViewRotation(takePhoto, ui_rotation);
+                }
+
+                if (gallery != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) gallery.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(48);
+                    lp.height = dp(48);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.LEFT_OF, R.id.take_photo);
+                    lp.setMargins(0, 0, side_btn_gap, side_btn_bottom);
+                    gallery.setLayoutParams(lp);
+                    setViewRotation(gallery, ui_rotation);
+                }
+
+                if (pauseVideo != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) pauseVideo.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(48);
+                    lp.height = dp(48);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.LEFT_OF, R.id.take_photo);
+                    lp.setMargins(0, 0, side_btn_gap, side_btn_bottom);
+                    pauseVideo.setLayoutParams(lp);
+                    setViewRotation(pauseVideo, ui_rotation);
+                }
+
+                if (cancelPano != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) cancelPano.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(48);
+                    lp.height = dp(48);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.LEFT_OF, R.id.take_photo);
+                    lp.setMargins(0, 0, side_btn_gap, side_btn_bottom);
+                    cancelPano.setLayoutParams(lp);
+                    setViewRotation(cancelPano, ui_rotation);
+                }
+
+                if (switchCamera != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) switchCamera.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(48);
+                    lp.height = dp(48);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.RIGHT_OF, R.id.take_photo);
+                    lp.setMargins(side_btn_gap, 0, 0, side_btn_bottom);
+                    switchCamera.setLayoutParams(lp);
+                    setViewRotation(switchCamera, ui_rotation);
+                }
+
+                if (videoSnap != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) videoSnap.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(48);
+                    lp.height = dp(48);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.RIGHT_OF, R.id.take_photo);
+                    lp.setMargins(side_btn_gap, 0, 0, side_btn_bottom);
+                    videoSnap.setLayoutParams(lp);
+                    setViewRotation(videoSnap, ui_rotation);
+                }
+
+                if (switchMultiCam != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) switchMultiCam.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(40);
+                    lp.height = dp(40);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.RIGHT_OF, R.id.switch_camera);
+                    lp.setMargins(dp(8), 0, 0, side_btn_bottom + dp(4));
+                    switchMultiCam.setLayoutParams(lp);
+                    setViewRotation(switchMultiCam, ui_rotation);
+                }
+
+                // Context row directly above shutter (Exposure left | Zoom Pill center | 4-dot Quick Drawer right)
+                int context_bottom = shutter_bottom + dp(84) + dp(10);
+
+                if (exposureBtn != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) exposureBtn.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(44);
+                    lp.height = dp(44);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_LEFT, RelativeLayout.TRUE);
+                    lp.setMargins(side_margin, 0, 0, context_bottom);
+                    exposureBtn.setLayoutParams(lp);
+                    setViewRotation(exposureBtn, ui_rotation);
+                }
+
+                if (zoomPill != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) zoomPill.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, 0, context_bottom + dp(4));
+                    zoomPill.setLayoutParams(lp);
+                    setViewRotation(zoomPill, ui_rotation);
+                }
+
+                if (quickToggle != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) quickToggle.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(44);
+                    lp.height = dp(44);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_RIGHT, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, side_margin, context_bottom);
+                    quickToggle.setLayoutParams(lp);
+                    setViewRotation(quickToggle, ui_rotation);
+                }
+
+                if (quickDrawer != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) quickDrawer.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(dp(14), 0, dp(14), context_bottom + dp(52));
+                    quickDrawer.setLayoutParams(lp);
+                }
+
+                // Floating zoom & focus seekbars cleanly above context row
+                if (zoomSeek != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) zoomSeek.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(216);
+                    lp.height = dp(34);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, 0, context_bottom + dp(50));
+                    zoomSeek.setLayoutParams(lp);
+                    zoomSeek.setRotation(180.0f); // progress is inverted (max - zoom): 180deg makes dragging right zoom in
+                }
+
+                if (focusSeek != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) focusSeek.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(240);
+                    lp.height = dp(36);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, 0, context_bottom + dp(90));
+                    focusSeek.setLayoutParams(lp);
+                    focusSeek.setRotation(0.0f);
+                }
+
+                if (focusTargetSeek != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) focusTargetSeek.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(240);
+                    lp.height = dp(34);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, 0, context_bottom + dp(130));
+                    focusTargetSeek.setLayoutParams(lp);
+                    focusTargetSeek.setRotation(0.0f);
+                }
+
+                if (slidersContainer != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) slidersContainer.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(dp(14), 0, dp(14), context_bottom + dp(52));
+                    slidersContainer.setLayoutParams(lp);
+                    slidersContainer.setRotation(0.0f);
+                    slidersContainer.setTranslationX(0.0f);
+                    slidersContainer.setTranslationY(0.0f);
+                }
+            } else {
+                // LANDSCAPE & REVERSE LANDSCAPE: right/left thumb rail + bottom-center mode & zoom pills
+                int rail_edge = is_rev_land ? RelativeLayout.ALIGN_PARENT_LEFT : RelativeLayout.ALIGN_PARENT_RIGHT;
+                int rail_inward = is_rev_land ? RelativeLayout.RIGHT_OF : RelativeLayout.LEFT_OF;
+                int rail_margin = navigation_gap + dp(14);
+
+                if (takePhoto != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) takePhoto.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.addRule(rail_edge, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_VERTICAL, RelativeLayout.TRUE);
+                    lp.setMargins(is_rev_land ? rail_margin : 0, 0, is_rev_land ? 0 : rail_margin, 0);
+                    takePhoto.setLayoutParams(lp);
+                    setViewRotation(takePhoto, ui_rotation);
+                }
+
+                int rail_side_margin = rail_margin + dp(18);
+                if (switchCamera != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) switchCamera.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(48);
+                    lp.height = dp(48);
+                    lp.addRule(rail_edge, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.ABOVE, R.id.take_photo);
+                    lp.setMargins(is_rev_land ? rail_side_margin : 0, 0, is_rev_land ? 0 : rail_side_margin, dp(22));
+                    switchCamera.setLayoutParams(lp);
+                    setViewRotation(switchCamera, ui_rotation);
+                }
+
+                if (pauseVideo != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) pauseVideo.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(48);
+                    lp.height = dp(48);
+                    lp.addRule(rail_edge, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.ABOVE, R.id.take_photo);
+                    lp.setMargins(is_rev_land ? rail_side_margin : 0, 0, is_rev_land ? 0 : rail_side_margin, dp(22));
+                    pauseVideo.setLayoutParams(lp);
+                    setViewRotation(pauseVideo, ui_rotation);
+                }
+
+                if (cancelPano != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) cancelPano.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(48);
+                    lp.height = dp(48);
+                    lp.addRule(rail_edge, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.ABOVE, R.id.take_photo);
+                    lp.setMargins(is_rev_land ? rail_side_margin : 0, 0, is_rev_land ? 0 : rail_side_margin, dp(22));
+                    cancelPano.setLayoutParams(lp);
+                    setViewRotation(cancelPano, ui_rotation);
+                }
+
+                if (gallery != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) gallery.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(48);
+                    lp.height = dp(48);
+                    lp.addRule(rail_edge, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.BELOW, R.id.take_photo);
+                    lp.setMargins(is_rev_land ? rail_side_margin : 0, dp(22), is_rev_land ? 0 : rail_side_margin, 0);
+                    gallery.setLayoutParams(lp);
+                    setViewRotation(gallery, ui_rotation);
+                }
+
+                if (videoSnap != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) videoSnap.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(48);
+                    lp.height = dp(48);
+                    lp.addRule(rail_edge, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.BELOW, R.id.take_photo);
+                    lp.setMargins(is_rev_land ? rail_side_margin : 0, dp(22), is_rev_land ? 0 : rail_side_margin, 0);
+                    videoSnap.setLayoutParams(lp);
+                    setViewRotation(videoSnap, ui_rotation);
+                }
+
+                if (switchMultiCam != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) switchMultiCam.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(40);
+                    lp.height = dp(40);
+                    lp.addRule(rail_inward, R.id.switch_camera);
+                    lp.addRule(RelativeLayout.ALIGN_TOP, R.id.switch_camera);
+                    lp.setMargins(is_rev_land ? dp(8) : 0, dp(4), is_rev_land ? 0 : dp(8), 0);
+                    switchMultiCam.setLayoutParams(lp);
+                    setViewRotation(switchMultiCam, ui_rotation);
+                }
+
+                if (modeBar != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) modeBar.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, 0, bottom_inset);
+                    modeBar.setLayoutParams(lp);
+                    setViewRotation(modeBar, ui_rotation);
+                }
+
+                int land_context_bottom = bottom_inset + dp(44);
+                if (zoomPill != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) zoomPill.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, 0, land_context_bottom);
+                    zoomPill.setLayoutParams(lp);
+                    setViewRotation(zoomPill, ui_rotation);
+                }
+
+                if (exposureBtn != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) exposureBtn.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(44);
+                    lp.height = dp(44);
+                    lp.addRule(rail_inward, R.id.take_photo);
+                    lp.addRule(RelativeLayout.ALIGN_TOP, R.id.take_photo);
+                    lp.setMargins(is_rev_land ? dp(14) : 0, dp(0), is_rev_land ? 0 : dp(14), 0);
+                    exposureBtn.setLayoutParams(lp);
+                    setViewRotation(exposureBtn, ui_rotation);
+                }
+
+                if (quickToggle != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) quickToggle.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(44);
+                    lp.height = dp(44);
+                    lp.addRule(rail_inward, R.id.take_photo);
+                    lp.addRule(RelativeLayout.BELOW, R.id.exposure);
+                    lp.setMargins(is_rev_land ? dp(14) : 0, dp(10), is_rev_land ? 0 : dp(14), 0);
+                    quickToggle.setLayoutParams(lp);
+                    setViewRotation(quickToggle, ui_rotation);
+                }
+
+                if (quickDrawer != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) quickDrawer.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, 0, land_context_bottom + dp(44));
+                    quickDrawer.setLayoutParams(lp);
+                }
+
+                if (zoomSeek != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) zoomSeek.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(240);
+                    lp.height = dp(34);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, 0, land_context_bottom + dp(44));
+                    zoomSeek.setLayoutParams(lp);
+                    zoomSeek.setRotation(180.0f);
+                }
+
+                if (focusSeek != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) focusSeek.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(260);
+                    lp.height = dp(34);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, 0, land_context_bottom + dp(84));
+                    focusSeek.setLayoutParams(lp);
+                    focusSeek.setRotation(0.0f);
+                }
+
+                if (focusTargetSeek != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) focusTargetSeek.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = dp(260);
+                    lp.height = dp(34);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, 0, land_context_bottom + dp(124));
+                    focusTargetSeek.setLayoutParams(lp);
+                    focusTargetSeek.setRotation(0.0f);
+                }
+
+                if (slidersContainer != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) slidersContainer.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(0, 0, 0, land_context_bottom + dp(44));
+                    slidersContainer.setLayoutParams(lp);
+                    slidersContainer.setRotation(0.0f);
+                    slidersContainer.setTranslationX(0.0f);
+                    slidersContainer.setTranslationY(0.0f);
+                }
+            }
+
+            // Size manual seekbars inside sliders_container cleanly (leaving room for live numeric readout)
+            int width_dp = is_portrait ? Math.min(200, Math.max(150, getMaxHeightDp(true) - 60)) : 240;
+            int width_pixels = dp(width_dp);
+            int height_pixels = dp(36);
+            int[] manualSeekIds = {
+                    R.id.exposure_seekbar,
+                    R.id.iso_seekbar,
+                    R.id.exposure_time_seekbar,
+                    R.id.white_balance_seekbar
+            };
+            for (int id : manualSeekIds) {
+                View sb = main_activity.findViewById(id);
+                if (sb != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) sb.getLayoutParams();
+                    lp.width = width_pixels;
+                    lp.height = height_pixels;
+                    sb.setLayoutParams(lp);
+                }
+            }
+
+            // Refresh One UI dynamic pills & drawer state
+            updateOneUiStatusPill();
+            updateZoomPresets();
+            updateOneUiQuickDrawerToggle();
+            syncZoomSliderVisibility();
+            syncFocusSliderPosition();
+            updateExposureButtonStyle();
+            updateOneUiFlashIcon();
+        }
+
+        // -------- POPUP SHEET POSITIONING (anchored above bottom-right 4-dot button) --------
+        if (popupIsOpen()) {
+            final View view = main_activity.findViewById(R.id.popup_container);
+            RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) view.getLayoutParams();
+            clearRelativeRules(lp);
+            int topSafe = top_inset + dp(56);
+            if (is_portrait) {
+                lp.addRule(RelativeLayout.ABOVE, R.id.oneui_quick_drawer_toggle);
+                lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                lp.width = RelativeLayout.LayoutParams.WRAP_CONTENT;
+                lp.height = RelativeLayout.LayoutParams.WRAP_CONTENT;
+                lp.setMargins(dp(12), topSafe, dp(12), dp(10));
+            } else {
+                lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                lp.addRule(is_rev_land ? RelativeLayout.ALIGN_PARENT_LEFT : RelativeLayout.ALIGN_PARENT_RIGHT,
+                        RelativeLayout.TRUE);
+                int sidePad = navigation_gap + dp(14);
+                lp.width = RelativeLayout.LayoutParams.WRAP_CONTENT;
+                lp.height = RelativeLayout.LayoutParams.WRAP_CONTENT;
+                lp.setMargins(is_rev_land ? sidePad : dp(12), topSafe, is_rev_land ? dp(12) : sidePad, bottom_inset + dp(62));
+            }
+            view.setLayoutParams(lp);
+
+            View quickToggle = main_activity.findViewById(R.id.oneui_quick_drawer_toggle);
+            int portraitAvailH = (quickToggle != null && quickToggle.getTop() > topSafe + dp(180))
+                    ? (quickToggle.getTop() - topSafe - dp(12))
+                    : (display_size.y - topSafe - (bottom_inset + dp(224)));
+            final int maxPopupHeight = Math.max(dp(180),
+                    is_portrait ? portraitAvailH : (display_size.y - topSafe - (bottom_inset + dp(72))));
+            view.getViewTreeObserver().addOnGlobalLayoutListener(new OnGlobalLayoutListener() {
+                @Override
+                public void onGlobalLayout() {
+                    view.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                    if (view.getHeight() > maxPopupHeight) {
+                        RelativeLayout.LayoutParams clamped = (RelativeLayout.LayoutParams) view.getLayoutParams();
+                        clamped.height = maxPopupHeight;
+                        view.setLayoutParams(clamped);
+                    }
+                    setPopupViewRotation(ui_rotation, display_height);
+                }
+            });
+        }
+
+        if (!popup_container_only) {
+            setTakePhotoIcon();
+        }
+
+        if (MyDebug.LOG) {
+            Log.d(TAG, "layoutOneUI: total time: " + (System.currentTimeMillis() - debug_time));
+        }
+    }
+
+    /** Updates the One UI bottom PHOTO | VIDEO mode bar to mirror Preview.isVideo(). */
+    public void updateOneUiModeBar() {
+        TextView photoTab = main_activity.findViewById(R.id.oneui_mode_photo);
+        TextView videoTab = main_activity.findViewById(R.id.oneui_mode_video);
+        if (photoTab == null || videoTab == null || main_activity.getPreview() == null) {
+            return;
+        }
+        boolean isVideo = main_activity.getPreview().isVideo();
+        int activeColor = ContextCompat.getColor(main_activity, R.color.oneui_accent_amber);
+        int inactiveColor = ContextCompat.getColor(main_activity, R.color.oneui_text_secondary);
+
+        photoTab.setTextColor(isVideo ? inactiveColor : activeColor);
+        photoTab.setBackgroundResource(isVideo ? 0 : R.drawable.oneui_mode_pill_active);
+        photoTab.setTypeface(null, isVideo ? Typeface.NORMAL : Typeface.BOLD);
+
+        videoTab.setTextColor(isVideo ? activeColor : inactiveColor);
+        videoTab.setBackgroundResource(isVideo ? R.drawable.oneui_mode_pill_active : 0);
+        videoTab.setTypeface(null, isVideo ? Typeface.BOLD : Typeface.NORMAL);
+    }
+
+    /** Updates the top One UI status pill with active camera quality/FPS/HDR strictly from existing state. */
+    public void updateOneUiStatusPill() {
+        TextView pill = main_activity.findViewById(R.id.oneui_status_pill);
+        if (pill == null) {
+            return;
+        }
+        Preview preview = main_activity.getPreview();
+        if (preview == null) {
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        if (preview.isVideo()) {
+            try {
+                net.sourceforge.opencamera.preview.VideoProfile profile = preview.getVideoProfile();
+                if (profile != null) {
+                    if (profile.videoFrameHeight >= 2160) {
+                        sb.append("4K");
+                    } else if (profile.videoFrameHeight >= 1440) {
+                        sb.append("QHD");
+                    } else if (profile.videoFrameHeight >= 1080) {
+                        sb.append("FHD");
+                    } else if (profile.videoFrameHeight > 0) {
+                        sb.append(profile.videoFrameHeight).append("p");
+                    } else {
+                        sb.append("VIDEO");
+                    }
+                    int fps = profile.videoFrameRate > 0 ? profile.videoFrameRate : 30;
+                    sb.append(" · ").append(fps);
+                } else {
+                    sb.append("VIDEO");
+                }
+            } catch (Throwable ignored) {
+                sb.append("VIDEO");
+            }
+            String dr = main_activity.getApplicationInterface().getVideoDynamicRangePref();
+            if ("hlg10".equals(dr)) {
+                sb.append(" · HLG10");
+            } else if ("hdr10".equals(dr)) {
+                sb.append(" · HDR10");
+            }
+            if (preview.getCameraController() != null && preview.getCameraController().isManualISO()) {
+                sb.append(" · M");
+            }
+        } else {
+            MyApplicationInterface.PhotoMode mode = main_activity.getApplicationInterface().getPhotoMode();
+            switch (mode) {
+                case HDR:
+                case X_HDR:
+                    sb.append("HDR");
+                    break;
+                case DRO:
+                    sb.append("DRO");
+                    break;
+                case NoiseReduction:
+                    sb.append("NR");
+                    break;
+                case UltraDetail:
+                    sb.append("ULTRA");
+                    break;
+                case Panorama:
+                    sb.append("PANO");
+                    break;
+                case FastBurst:
+                    sb.append("BURST");
+                    break;
+                case ExpoBracketing:
+                    sb.append("AEB");
+                    break;
+                case FocusBracketing:
+                    sb.append("FOCUS");
+                    break;
+                case X_Night:
+                    sb.append("NIGHT");
+                    break;
+                case X_Bokeh:
+                    sb.append("PORTRAIT");
+                    break;
+                default:
+                    sb.append("PHOTO");
+                    break;
+            }
+            if (main_activity.getApplicationInterface().getRawPref() == ApplicationInterface.RawPref.RAWPREF_JPEG_DNG) {
+                sb.append(" · RAW");
+            }
+            if (preview.getCameraController() != null && preview.getCameraController().isManualISO()) {
+                sb.append(" · ISO ").append(preview.getCameraController().getISO());
+                if (preview.supportsExposureTime()) {
+                    sb.append(" · ").append(formatShutterSpeedLabel(preview.getCameraController().getExposureTime()));
+                }
+            }
+        }
+        pill.setText(sb.toString());
+    }
+
+    /** Closes the dedicated Video Size & FPS popover if open. */
+    public void closeOneUiVideoSizePopover() {
+        View popover = main_activity.findViewById(R.id.oneui_video_size_popover);
+        if (popover != null && popover.getVisibility() == View.VISIBLE) {
+            popover.setVisibility(View.GONE);
+        }
+    }
+
+    /** Closes the dedicated top-bar Flash / Lightning popover if open. */
+    public void closeOneUiFlashPopover() {
+        View popover = main_activity.findViewById(R.id.oneui_flash_popover);
+        if (popover != null && popover.getVisibility() == View.VISIBLE) {
+            popover.setVisibility(View.GONE);
+            updateOneUiFlashIcon();
+        }
+    }
+
+    private List<String> getFilteredFlashValues() {
+        Preview preview = main_activity.getPreview();
+        if (preview == null) return null;
+        List<String> supported = preview.getSupportedFlashValues();
+        if (supported == null) return null;
+        if (preview.isVideo()) {
+            List<String> filtered = new ArrayList<>();
+            for (String fv : supported) {
+                if (Preview.isFlashSupportedForVideo(fv)) {
+                    filtered.add(fv);
+                }
+            }
+            return filtered;
+        }
+        return supported;
+    }
+
+    private int resolveFlashIconRes(String flashValue) {
+        if (flashValue == null) return R.drawable.flash_off;
+        String[] values = main_activity.getResources().getStringArray(R.array.flash_values);
+        String[] icons = main_activity.getResources().getStringArray(R.array.flash_icons);
+        for (int i = 0; i < values.length && i < icons.length; i++) {
+            if (flashValue.equals(values[i])) {
+                int resId = main_activity.getResources().getIdentifier(
+                        icons[i], null, main_activity.getPackageName());
+                if (resId != 0) return resId;
+            }
+        }
+        return R.drawable.flash_off;
+    }
+
+    /** Syncs top-bar Flash / Lightning button visibility, icon, and active highlight. */
+    public void updateOneUiFlashIcon() {
+        ImageButton flashBtn = main_activity.findViewById(R.id.oneui_flash);
+        if (flashBtn == null) return;
+        List<String> supported = getFilteredFlashValues();
+        Preview preview = main_activity.getPreview();
+        boolean canShow = supported != null && supported.size() > 1
+                && !inImmersiveMode() && show_gui_photo;
+        if (!canShow) {
+            flashBtn.setVisibility(View.GONE);
+            View popover = main_activity.findViewById(R.id.oneui_flash_popover);
+            if (popover != null) popover.setVisibility(View.GONE);
+            return;
+        }
+        flashBtn.setVisibility(View.VISIBLE);
+        String current = preview != null ? preview.getCurrentFlashValue() : "flash_off";
+        flashBtn.setImageResource(resolveFlashIconRes(current));
+        View popover = main_activity.findViewById(R.id.oneui_flash_popover);
+        boolean popoverOpen = popover != null && popover.getVisibility() == View.VISIBLE;
+        boolean flashActive = current != null && !current.equals("flash_off");
+        flashBtn.setBackgroundResource((popoverOpen || flashActive)
+                ? R.drawable.oneui_circle_button_active_bg
+                : R.drawable.oneui_circle_button_bg);
+        int tint = (popoverOpen || flashActive)
+                ? ContextCompat.getColor(main_activity, R.color.oneui_accent_amber)
+                : ContextCompat.getColor(main_activity, R.color.oneui_text_primary);
+        flashBtn.setColorFilter(tint);
+    }
+
+    /** Toggles the dedicated Flash / Lightning dropdown popover underneath the top-bar Flash button. */
+    public void toggleOneUiFlashPopover() {
+        LinearLayout popover = main_activity.findViewById(R.id.oneui_flash_popover);
+        if (popover == null) return;
+        if (popover.getVisibility() == View.VISIBLE) {
+            closeOneUiFlashPopover();
+            return;
+        }
+        Preview preview = main_activity.getPreview();
+        if (preview == null || preview.getCameraController() == null) return;
+        List<String> supported = getFilteredFlashValues();
+        if (supported == null || supported.size() <= 1) return;
+
+        closePopup();
+        closeOneUiVideoSizePopover();
+        closeExposureUI();
+        oneui_zoom_slider_expanded = false;
+        syncZoomSliderVisibility();
+
+        popover.removeAllViews();
+        final String current = preview.getCurrentFlashValue();
+        final int activeColor = ContextCompat.getColor(main_activity, R.color.oneui_accent_amber);
+        final int normalColor = ContextCompat.getColor(main_activity, R.color.oneui_text_primary);
+        final String[] values = main_activity.getResources().getStringArray(R.array.flash_values);
+        final String[] entries = main_activity.getResources().getStringArray(R.array.flash_entries);
+
+        for (int i = 0; i < supported.size(); i++) {
+            final String fv = supported.get(i);
+            final boolean selected = fv.equals(current);
+            ImageButton item = new ImageButton(main_activity);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(46), dp(46));
+            if (i > 0) ilp.leftMargin = dp(6);
+            item.setLayoutParams(ilp);
+            item.setBackgroundResource(selected
+                    ? R.drawable.oneui_popup_option_selected
+                    : R.drawable.oneui_popup_option_normal);
+            item.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+            item.setPadding(dp(10), dp(10), dp(10), dp(10));
+            item.setImageResource(resolveFlashIconRes(fv));
+            item.setColorFilter(selected ? activeColor : normalColor);
+            String desc = fv;
+            for (int k = 0; k < values.length && k < entries.length; k++) {
+                if (fv.equals(values[k])) {
+                    desc = entries[k];
+                    break;
+                }
+            }
+            item.setContentDescription(desc);
+            item.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Preview p = main_activity.getPreview();
+                    if (p != null) {
+                        p.updateFlash(fv);
+                    }
+                    closeOneUiFlashPopover();
+                    setPopupIcon();
+                    destroyPopup();
+                }
+            });
+            popover.addView(item);
+        }
+
+        popover.setVisibility(View.VISIBLE);
+        popover.setAlpha(0f);
+        popover.setTranslationY(-dp(8));
+        popover.animate().alpha(1f).translationY(0f).setDuration(150)
+                .setInterpolator(new DecelerateInterpolator()).start();
+        updateOneUiFlashIcon();
+    }
+
+    /** Toggles the dedicated Video Size (720p / 1080p / 2K / 4K) & FPS popover under the top-left pill. */
+    public void toggleOneUiVideoSizePopover() {
+        LinearLayout popover = main_activity.findViewById(R.id.oneui_video_size_popover);
+        if (popover == null) {
+            return;
+        }
+        if (popover.getVisibility() == View.VISIBLE) {
+            popover.setVisibility(View.GONE);
+            return;
+        }
+        Preview preview = main_activity.getPreview();
+        if (preview == null || preview.getCameraController() == null || !preview.isVideo()
+                || preview.isVideoRecording()) {
+            return;
+        }
+        closePopup();
+        closeOneUiFlashPopover();
+        closeOneUiQuickDrawer();
+        closeExposureUI();
+        oneui_zoom_slider_expanded = false;
+        syncZoomSliderVisibility();
+
+        populateOneUiVideoSizePopover(popover);
+        popover.setVisibility(View.VISIBLE);
+    }
+
+    private void populateOneUiVideoSizePopover(final LinearLayout popover) {
+        popover.removeAllViews();
+        final Preview preview = main_activity.getPreview();
+        if (preview == null || preview.getCameraController() == null || !preview.isVideo()) {
+            return;
+        }
+        final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        final int activeColor = ContextCompat.getColor(main_activity, R.color.oneui_accent_amber);
+        final int normalColor = ContextCompat.getColor(main_activity, R.color.oneui_text_primary);
+        final int labelColor = ContextCompat.getColor(main_activity, R.color.oneui_text_secondary);
+
+        // ---- Section 1: Video Resolution (720p, 1080p, 2K, 4K) ----
+        List<String> allQualities = preview.getVideoQualityHander().getSupportedVideoQuality();
+        String savedQuality = main_activity.getApplicationInterface().getVideoQualityPref();
+        String currentQuality = (savedQuality != null && !savedQuality.isEmpty())
+                ? savedQuality
+                : preview.getVideoQualityHander().getCurrentVideoQuality();
+        int currentHeight = 0;
+        if (currentQuality != null && !currentQuality.isEmpty()) {
+            try {
+                android.media.CamcorderProfile curCp = preview.getCamcorderProfile(currentQuality);
+                if (curCp != null) {
+                    currentHeight = curCp.videoFrameHeight;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (currentHeight == 0) {
+            try {
+                net.sourceforge.opencamera.preview.VideoProfile curProf = preview.getVideoProfile();
+                if (curProf != null) {
+                    currentHeight = curProf.videoFrameHeight;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        final String[] resLabels = new String[] { "720p", "1080p", "2K", "4K" };
+        final int[] resHeights = new int[] { 720, 1080, 1440, 2160 };
+        final String[] matchedQualities = new String[resHeights.length];
+        if (allQualities != null) {
+            for (int r = 0; r < resHeights.length; r++) {
+                int targetH = resHeights[r];
+                int bestAspectDiff = Integer.MAX_VALUE;
+                for (String q : allQualities) {
+                    try {
+                        android.media.CamcorderProfile cp = preview.getCamcorderProfile(q);
+                        if (cp != null && cp.videoFrameHeight == targetH) {
+                            // Prefer standard 16:9 width for each height bucket
+                            int expectedW = (targetH * 16) / 9;
+                            int diff = Math.abs(cp.videoFrameWidth - expectedW);
+                            if (diff < bestAspectDiff) {
+                                bestAspectDiff = diff;
+                                matchedQualities[r] = q;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+
+        TextView resHeader = new TextView(main_activity);
+        resHeader.setText("RESOLUTION");
+        resHeader.setTextColor(labelColor);
+        resHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        resHeader.setLetterSpacing(0.06f);
+        resHeader.setPadding(dp(2), 0, dp(2), dp(6));
+        popover.addView(resHeader);
+
+        LinearLayout resRow = new LinearLayout(main_activity);
+        resRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int r = 0; r < resLabels.length; r++) {
+            final String qualityValue = matchedQualities[r];
+            if (qualityValue == null) {
+                continue;
+            }
+            boolean selected = qualityValue.equals(currentQuality) || currentHeight == resHeights[r];
+            TextView chip = createOneUiPopoverChip(resLabels[r], selected, activeColor, normalColor);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    String key = PreferenceKeys.getVideoQualityPreferenceKey(
+                            preview.getCameraId(),
+                            main_activity.getApplicationInterface().getCameraIdSPhysicalPref(),
+                            main_activity.getApplicationInterface().fpsIsHighSpeed());
+                    prefs.edit().putString(key, qualityValue).apply();
+                    main_activity.updateForSettings(true, "", true, false);
+                    // Highlight the tapped chip immediately, then refresh once the camera has been
+                    // reconfigured (setupCamera runs on a short postDelayed inside updateForSettings).
+                    populateOneUiVideoSizePopover(popover);
+                    popover.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            updateOneUiStatusPill();
+                            if (popover.getVisibility() == View.VISIBLE) {
+                                populateOneUiVideoSizePopover(popover);
+                            }
+                        }
+                    }, 600);
+                }
+            });
+            resRow.addView(chip);
+        }
+        popover.addView(resRow);
+
+        // ---- Section 2: Frame Rate (Auto, 24, 30, 60) ----
+        TextView fpsHeader = new TextView(main_activity);
+        fpsHeader.setText("FPS");
+        fpsHeader.setTextColor(labelColor);
+        fpsHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        fpsHeader.setLetterSpacing(0.06f);
+        fpsHeader.setPadding(dp(2), dp(10), dp(2), dp(6));
+        popover.addView(fpsHeader);
+
+        String currentFps = main_activity.getApplicationInterface().getVideoFPSPref();
+        if (currentFps == null || currentFps.isEmpty()) {
+            currentFps = "default";
+        }
+        final String[] fpsValues = new String[] { "default", "24", "30", "60" };
+        final String[] fpsLabels = new String[] { "Auto", "24", "30", "60" };
+
+        LinearLayout fpsRow = new LinearLayout(main_activity);
+        fpsRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int f = 0; f < fpsValues.length; f++) {
+            final String fpsVal = fpsValues[f];
+            if (!"default".equals(fpsVal)) {
+                List<String> supportedForFps = preview.getSupportedVideoQuality(fpsVal);
+                if (supportedForFps == null || supportedForFps.isEmpty()) {
+                    continue;
+                }
+            }
+            boolean selected = fpsVal.equals(currentFps);
+            TextView chip = createOneUiPopoverChip(fpsLabels[f], selected, activeColor, normalColor);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    String key = PreferenceKeys.getVideoFPSPreferenceKey(
+                            preview.getCameraId(),
+                            main_activity.getApplicationInterface().getCameraIdSPhysicalPref());
+                    prefs.edit().putString(key, fpsVal).apply();
+                    main_activity.updateForSettings(true, "", true, false);
+                    updateOneUiStatusPill();
+                    populateOneUiVideoSizePopover(popover);
+                }
+            });
+            fpsRow.addView(chip);
+        }
+        popover.addView(fpsRow);
+    }
+
+    private TextView createOneUiPopoverChip(String label, boolean selected, int activeColor, int normalColor) {
+        TextView chip = new TextView(main_activity);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(32));
+        lp.setMargins(dp(2), 0, dp(4), 0);
+        chip.setLayoutParams(lp);
+        chip.setMinWidth(dp(48));
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(10), 0, dp(10), 0);
+        chip.setText(label);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.0f);
+        chip.setFontFeatureSettings("tnum");
+        chip.setTypeface(null, Typeface.NORMAL);
+        chip.setTextColor(selected ? activeColor : normalColor);
+        chip.setBackgroundResource(selected
+                ? R.drawable.oneui_popup_option_selected
+                : R.drawable.oneui_popup_option_normal);
+        return chip;
+    }
+
+    /** Populates Samsung One UI zoom preset chips (e.g. 0.6x · 1x · 2x · 5x) from real camera zoom steps. */
+    public void updateZoomPresets() {
+        LinearLayout pill = main_activity.findViewById(R.id.oneui_zoom_pill);
+        if (pill == null) {
+            return;
+        }
+        final Preview preview = main_activity.getPreview();
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        boolean showZoom = prefs.getBoolean(PreferenceKeys.ShowZoomSliderControlsPreferenceKey, true);
+        if (preview == null || !preview.supportsZoom() || !showZoom || inImmersiveMode()
+                || !(show_gui_photo && show_gui_video)) {
+            pill.setVisibility(View.GONE);
+            return;
+        }
+        if (preview.getCameraController() == null) {
+            return;
+        }
+        int maxZoom = preview.getMaxZoom();
+        float minRatio = preview.getMinZoomRatio();
+        if (maxZoom <= 0) {
+            pill.setVisibility(View.GONE);
+            return;
+        }
+        pill.setVisibility(View.VISIBLE);
+        if (maxZoom != oneui_cached_zoom_max || Math.abs(minRatio - oneui_cached_min_zoom_ratio) > 0.01f
+                || oneui_zoom_chips.isEmpty()) {
+            oneui_cached_zoom_max = maxZoom;
+            oneui_cached_min_zoom_ratio = minRatio;
+            oneui_zoom_chips.clear();
+            oneui_zoom_chip_ratios.clear();
+            oneui_zoom_chip_indices.clear();
+            pill.removeAllViews();
+
+            float maxRatio = preview.getMaxZoomRatio();
+            List<Float> targetRatios = new ArrayList<>();
+            if (minRatio < 0.92f) {
+                targetRatios.add(minRatio);
+            }
+            targetRatios.add(1.0f);
+            if (maxRatio >= 2.0f) {
+                targetRatios.add(2.0f);
+            }
+            if (maxRatio >= 5.0f) {
+                targetRatios.add(5.0f);
+            } else if (maxRatio >= 3.0f) {
+                targetRatios.add(3.0f);
+            }
+
+            int lastIndex = -1;
+            for (float target : targetRatios) {
+                int bestIdx = findClosestZoomIndex(preview, maxZoom, target);
+                if (bestIdx == lastIndex) {
+                    continue;
+                }
+                lastIndex = bestIdx;
+                final int zoomIndex = bestIdx;
+                final float actualRatio = preview.getZoomRatio(bestIdx);
+                TextView chip = new TextView(main_activity);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(34), dp(30));
+                clp.setMargins(dp(2), 0, dp(2), 0);
+                chip.setLayoutParams(clp);
+                chip.setGravity(Gravity.CENTER);
+                chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                chip.setFontFeatureSettings("tnum");
+                chip.setText(formatZoomLabel(actualRatio, false));
+                chip.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (preview.getCameraController() == null) {
+                            return;
+                        }
+                        int cur = preview.getCameraController().getZoom();
+                        if (Math.abs(cur - zoomIndex) <= 1) {
+                            // Tapping the already-active lens toggles fine zoom slider capsule (One UI pattern)
+                            oneui_zoom_slider_expanded = !oneui_zoom_slider_expanded;
+                            if (oneui_zoom_slider_expanded) {
+                                closeOneUiQuickDrawer();
+                                closeExposureUI();
+                            }
+                            syncZoomSliderVisibility();
+                        } else {
+                            preview.zoomTo(zoomIndex, true, true);
+                            updateZoomPresetSelection();
+                        }
+                    }
+                });
+                pill.addView(chip);
+                oneui_zoom_chips.add(chip);
+                oneui_zoom_chip_ratios.add(actualRatio);
+                oneui_zoom_chip_indices.add(zoomIndex);
+            }
+        }
+        updateZoomPresetSelection();
+    }
+
+    private static int findClosestZoomIndex(Preview preview, int maxZoom, float targetRatio) {
+        int best = 0;
+        float bestDiff = Float.MAX_VALUE;
+        for (int i = 0; i <= maxZoom; i++) {
+            float diff = Math.abs(preview.getZoomRatio(i) - targetRatio);
+            if (diff < bestDiff) {
+                bestDiff = diff;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    private static String formatZoomLabel(float ratio, boolean active) {
+        String s;
+        if (Math.abs(ratio - Math.round(ratio)) < 0.08f) {
+            s = String.valueOf(Math.round(ratio));
+        } else {
+            s = String.format(java.util.Locale.US, "%.1f", ratio);
+            if (s.startsWith("0.")) {
+                s = s.substring(1); // ".6" style like Samsung One UI
+            }
+        }
+        return active ? (s + "x") : s;
+    }
+
+    private void updateZoomPresetSelection() {
+        Preview preview = main_activity.getPreview();
+        if (preview == null || preview.getCameraController() == null || oneui_zoom_chips.isEmpty()) {
+            return;
+        }
+        float curRatio = preview.getZoomRatio();
+        int bestChip = 0;
+        float bestDiff = Float.MAX_VALUE;
+        for (int i = 0; i < oneui_zoom_chip_ratios.size(); i++) {
+            float diff = Math.abs(oneui_zoom_chip_ratios.get(i) - curRatio);
+            if (diff < bestDiff) {
+                bestDiff = diff;
+                bestChip = i;
+            }
+        }
+        int activeColor = ContextCompat.getColor(main_activity, R.color.oneui_accent_amber);
+        int normalColor = ContextCompat.getColor(main_activity, R.color.oneui_text_primary);
+        for (int i = 0; i < oneui_zoom_chips.size(); i++) {
+            TextView chip = oneui_zoom_chips.get(i);
+            boolean isSelected = (i == bestChip);
+            chip.setBackgroundResource(isSelected ? R.drawable.oneui_zoom_chip_selected : 0);
+            chip.setTextColor(isSelected ? activeColor : normalColor);
+            chip.setTypeface(null, isSelected ? Typeface.BOLD : Typeface.NORMAL);
+            chip.setText(formatZoomLabel(isSelected ? curRatio : oneui_zoom_chip_ratios.get(i), isSelected));
+        }
+    }
+
+    private void toggleOneUiQuickDrawer() {
+        if (oneui_quick_drawer_open) {
+            closeOneUiQuickDrawer();
+        } else {
+            closePopup();
+            closeExposureUI();
+            oneui_zoom_slider_expanded = false;
+            oneui_quick_drawer_open = true;
+            View drawer = main_activity.findViewById(R.id.oneui_quick_drawer);
+            if (drawer != null) {
+                drawer.setVisibility(View.VISIBLE);
+                drawer.setAlpha(0f);
+                drawer.setTranslationY(dp(10));
+                drawer.animate().alpha(1f).translationY(0f).setDuration(180)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+            }
+            updateOneUiQuickDrawerToggle();
+            syncZoomSliderVisibility();
+        }
+    }
+
+    public void closeOneUiQuickDrawer() {
+        if (!oneui_quick_drawer_open) {
+            return;
+        }
+        oneui_quick_drawer_open = false;
+        View drawer = main_activity.findViewById(R.id.oneui_quick_drawer);
+        if (drawer != null) {
+            drawer.setVisibility(View.GONE);
+        }
+        updateOneUiQuickDrawerToggle();
+        syncZoomSliderVisibility();
+    }
+
+    private void updateOneUiQuickDrawerToggle() {
+        ImageButton toggle = main_activity.findViewById(R.id.oneui_quick_drawer_toggle);
+        if (toggle == null) {
+            return;
+        }
+        View drawer = main_activity.findViewById(R.id.oneui_quick_drawer);
+        if (drawer != null) {
+            drawer.setVisibility(View.GONE);
+        }
+        oneui_quick_drawer_open = false;
+
+        if (inImmersiveMode() || !show_gui_photo) {
+            toggle.setVisibility(View.GONE);
+            return;
+        }
+        toggle.setVisibility(View.VISIBLE);
+        if (popupIsOpen()) {
+            toggle.setImageResource(R.drawable.oneui_ic_close);
+            toggle.setBackgroundResource(R.drawable.oneui_circle_button_active_bg);
+        } else {
+            toggle.setImageResource(R.drawable.oneui_ic_quick_dots);
+            toggle.setBackgroundResource(R.drawable.oneui_circle_button_bg);
+        }
+    }
+
+    private void syncZoomSliderVisibility() {
+        View zoomSeek = main_activity.findViewById(R.id.zoom_seekbar);
+        if (zoomSeek == null) {
+            return;
+        }
+        Preview preview = main_activity.getPreview();
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        boolean allow = prefs.getBoolean(PreferenceKeys.ShowZoomSliderControlsPreferenceKey, true)
+                && preview != null && preview.supportsZoom()
+                && !inImmersiveMode() && !oneui_quick_drawer_open && !isExposureUIOpen() && !popupIsOpen()
+                && oneui_zoom_slider_expanded;
+        zoomSeek.setVisibility(allow ? View.VISIBLE : View.INVISIBLE);
+        syncFocusSliderPosition();
+    }
+
+    /** Keeps focus_seekbar cleanly stacked above sliders_container / quick_drawer with zero overlap. */
+    public void syncFocusSliderPosition() {
+        View focusSeek = main_activity.findViewById(R.id.focus_seekbar);
+        if (focusSeek == null) {
+            return;
+        }
+        View slidersContainer = main_activity.findViewById(R.id.sliders_container);
+        View quickDrawer = main_activity.findViewById(R.id.oneui_quick_drawer);
+        boolean slidersOpen = slidersContainer != null && slidersContainer.getVisibility() == View.VISIBLE;
+        boolean drawerOpen = quickDrawer != null && quickDrawer.getVisibility() == View.VISIBLE;
+
+        RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) focusSeek.getLayoutParams();
+        clearRelativeRules(lp);
+        MainActivity.SystemOrientation sysOrient = main_activity.getSystemOrientation();
+        boolean isPortrait = (sysOrient == MainActivity.SystemOrientation.PORTRAIT);
+        lp.width = dp(isPortrait ? 240 : 260);
+        lp.height = dp(36);
+        lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+        if (slidersOpen) {
+            lp.addRule(RelativeLayout.ABOVE, R.id.sliders_container);
+            lp.setMargins(0, 0, 0, dp(8));
+        } else if (drawerOpen) {
+            lp.addRule(RelativeLayout.ABOVE, R.id.oneui_quick_drawer);
+            lp.setMargins(0, 0, 0, dp(8));
+        } else {
+            int bottomInset = Math.max(main_activity.getNavigationGap(), dp(8));
+            int baseBottom = isPortrait
+                    ? (bottomInset + dp(10) + dp(40) + dp(10) + dp(84) + dp(10) + dp(oneui_zoom_slider_expanded ? 90 : 52))
+                    : (Math.max(main_activity.getNavigationGapLandscape(), dp(6)) + dp(8) + dp(34) + dp(8) + dp(oneui_zoom_slider_expanded ? 84 : 46));
+            lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+            lp.setMargins(0, 0, 0, baseBottom);
+        }
+        focusSeek.setLayoutParams(lp);
+        focusSeek.setRotation(0.0f);
+    }
+
+    /** Formats exposure time (ns) into clean mirrorless shutter notation (e.g. 1/1000s, 1/60s, 0.5s, 2.0s). */
+    public static String formatShutterSpeedLabel(long exposureTimeNs) {
+        if (exposureTimeNs <= 0L) {
+            return "Auto";
+        }
+        double sec = exposureTimeNs / 1_000_000_000.0;
+        if (sec >= 0.95) {
+            long rounded = Math.round(sec);
+            if (Math.abs(sec - rounded) < 0.08) {
+                return rounded + "s";
+            }
+            return String.format(java.util.Locale.US, "%.1fs", sec);
+        }
+        if (sec >= 0.45) {
+            return String.format(java.util.Locale.US, "%.1fs", sec);
+        }
+        int denom = Math.max(1, (int) Math.round(1.0 / sec));
+        return "1/" + denom + "s";
+    }
+
+    /** Updates ISO/Exposure button visibility & active styling (amber when panel open OR manual ISO/Shutter active). */
+    public void updateExposureButtonStyle() {
+        ImageButton btn = main_activity.findViewById(R.id.exposure);
+        if (btn == null) {
+            return;
+        }
+        Preview preview = main_activity.getPreview();
+        boolean canShow = preview != null && main_activity.supportsExposureButton()
+                && !inImmersiveMode() && show_gui_photo;
+        btn.setVisibility(canShow ? View.VISIBLE : View.GONE);
+        if (!canShow) {
+            return;
+        }
+        boolean manualActive = preview != null && preview.getCameraController() != null
+                && preview.getCameraController().isManualISO();
+        boolean active = isExposureUIOpen() || manualActive;
+        btn.setImageResource(R.drawable.iso_icon);
+        if (active) {
+            btn.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_accent_amber));
+            btn.setBackgroundResource(R.drawable.oneui_circle_button_active_bg);
+        } else {
+            btn.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_text_primary));
+            btn.setBackgroundResource(R.drawable.oneui_circle_button_bg);
+        }
+    }
+
+    private final List<TextView> shutterPresetChips = new ArrayList<>();
+    private final List<Long> shutterPresetValuesNs = new ArrayList<>();
+
+    private void populateShutterPresetChips() {
+        LinearLayout row = main_activity.findViewById(R.id.shutter_presets_row);
+        View scroll = main_activity.findViewById(R.id.shutter_presets_scroll);
+        Preview preview = main_activity.getPreview();
+        if (row == null || scroll == null || preview == null || !preview.supportsExposureTime()) {
+            if (scroll != null) scroll.setVisibility(View.GONE);
+            return;
+        }
+        scroll.setVisibility(View.VISIBLE);
+        row.removeAllViews();
+        shutterPresetChips.clear();
+        shutterPresetValuesNs.clear();
+
+        final long minExp = preview.getMinimumExposureTime();
+        final long maxExp = preview.getMaximumExposureTime();
+        // Full Pro shutter speed presets from 1/2000s down to 32s (Sony IMX766 hardware max ~31.97s)
+        final String[] labels = new String[] {
+                "1/2000", "1/1000", "1/500", "1/250", "1/125", "1/60", "1/30", "1/15", "1/4",
+                "1s", "2s", "4s", "8s", "15s", "30s", "32s"
+        };
+        final long[] presetNsList = new long[] {
+                1_000_000_000L / 2000L,
+                1_000_000_000L / 1000L,
+                1_000_000_000L / 500L,
+                1_000_000_000L / 250L,
+                1_000_000_000L / 125L,
+                1_000_000_000L / 60L,
+                1_000_000_000L / 30L,
+                1_000_000_000L / 15L,
+                1_000_000_000L / 4L,
+                1_000_000_000L,
+                2_000_000_000L,
+                4_000_000_000L,
+                8_000_000_000L,
+                15_000_000_000L,
+                30_000_000_000L,
+                32_000_000_000L
+        };
+        final int activeColor = ContextCompat.getColor(main_activity, R.color.oneui_accent_amber);
+        final int normalColor = ContextCompat.getColor(main_activity, R.color.oneui_text_primary);
+
+        for (int idx = 0; idx < labels.length; idx++) {
+            long ns = presetNsList[idx];
+            // Snap 32s preset cleanly to sensor hardware max (~31.97s on Vivo V70 IMX766)
+            if (ns == 32_000_000_000L && maxExp >= 30_500_000_000L && maxExp < 32_000_000_000L) {
+                ns = maxExp;
+            }
+            if (ns < minExp || ns > maxExp) {
+                continue;
+            }
+            final long targetNs = ns;
+            TextView chip = new TextView(main_activity);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(28));
+            clp.setMargins(dp(2), 0, dp(3), 0);
+            chip.setLayoutParams(clp);
+            chip.setMinWidth(dp(44));
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(8), 0, dp(8), 0);
+            chip.setText(labels[idx]);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            chip.setFontFeatureSettings("tnum");
+            chip.setTextColor(normalColor);
+            chip.setBackgroundResource(R.drawable.oneui_popup_option_normal);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    SeekBar shutterSeek = main_activity.findViewById(R.id.exposure_time_seekbar);
+                    if (shutterSeek != null) {
+                        main_activity.getManualSeekbars().setShutterProgressBarToClosest(shutterSeek, targetNs);
+                    }
+                    preview.setExposureTime(targetNs);
+                    updateManualExposureValueLabels();
+                }
+            });
+            row.addView(chip);
+            shutterPresetChips.add(chip);
+            shutterPresetValuesNs.add(targetNs);
+        }
+        updateManualExposureValueLabels();
+    }
+
+    /** Refreshes live numeric value labels (ISO, Shutter Speed, EV, WB) and active shutter preset chip. */
+    public void updateManualExposureValueLabels() {
+        Preview preview = main_activity.getPreview();
+        if (preview == null || preview.getCameraController() == null) {
+            return;
+        }
+        CameraController cc = preview.getCameraController();
+        TextView isoTv = main_activity.findViewById(R.id.iso_value_text);
+        if (isoTv != null) {
+            int iso = cc.getISO();
+            if (iso <= 0 && cc.captureResultHasIso()) {
+                iso = cc.captureResultIso();
+            }
+            isoTv.setText(iso > 0 ? ("ISO " + iso) : "AUTO");
+        }
+        TextView shutterTv = main_activity.findViewById(R.id.shutter_value_text);
+        long expNs = cc.getExposureTime();
+        if (expNs <= 0L && cc.captureResultHasExposureTime()) {
+            expNs = cc.captureResultExposureTime();
+        }
+        if (shutterTv != null) {
+            shutterTv.setText(formatShutterSpeedLabel(expNs));
+        }
+        if (!shutterPresetChips.isEmpty() && expNs > 0L) {
+            final int activeColor = ContextCompat.getColor(main_activity, R.color.oneui_accent_amber);
+            final int normalColor = ContextCompat.getColor(main_activity, R.color.oneui_text_primary);
+            for (int i = 0; i < shutterPresetChips.size(); i++) {
+                long presetNs = shutterPresetValuesNs.get(i);
+                double ratio = (double) expNs / (double) Math.max(1L, presetNs);
+                boolean matched = ratio >= 0.88 && ratio <= 1.14;
+                TextView chip = shutterPresetChips.get(i);
+                chip.setTextColor(matched ? activeColor : normalColor);
+                chip.setBackgroundResource(matched
+                        ? R.drawable.oneui_popup_option_selected
+                        : R.drawable.oneui_popup_option_normal);
+            }
+        }
+        TextView evTv = main_activity.findViewById(R.id.exposure_value_text);
+        if (evTv != null && preview.supportsExposures()) {
+            float ev = preview.getCurrentExposure() * preview.getExposureStep();
+            evTv.setText(String.format(java.util.Locale.US, "%+.1f EV", ev));
+        }
+        TextView wbTv = main_activity.findViewById(R.id.wb_value_text);
+        if (wbTv != null && preview.supportsWhiteBalanceTemperature()) {
+            wbTv.setText(cc.getWhiteBalanceTemperature() + "K");
+        }
+        updateOneUiStatusPill();
+        updateExposureButtonStyle();
+    }
+
+    @SuppressWarnings("unused")
+    private void layoutUI_legacy_unused(boolean popup_container_only) {
         long debug_time = 0;
         if (MyDebug.LOG) {
             Log.d(TAG, "layoutUI");
@@ -1042,11 +2758,14 @@ public class MainUI {
     }
 
     void setFocusSeekbarsRotation() {
-        setFixedRotation(main_activity.findViewById(R.id.focus_seekbar), 0,
-                navigation_gap_reverse_landscape_align_parent_bottom, 0, navigation_gap_landscape_align_parent_bottom);
-        // don't need to set margins for navigation gap landscape for
-        // focus_bracketing_target_seekbar, as it sits above the source focus_seekbar
-        setFixedRotation(main_activity.findViewById(R.id.focus_bracketing_target_seekbar), 0, 0, 0, 0);
+        View focusSeek = main_activity.findViewById(R.id.focus_seekbar);
+        if (focusSeek != null) {
+            focusSeek.setRotation(0.0f);
+        }
+        View focusTargetSeek = main_activity.findViewById(R.id.focus_bracketing_target_seekbar);
+        if (focusTargetSeek != null) {
+            focusTargetSeek.setRotation(0.0f);
+        }
     }
 
     private void setPopupViewRotation(int ui_rotation, int display_height) {
@@ -1171,6 +2890,10 @@ public class MainUI {
             resource = main_activity.getPreview().isVideo() ? R.drawable.take_photo : R.drawable.take_video;
             view.setImageResource(resource);
             view.setTag(resource); // for testing
+            view.setVisibility(View.GONE);
+
+            updateOneUiModeBar();
+            updateOneUiStatusPill();
         }
     }
 
@@ -1428,7 +3151,23 @@ public class MainUI {
                     switchCameraButton.setVisibility(visibility);
                 if (main_activity.showSwitchMultiCamIcon())
                     switchMultiCameraButton.setVisibility(visibility);
-                switchVideoButton.setVisibility(visibility);
+                switchVideoButton.setVisibility(View.GONE);
+                View modeBar = main_activity.findViewById(R.id.oneui_mode_bar);
+                if (modeBar != null) {
+                    modeBar.setVisibility(immersive_mode ? View.INVISIBLE : View.VISIBLE);
+                }
+                View statusPill = main_activity.findViewById(R.id.oneui_status_pill);
+                if (statusPill != null) {
+                    statusPill.setVisibility(visibility);
+                }
+                View topScrim = main_activity.findViewById(R.id.oneui_top_scrim);
+                if (topScrim != null) {
+                    topScrim.setVisibility(visibility);
+                }
+                View bottomScrim = main_activity.findViewById(R.id.oneui_bottom_scrim);
+                if (bottomScrim != null) {
+                    bottomScrim.setVisibility(visibility);
+                }
                 if (main_activity.supportsExposureButton())
                     exposureButton.setVisibility(visibility);
                 if (showExposureLockIcon())
@@ -1453,7 +3192,7 @@ public class MainUI {
                     faceDetectionButton.setVisibility(visibility);
                 if (main_activity.hasAudioControl())
                     audioControlButton.setVisibility(visibility);
-                popupButton.setVisibility(visibility);
+                popupButton.setVisibility(View.GONE);
                 galleryButton.setVisibility(visibility);
                 settingsButton.setVisibility(visibility);
                 if (MyDebug.LOG) {
@@ -1559,7 +3298,27 @@ public class MainUI {
                     switchCameraButton.setVisibility(visibility);
                 if (main_activity.showSwitchMultiCamIcon())
                     switchMultiCameraButton.setVisibility(visibility);
-                switchVideoButton.setVisibility(visibility);
+                switchVideoButton.setVisibility(View.GONE);
+                View modeBar = main_activity.findViewById(R.id.oneui_mode_bar);
+                if (modeBar != null) {
+                    modeBar.setVisibility(visibility == View.VISIBLE ? View.VISIBLE : View.INVISIBLE);
+                }
+                View galleryButton = main_activity.findViewById(R.id.gallery);
+                if (galleryButton != null) {
+                    galleryButton.setVisibility(visibility == View.VISIBLE ? View.VISIBLE : View.INVISIBLE);
+                }
+                View statusPill = main_activity.findViewById(R.id.oneui_status_pill);
+                if (statusPill != null) {
+                    statusPill.setVisibility(visibility_video);
+                }
+                View topScrim = main_activity.findViewById(R.id.oneui_top_scrim);
+                if (topScrim != null) {
+                    topScrim.setVisibility(visibility_video);
+                }
+                View bottomScrim = main_activity.findViewById(R.id.oneui_bottom_scrim);
+                if (bottomScrim != null) {
+                    bottomScrim.setVisibility(visibility_video);
+                }
                 if (main_activity.supportsExposureButton())
                     exposureButton.setVisibility(visibility_video); // still allow exposure when recording video
                 if (showExposureLockIcon())
@@ -1589,6 +3348,7 @@ public class MainUI {
                 if (!(show_gui_photo && show_gui_video)) {
                     closePopup(); // we still allow the popup when recording video, but need to update the UI (so
                                   // it only shows flash options), so easiest to just close
+                    closeOneUiVideoSizePopover();
                 }
 
                 View remoteConnectedIcon = main_activity.findViewById(R.id.kraken_icon);
@@ -1601,21 +3361,15 @@ public class MainUI {
                         Log.d(TAG, "Remote control DISconnected");
                     remoteConnectedIcon.setVisibility(View.GONE);
                 }
-                popupButton.setVisibility(main_activity.getPreview().supportsFlash() ? visibility_video : visibility); // still
-                                                                                                                       // allow
-                                                                                                                       // popup
-                                                                                                                       // in
-                                                                                                                       // order
-                                                                                                                       // to
-                                                                                                                       // change
-                                                                                                                       // flash
-                                                                                                                       // mode
-                                                                                                                       // when
-                                                                                                                       // recording
-                                                                                                                       // video
+                popupButton.setVisibility(View.GONE); // moved to bottom-right 4-dot button (oneui_quick_drawer_toggle)
 
                 if (show_gui_photo && show_gui_video) {
                     layoutUI(); // needed for "top" UIPlacement, to auto-arrange the buttons
+                } else {
+                    closeOneUiQuickDrawer();
+                    updateOneUiQuickDrawerToggle();
+                    updateZoomPresets();
+                    syncZoomSliderVisibility();
                 }
             }
         });
@@ -1625,6 +3379,7 @@ public class MainUI {
         ImageButton view = main_activity.findViewById(R.id.exposure_lock);
         boolean enabled = main_activity.getPreview().isExposureLocked();
         view.setImageResource(enabled ? R.drawable.exposure_locked : R.drawable.exposure_unlocked);
+        view.setBackgroundResource(enabled ? R.drawable.oneui_popup_option_selected : R.drawable.oneui_popup_option_normal);
         view.setContentDescription(
                 main_activity.getResources().getString(enabled ? R.string.exposure_unlock : R.string.exposure_lock));
     }
@@ -1633,6 +3388,7 @@ public class MainUI {
         ImageButton view = main_activity.findViewById(R.id.white_balance_lock);
         boolean enabled = main_activity.getPreview().isWhiteBalanceLocked();
         view.setImageResource(enabled ? R.drawable.white_balance_locked : R.drawable.white_balance_unlocked);
+        view.setBackgroundResource(enabled ? R.drawable.oneui_popup_option_selected : R.drawable.oneui_popup_option_normal);
         view.setContentDescription(main_activity.getResources()
                 .getString(enabled ? R.string.white_balance_unlock : R.string.white_balance_lock));
     }
@@ -1763,6 +3519,7 @@ public class MainUI {
             boolean enabled = sharedPreferences.getBoolean(PreferenceKeys.OmtStreamingEnabledKey, true);
             button.setVisibility(enabled ? View.VISIBLE : View.GONE);
         }
+        updateOneUiQuickDrawerToggle();
     }
 
     public void audioControlStarted() {
@@ -1805,6 +3562,54 @@ public class MainUI {
             if (main_activity.getBluetoothRemoteControl().remoteEnabled()) {
                 initRemoteControlForExposureUI();
             }
+        }
+    }
+
+    /**
+     * Activates Manual ISO & Shutter Speed (preserving current metered ISO & exposure time so
+     * preview brightness doesn't jump) and immediately opens the ISO & Shutter slider panel.
+     */
+    public void openManualIsoShutterUI() {
+        Preview preview = main_activity.getPreview();
+        if (preview == null || preview.getCameraController() == null || !preview.supportsISORange()) {
+            return;
+        }
+        closePopup();
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        String oldIso = prefs.getString(PreferenceKeys.ISOPreferenceKey, CameraController.ISO_DEFAULT);
+        if (oldIso.equals(CameraController.ISO_DEFAULT)) {
+            SharedPreferences.Editor editor = prefs.edit();
+            int iso = preview.getCameraController().captureResultHasIso()
+                    ? preview.getCameraController().captureResultIso() : 200;
+            iso = Math.max(preview.getMinimumISO(), Math.min(preview.getMaximumISO(), iso));
+            editor.putString(PreferenceKeys.ISOPreferenceKey, String.valueOf(iso));
+            if (preview.getCameraController().captureResultHasExposureTime()) {
+                editor.putLong(PreferenceKeys.ExposureTimePreferenceKey,
+                        preview.getCameraController().captureResultExposureTime());
+            }
+            editor.apply();
+            main_activity.updateForSettings(true, "");
+        }
+        setupExposureUI();
+    }
+
+    /** Resets Manual ISO & Shutter Speed back to Auto Exposure. */
+    public void setAutoExposureMode() {
+        Preview preview = main_activity.getPreview();
+        if (preview == null) return;
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        String oldIso = prefs.getString(PreferenceKeys.ISOPreferenceKey, CameraController.ISO_DEFAULT);
+        if (!oldIso.equals(CameraController.ISO_DEFAULT)) {
+            SharedPreferences.Editor editor = prefs.edit();
+            editor.putString(PreferenceKeys.ISOPreferenceKey, CameraController.ISO_DEFAULT);
+            editor.putLong(PreferenceKeys.ExposureTimePreferenceKey, CameraController.EXPOSURE_TIME_DEFAULT);
+            editor.apply();
+            main_activity.updateForSettings(true, "");
+        }
+        if (isExposureUIOpen()) {
+            setupExposureUI();
+        } else {
+            updateManualExposureValueLabels();
         }
     }
 
@@ -2196,10 +4001,15 @@ public class MainUI {
         test_ui_buttons.clear();
         final SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
         final Preview preview = main_activity.getPreview();
+        closeOneUiQuickDrawer();
+        oneui_zoom_slider_expanded = false;
         ImageButton view = main_activity.findViewById(R.id.exposure);
-        view.setImageResource(R.drawable.ic_exposure_red_48dp);
+        view.setImageResource(R.drawable.ic_exposure_white_48dp);
+        view.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_accent_amber));
+        view.setBackgroundResource(R.drawable.oneui_circle_button_active_bg);
         View sliders_container = main_activity.findViewById(R.id.sliders_container);
         sliders_container.setVisibility(View.VISIBLE);
+        syncZoomSliderVisibility();
         Animation animation = AnimationUtils.loadAnimation(main_activity, R.anim.fade_in);
         sliders_container.startAnimation(animation);
         ViewGroup iso_buttons_container = main_activity.findViewById(R.id.iso_buttons);
@@ -2214,8 +4024,7 @@ public class MainUI {
             int max_iso = preview.getMaximumISO();
             List<String> values = new ArrayList<>();
             values.add(CameraController.ISO_DEFAULT);
-            values.add(manual_iso_value);
-            iso_button_manual_index = 1; // must match where we place the manual button!
+            iso_button_manual_index = -1;
             int[] iso_values = { 50, 100, 200, 400, 800, 1600, 3200, 6400 };
             values.add(ISOToButtonText(min_iso));
             for (int iso_value : iso_values) {
@@ -2236,108 +4045,65 @@ public class MainUI {
                 && supported_isos.contains(manual_iso_value) && !supported_isos.contains(current_iso))
             current_iso = manual_iso_value;
 
-        int total_width_dp = 280;
-        int max_width_dp = getMaxHeightDp(true);
-        if (total_width_dp > max_width_dp)
-            total_width_dp = max_width_dp;
-        if (MyDebug.LOG)
-            Log.d(TAG, "total_width_dp: " + total_width_dp);
-
-        // n.b., we hardcode the string "ISO" as this isn't a user displayed string,
-        // rather it's used to filter out "ISO" included in old Camera API parameters
-        iso_buttons = PopupView.createButtonOptions(iso_buttons_container, main_activity, total_width_dp,
-                test_ui_buttons, supported_isos, -1, -1, "ISO", false, current_iso, 0, "TEST_ISO",
-                new PopupView.ButtonOptionsPopupListener() {
+        // Compact tactile One UI pill chips for ISO (Auto · 50 · 100 · 200 · 400 · 800 · 1600 · 3200)
+        iso_buttons = new ArrayList<>();
+        if (supported_isos != null) {
+            final int activeIsoColor = ContextCompat.getColor(main_activity, R.color.oneui_accent_amber);
+            final int normalIsoColor = ContextCompat.getColor(main_activity, R.color.oneui_text_primary);
+            for (int i = 0; i < supported_isos.size(); i++) {
+                final String option = supported_isos.get(i);
+                final boolean selected = option.equals(current_iso);
+                Button btn = new Button(main_activity);
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, dp(32));
+                blp.setMargins(dp(2), 0, dp(4), 0);
+                btn.setLayoutParams(blp);
+                btn.setMinimumWidth(dp(44));
+                btn.setMinWidth(dp(44));
+                btn.setMinimumHeight(dp(32));
+                btn.setMinHeight(dp(32));
+                btn.setPadding(dp(10), 0, dp(10), 0);
+                btn.setAllCaps(false);
+                btn.setSingleLine(true);
+                btn.setGravity(Gravity.CENTER);
+                btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                btn.setFontFeatureSettings("tnum");
+                String label = CameraController.ISO_DEFAULT.equals(option) ? "Auto" : option.replace("ISO", "");
+                btn.setText(label);
+                btn.setTextColor(selected ? activeIsoColor : normalIsoColor);
+                btn.setBackgroundResource(selected
+                        ? R.drawable.oneui_popup_option_selected
+                        : R.drawable.oneui_popup_option_normal);
+                btn.setTag(option);
+                btn.setOnClickListener(new View.OnClickListener() {
                     @Override
-                    public void onClick(String option) {
-                        if (MyDebug.LOG)
-                            Log.d(TAG, "clicked iso: " + option);
+                    public void onClick(View v) {
                         SharedPreferences.Editor editor = sharedPreferences.edit();
                         String old_iso = sharedPreferences.getString(PreferenceKeys.ISOPreferenceKey,
                                 CameraController.ISO_DEFAULT);
-                        if (MyDebug.LOG)
-                            Log.d(TAG, "old_iso: " + old_iso);
                         editor.putString(PreferenceKeys.ISOPreferenceKey, option);
                         String toast_option = option;
 
                         if (preview.supportsISORange()) {
                             if (option.equals(CameraController.ISO_DEFAULT)) {
-                                if (MyDebug.LOG)
-                                    Log.d(TAG, "switched from manual to auto iso");
-                                // also reset exposure time when changing from manual to auto from the popup
-                                // menu:
                                 editor.putLong(PreferenceKeys.ExposureTimePreferenceKey,
                                         CameraController.EXPOSURE_TIME_DEFAULT);
                                 editor.apply();
-                                preview.showToast(null, "ISO: " + toast_option, 0, true); // supply offset_y_dp to be
-                                                                                          // consistent with
-                                                                                          // preview.setExposure(),
-                                                                                          // preview.setISO()
-                                main_activity.updateForSettings(true, ""); // already showed the toast, so block from
-                                                                           // showing again
+                                preview.showToast(null, "ISO: Auto", 0, true);
+                                main_activity.updateForSettings(true, "");
                             } else if (old_iso.equals(CameraController.ISO_DEFAULT)) {
-                                if (MyDebug.LOG)
-                                    Log.d(TAG, "switched from auto to manual iso");
-                                if (option.equals("m")) {
-                                    // if we used the generic "manual", then instead try to preserve the current iso
-                                    // if it exists
-                                    if (preview.getCameraController() != null
-                                            && preview.getCameraController().captureResultHasIso()) {
-                                        int iso = preview.getCameraController().captureResultIso();
-                                        if (MyDebug.LOG)
-                                            Log.d(TAG, "apply existing iso of " + iso);
-                                        editor.putString(PreferenceKeys.ISOPreferenceKey, String.valueOf(iso));
-                                        toast_option = String.valueOf(iso);
-                                    } else {
-                                        if (MyDebug.LOG)
-                                            Log.d(TAG, "no existing iso available");
-                                        // use a default
-                                        final int iso = 800;
-                                        editor.putString(PreferenceKeys.ISOPreferenceKey, "" + iso);
-                                        toast_option = "" + iso;
-                                    }
-                                }
-
-                                // if changing from auto to manual, preserve the current exposure time if it
-                                // exists
                                 if (preview.getCameraController() != null
                                         && preview.getCameraController().captureResultHasExposureTime()) {
                                     long exposure_time = preview.getCameraController().captureResultExposureTime();
-                                    if (MyDebug.LOG)
-                                        Log.d(TAG, "apply existing exposure time of " + exposure_time);
                                     editor.putLong(PreferenceKeys.ExposureTimePreferenceKey, exposure_time);
-                                } else {
-                                    if (MyDebug.LOG)
-                                        Log.d(TAG, "no existing exposure time available");
                                 }
-
                                 editor.apply();
-                                preview.showToast(null, "ISO: " + toast_option, 0, true); // supply offset_y_dp to be
-                                                                                          // consistent with
-                                                                                          // preview.setExposure(),
-                                                                                          // preview.setISO()
-                                main_activity.updateForSettings(true, ""); // already showed the toast, so block from
-                                                                           // showing again
+                                preview.showToast(null, "ISO: " + toast_option, 0, true);
+                                main_activity.updateForSettings(true, "");
                             } else {
-                                if (MyDebug.LOG)
-                                    Log.d(TAG, "changed manual iso");
-                                if (option.equals("m")) {
-                                    // if user selected the generic "manual", then just keep the previous non-ISO
-                                    // option
-                                    if (MyDebug.LOG)
-                                        Log.d(TAG, "keep existing iso of " + old_iso);
-                                    editor.putString(PreferenceKeys.ISOPreferenceKey, old_iso);
-                                }
-
                                 editor.apply();
                                 int iso = preview.parseManualISOValue(option);
                                 if (iso >= 0) {
-                                    // if changing between manual ISOs, no need to call updateForSettings, just
-                                    // change the ISO directly (as with changing the ISO via manual slider)
-                                    // preview.setISO(iso);
-                                    // updateSelectedISOButton();
-                                    // rather than set ISO directly, we move the seekbar, and the ISO will be
-                                    // changed via the seekbar listener
                                     SeekBar iso_seek_bar = main_activity.findViewById(R.id.iso_seekbar);
                                     main_activity.getManualSeekbars().setISOProgressBarToClosest(iso_seek_bar, iso);
                                 }
@@ -2348,10 +4114,13 @@ public class MainUI {
                                 preview.getCameraController().setISO(option);
                             }
                         }
-
                         setupExposureUI();
                     }
                 });
+                iso_buttons_container.addView(btn);
+                iso_buttons.add(btn);
+            }
+        }
         if (supported_isos != null) {
             View iso_container_view = main_activity.findViewById(R.id.iso_container);
             iso_container_view.setVisibility(View.VISIBLE);
@@ -2368,10 +4137,19 @@ public class MainUI {
             if (main_activity.getPreview().supportsISORange()) {
                 manual_exposure_seek_bar.setVisibility(View.VISIBLE);
                 SeekBar exposure_time_seek_bar = main_activity.findViewById(R.id.exposure_time_seekbar);
+                View shutter_val = main_activity.findViewById(R.id.shutter_value_text);
+                View shutter_icon = main_activity.findViewById(R.id.exposure_time_seekbar_text);
                 if (main_activity.getPreview().supportsExposureTime()) {
                     exposure_time_seek_bar.setVisibility(View.VISIBLE);
+                    if (shutter_val != null) shutter_val.setVisibility(View.VISIBLE);
+                    if (shutter_icon != null) shutter_icon.setVisibility(View.VISIBLE);
+                    populateShutterPresetChips();
                 } else {
                     exposure_time_seek_bar.setVisibility(View.GONE);
+                    if (shutter_val != null) shutter_val.setVisibility(View.GONE);
+                    if (shutter_icon != null) shutter_icon.setVisibility(View.GONE);
+                    View shutterScroll = main_activity.findViewById(R.id.shutter_presets_scroll);
+                    if (shutterScroll != null) shutterScroll.setVisibility(View.GONE);
                 }
             } else {
                 manual_exposure_seek_bar.setVisibility(View.GONE);
@@ -2399,7 +4177,8 @@ public class MainUI {
             manual_white_balance_seek_bar.setVisibility(View.GONE);
         }
 
-        // layoutUI(); // needed to update alignment of exposure UI
+        updateManualExposureValueLabels();
+        syncFocusSliderPosition();
     }
 
     /**
@@ -2483,6 +4262,7 @@ public class MainUI {
         zoomSeekBar.setProgress(main_activity.getPreview().getMaxZoom() - new_zoom);
         if (MyDebug.LOG)
             Log.d(TAG, "progress is now: " + zoomSeekBar.getProgress());
+        updateZoomPresetSelection();
     }
 
     public void changeSeekbar(int seekBarId, int change) {
@@ -2511,6 +4291,8 @@ public class MainUI {
     public void closeExposureUI() {
         ImageButton image_button = main_activity.findViewById(R.id.exposure);
         image_button.setImageResource(R.drawable.ic_exposure_white_48dp);
+        image_button.clearColorFilter();
+        image_button.setBackgroundResource(R.drawable.oneui_circle_button_bg);
 
         clearRemoteControlForExposureUI(); // must be called before we actually close the exposure panel
         View view = main_activity.findViewById(R.id.sliders_container);
@@ -2523,12 +4305,15 @@ public class MainUI {
         view.setVisibility(View.GONE);
         view = main_activity.findViewById(R.id.manual_white_balance_container);
         view.setVisibility(View.GONE);
+        syncZoomSliderVisibility();
+        updateExposureButtonStyle();
     }
 
     public void setPopupIcon() {
         if (MyDebug.LOG)
             Log.d(TAG, "setPopupIcon");
         ImageButton popup = main_activity.findViewById(R.id.popup);
+        updateOneUiFlashIcon();
         String flash_value = main_activity.getPreview().getCurrentFlashValue();
         if (MyDebug.LOG)
             Log.d(TAG, "flash_value: " + flash_value);
@@ -2556,6 +4341,8 @@ public class MainUI {
         if (MyDebug.LOG)
             Log.d(TAG, "close popup");
 
+        closeOneUiVideoSizePopover();
+        closeOneUiFlashPopover();
         main_activity.enablePopupOnBackPressedCallback(false);
 
         if (popupIsOpen()) {
@@ -2583,8 +4370,18 @@ public class MainUI {
             } else {
                 destroyPopup();
             }
+            View popup_container = main_activity.findViewById(R.id.popup_container);
+            if (popup_container != null) {
+                popup_container.setVisibility(View.GONE);
+            }
+            updateOneUiQuickDrawerToggle();
             main_activity.initImmersiveMode(); // to reset the timer when closing the popup
         }
+    }
+
+    public void onZoomSetup() {
+        updateZoomPresets();
+        syncZoomSliderVisibility();
     }
 
     public boolean popupIsOpen() {
@@ -2766,6 +4563,8 @@ public class MainUI {
      * differs depending whether we're in photo or video mode
      */
     public void togglePopupSettings() {
+        closeOneUiVideoSizePopover();
+        closeOneUiFlashPopover();
         final ViewGroup popup_container = main_activity.findViewById(R.id.popup_container);
         if (popupIsOpen()) {
             closePopup();
@@ -2796,6 +4595,9 @@ public class MainUI {
                                                               // exiting the application
 
         closeExposureUI();
+        closeOneUiQuickDrawer();
+        oneui_zoom_slider_expanded = false;
+        syncZoomSliderVisibility();
         main_activity.getPreview().cancelTimer(); // best to cancel any timer, in case we take a photo while settings
                                                   // window is open, or when changing settings
         main_activity.stopAudioListeners();
@@ -2803,9 +4605,10 @@ public class MainUI {
         final long time_s = System.currentTimeMillis();
 
         {
-            // prevent popup being transparent
-            popup_container.setBackgroundColor(Color.BLACK);
-            popup_container.setAlpha(0.9f);
+            // Frosted One UI rounded sheet surface
+            popup_container.setBackgroundResource(R.drawable.oneui_popup_sheet_bg);
+            popup_container.setAlpha(1.0f);
+            popup_container.setVisibility(View.VISIBLE);
         }
 
         if (popup_view == null) {
@@ -2820,6 +4623,7 @@ public class MainUI {
             popup_view.setVisibility(View.VISIBLE);
         }
         popup_view_is_open = true;
+        updateOneUiQuickDrawerToggle();
 
         if (main_activity.getBluetoothRemoteControl().remoteEnabled()) {
             initRemoteControlForPopup();

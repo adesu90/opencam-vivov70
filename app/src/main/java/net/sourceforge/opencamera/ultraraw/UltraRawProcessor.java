@@ -1,0 +1,112 @@
+package net.sourceforge.opencamera.ultraraw;
+
+import android.graphics.Bitmap;
+import android.util.Log;
+
+import java.nio.ByteBuffer;
+
+/**
+ * JNI wrapper for libultraraw.so — Multi-frame Computational RAW alignment, robust pre-demosaic
+ * Bayer merging, Hamilton-Adams demosaicing, anti-halo optical edge restoration, and filmic tone mapping.
+ */
+public final class UltraRawProcessor {
+    private static final String TAG = "UltraRawProcessor";
+    private static volatile boolean nativeLoaded = false;
+    private static volatile boolean loadAttempted = false;
+
+    public static synchronized boolean ensureNativeLoaded() {
+        if (loadAttempted) {
+            return nativeLoaded;
+        }
+        loadAttempted = true;
+        try {
+            System.loadLibrary("ultraraw");
+            nativeLoaded = true;
+            Log.i(TAG, "Loaded libultraraw.so successfully");
+        } catch (UnsatisfiedLinkError e) {
+            Log.e(TAG, "Failed to load libultraraw.so: " + e.getMessage());
+            nativeLoaded = false;
+        }
+        return nativeLoaded;
+    }
+
+    public static long createBatch(int width, int height, int cfaPattern, int expectedFrames) {
+        if (!ensureNativeLoaded()) return 0L;
+        return nativeCreateBatch(width, height, cfaPattern, expectedFrames);
+    }
+
+    public static boolean addRawFrame(long handle, ByteBuffer directBuffer, int rowStrideBytes) {
+        return addRawFrame(handle, directBuffer, rowStrideBytes, 0L, 0, 0.0f);
+    }
+
+    public static boolean addRawFrame(
+            long handle,
+            ByteBuffer directBuffer,
+            int rowStrideBytes,
+            long exposureTimeNs,
+            int iso,
+            float gyroRadPerSec) {
+        if (handle == 0L || directBuffer == null || !nativeLoaded) return false;
+        return nativeAddRawFrame(handle, directBuffer, rowStrideBytes, exposureTimeNs, iso, gyroRadPerSec);
+    }
+
+    public static int getFrameCount(long handle) {
+        if (handle == 0L || !nativeLoaded) return 0;
+        return nativeGetFrameCount(handle);
+    }
+
+    public static Bitmap processBatchToBitmap(long handle, UltraRawMetadata meta, double[] outTimingsMs) {
+        if (handle == 0L || meta == null || !nativeLoaded) return null;
+        int[] argb = nativeProcessBatch(
+                handle,
+                meta.blackLevel,
+                meta.whiteLevel,
+                meta.wbGains,
+                meta.sensorToSrgb,
+                meta.noiseS,
+                meta.noiseO,
+                meta.lscMap,
+                meta.lscWidth,
+                meta.lscHeight,
+                meta.iso,
+                meta.exposureTimeNs,
+                meta.postRawSensitivityBoost,
+                outTimingsMs);
+        if (argb == null || argb.length != meta.width * meta.height) {
+            Log.e(TAG, "nativeProcessBatch returned null or mismatched pixel count");
+            return null;
+        }
+        return Bitmap.createBitmap(argb, meta.width, meta.height, Bitmap.Config.ARGB_8888);
+    }
+
+    public static void releaseBatch(long handle) {
+        if (handle == 0L || !nativeLoaded) return;
+        nativeReleaseBatch(handle);
+    }
+
+    private static native long nativeCreateBatch(int width, int height, int cfaPattern, int expectedFrames);
+    private static native boolean nativeAddRawFrame(
+            long handle,
+            ByteBuffer rawDirectBuffer,
+            int rowStrideBytes,
+            long exposureTimeNs,
+            int iso,
+            float gyroRadPerSec);
+    private static native int nativeGetFrameCount(long handle);
+    private static native int[] nativeProcessBatch(
+            long handle,
+            float[] blackLevel,
+            float whiteLevel,
+            float[] wbGains,
+            float[] ccm,
+            float[] noiseS,
+            float[] noiseO,
+            float[] lscMap,
+            int lscWidth,
+            int lscHeight,
+            int iso,
+            long exposureTimeNs,
+            float postRawSensitivityBoost,
+            double[] outTimingsMs);
+    private static native void nativeReleaseBatch(long handle);
+}
