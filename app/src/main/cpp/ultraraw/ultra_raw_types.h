@@ -20,6 +20,7 @@ constexpr int COLOR_PROFILE_SONY_STANDARD  = 0;
 constexpr int COLOR_PROFILE_CLASSIC_CHROME = 1;
 constexpr int COLOR_PROFILE_RICH_WARM      = 2;
 constexpr int COLOR_PROFILE_MONOCHROME     = 3;
+constexpr int COLOR_PROFILE_A6000_VIVID    = 4;
 
 struct UltraRawMetadata {
     int width = 0;

@@ -9271,11 +9271,10 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
 
                 if (use_fake_toast) {
                     if (active_fake_toast != null) {
-                        // re-use existing fake toast
+                        // re-use existing fake toast without clobbering its pill padding
                         if (MyDebug.LOG)
                             Log.d(TAG, "re-use fake toast: " + active_fake_toast);
                         active_fake_toast.setText(message);
-                        active_fake_toast.setPadding(0, offset_y, 0, 0);
                         active_fake_toast.invalidate(); // make sure the view is redrawn
                     } else {
                         Activity activity = (Activity) Preview.this.getContext();
@@ -9287,7 +9286,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                                 android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
                                 android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
                                 android.view.Gravity.CENTER_HORIZONTAL | android.view.Gravity.TOP);
-                        toastLp.topMargin = Math.max((int) (84 * scale + 0.5f), offset_y);
+                        toastLp.topMargin = (int) (72 * scale + 0.5f);
                         active_fake_toast.setLayoutParams(toastLp);
                         if (MyDebug.LOG)
                             Log.d(TAG, "create new fake toast: " + active_fake_toast);

@@ -753,6 +753,11 @@ public class ImageSaver extends Thread {
                 suffixCount = 0;
             }
         }
+        // Promote process to short Foreground Service while app is still in foreground
+        // so OriginOS/Android keeps full big-core CPU clocks if user minimizes or locks screen.
+        final android.content.Context appContext = main_activity.getApplicationContext();
+        net.sourceforge.opencamera.ultraraw.UltraRawProcessingService.acquire(appContext);
+
         ultraDetailExecutor.execute(new Runnable() {
             @Override
             public void run() {
@@ -762,6 +767,9 @@ public class ImageSaver extends Thread {
                 File tempJpeg = null;
                 File tempDng = null;
                 try {
+                    // Boost worker thread priority so C++ std::thread workers inherit high priority
+                    // on Snapdragon prime/performance cores even after minimizing the app.
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
                     android.content.SharedPreferences sharedPreferences =
                             android.preference.PreferenceManager.getDefaultSharedPreferences(main_activity);
                     String colorProfilePref = sharedPreferences.getString(
@@ -1081,6 +1089,10 @@ public class ImageSaver extends Thread {
                 } catch (Throwable e) {
                     Log.e(TAG, "Ultra Detail processing failed", e);
                 } finally {
+                    try {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
+                    } catch (Throwable ignored) {
+                    }
                     net.sourceforge.opencamera.ultraraw.UltraRawProcessor.releaseBatch(nativeBatchHandle);
                     if (rotatedBitmap != null && !rotatedBitmap.isRecycled()) {
                         rotatedBitmap.recycle();
@@ -1101,6 +1113,7 @@ public class ImageSaver extends Thread {
                             n_real_images_to_save--;
                         }
                     }
+                    net.sourceforge.opencamera.ultraraw.UltraRawProcessingService.release(appContext);
                 }
             }
         });

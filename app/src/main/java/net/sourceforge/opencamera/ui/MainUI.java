@@ -1206,6 +1206,16 @@ public class MainUI {
                     0.36f * c, 0.56f * c, 0.08f * c, 0, b,
                     0,         0,         0,         1, 0
             });
+        } else if ("a6000_vivid".equals(profile)) {
+            // Sony α6000 Vivid (Natural Pop): crisp blacks, clean D65 whites, deep cobalt/emerald/floral color
+            cm.setSaturation(1.18f);
+            android.graphics.ColorMatrix tone = new android.graphics.ColorMatrix(new float[] {
+                    1.055f, 0,      0,      0, -5f,
+                    0,      1.060f, 0,      0, -5f,
+                    0,      0,      1.075f, 0, -4f,
+                    0,      0,      0,      1,  0
+            });
+            cm.postConcat(tone);
         } else if ("classic_chrome".equals(profile)) {
             // Fujifilm Classic Chrome: restrained saturation + cool documentary depth
             cm.setSaturation(0.78f);

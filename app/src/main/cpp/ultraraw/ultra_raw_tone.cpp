@@ -878,7 +878,9 @@ void applyColorScienceAndToneMap(
             : cfg.highlightCompression;
     const float effectiveShadowLiftEv = (colorProfile == COLOR_PROFILE_RICH_WARM)
             ? (shadowLiftEv + 0.12f)
-            : ((colorProfile == COLOR_PROFILE_CLASSIC_CHROME) ? (shadowLiftEv * 0.78f) : shadowLiftEv);
+            : ((colorProfile == COLOR_PROFILE_CLASSIC_CHROME)
+                    ? (shadowLiftEv * 0.78f)
+                    : ((colorProfile == COLOR_PROFILE_A6000_VIVID) ? (shadowLiftEv * 0.74f) : shadowLiftEv));
 
     parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
         for (int y = yBegin; y < yEnd; ++y) {
@@ -979,6 +981,14 @@ void applyColorScienceAndToneMap(
                     const float deepAnchor = 1.0f - smoothstep(0.01f, 0.11f, mappedLum);
                     mappedLum = std::max(0.0f, std::min(1.0f,
                             mappedLum * (1.0f + 0.055f * brillMask - 0.035f * deepAnchor)));
+                } else if (colorProfile == COLOR_PROFILE_A6000_VIVID) {
+                    // Sony A6000 Vivid (calibrated to daylight APS-C reference samples):
+                    // Crisper shadow toe (grounded true blacks) + luminous sunlit midtone clarity
+                    const float brillMask = smoothstep(0.12f, 0.40f, mappedLum)
+                                          * (1.0f - smoothstep(0.70f, 0.93f, mappedLum));
+                    const float deepAnchor = 1.0f - smoothstep(0.01f, 0.14f, mappedLum);
+                    mappedLum = std::max(0.0f, std::min(1.0f,
+                            mappedLum * (1.0f + 0.072f * brillMask - 0.062f * deepAnchor)));
                 }
                 const float lumRatio = mappedLum / lumBoosted;
                 r *= lumRatio;
@@ -1062,6 +1072,82 @@ void applyColorScienceAndToneMap(
                         r = std::max(0.0f, curLum + (r - curLum) * (1.0f + vib));
                         g = std::max(0.0f, curLum + (g - curLum) * (1.0f + vib));
                         b = std::max(0.0f, curLum + (b - curLum) * (1.0f + vib));
+                    }
+                } else if (colorProfile == COLOR_PROFILE_A6000_VIVID) {
+                    // Sony A6000 Vivid (Natural Pop) — calibrated to Sony A6000 daylight reference samples:
+                    // - Deep cobalt-cerulean skies & blue accents with polarizer-like density (non-cyan)
+                    // - Rich emerald grass while preserving warm sunlit yellow-green spring foliage separation
+                    // - Vivid, delicate sakura pink / plum purple / crimson & rust tones with skin protection
+                    // - Crisp, cool-clean D65 neutral whites & concrete greys + subtractive depth (non-neon)
+                    if (mappedLum > 0.012f && mappedLum < 0.92f) {
+                        const float maxC = std::max(r, std::max(g, b));
+                        const float minC = std::min(r, std::min(g, b));
+                        const float sat = (maxC > 1e-4f) ? ((maxC - minC) / maxC) : 0.0f;
+
+                        // 1. Hue-selective Sony A6000 Vivid color sculpt
+                        if (sat > 0.05f) {
+                            if (b > r && b > g) {
+                                // Deep cobalt sky & blue trim (CPL-like luminance density, zero cyan drift)
+                                const float blueDom = std::min(1.0f, (b - std::max(r, g)) / std::max(1e-4f, b));
+                                const float skyMask = smoothstep(0.06f, 0.34f, mappedLum) * blueDom;
+                                const float skyDensity = 1.0f - 0.082f * skyMask;
+                                r *= skyDensity * (1.0f - 0.025f * skyMask);
+                                g *= skyDensity;
+                                b *= (skyDensity + 0.072f * skyMask);
+                            } else if (g > r && g > b) {
+                                // Lush emerald grass & crisp sunlit yellow-green canopy separation
+                                const float greenDom = std::min(1.0f, (g - std::max(r, b)) / std::max(1e-4f, g));
+                                const float folMask = smoothstep(0.025f, 0.24f, mappedLum) * greenDom;
+                                const float yellowWarmth = std::min(1.0f, r / std::max(1e-4f, g));
+                                // Keep sunlit yellow-green leaves warm; deepen pure shaded grass toward emerald
+                                const float rShift = (yellowWarmth > 0.78f) ? 0.015f : -0.042f;
+                                r = std::max(0.0f, r * (1.0f + rShift * folMask));
+                                g *= (1.0f + 0.052f * folMask);
+                                b *= (1.0f - 0.014f * folMask);
+                            } else if (r > g) {
+                                if (b >= g * 0.88f) {
+                                    // Sakura pink, rhododendron, & plum-purple organic tones
+                                    const float magDom = std::min(1.0f, (std::min(r, b) - g) / std::max(1e-4f, maxC));
+                                    const float pinkMask = smoothstep(0.04f, 0.35f, magDom + 0.25f * sat)
+                                                         * (1.0f - smoothstep(0.68f, 0.90f, mappedLum));
+                                    r *= (1.0f + 0.060f * pinkMask);
+                                    g *= (1.0f - 0.022f * pinkMask);
+                                    b *= (1.0f + 0.052f * pinkMask);
+                                } else {
+                                    // Deep crimson / rust / terracotta (guards mid-saturation skin tones)
+                                    const float redDom = std::min(1.0f, (r - g) / std::max(1e-4f, r));
+                                    const float redMask = smoothstep(0.18f, 0.52f, redDom)
+                                                        * (1.0f - smoothstep(0.66f, 0.89f, mappedLum));
+                                    r *= (1.0f + 0.058f * redMask);
+                                    g *= (1.0f - 0.018f * redMask);
+                                    b *= (1.0f - 0.012f * redMask);
+                                }
+                            }
+                        }
+
+                        // 2. Subtractive midtone vibrance (rich, natural APS-C pop without neon clipping)
+                        const float midMask = smoothstep(0.018f, 0.14f, mappedLum)
+                                            * (1.0f - smoothstep(0.64f, 0.90f, mappedLum));
+                        const float baseCd = std::max(cd, 0.16f);
+                        const float vib = (baseCd * 1.38f) * midMask * (1.0f - 0.48f * sat);
+                        const float satScale = 1.0f + vib;
+                        const float curLum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                        // Gentle optical density on saturated colors (prevents phone-like neon glow)
+                        const float density = 1.0f - 0.028f * sat * midMask;
+                        r = std::max(0.0f, (curLum + (r - curLum) * satScale) * density);
+                        g = std::max(0.0f, (curLum + (g - curLum) * satScale) * density);
+                        b = std::max(0.0f, (curLum + (b - curLum) * satScale) * density);
+
+                        // 3. Crisp cool-clean D65 neutral whites & concrete greys
+                        if (sat < 0.16f && mappedLum > 0.25f) {
+                            const float neutMask = (1.0f - smoothstep(0.05f, 0.16f, sat))
+                                                 * smoothstep(0.25f, 0.62f, mappedLum);
+                            const float curLumN = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                            const float pull = 0.36f * neutMask;
+                            r = (r + pull * (curLumN - r)) * (1.0f - 0.004f * neutMask);
+                            g = g + pull * (curLumN - g);
+                            b = (b + pull * (curLumN - b)) * (1.0f + 0.008f * neutMask);
+                        }
                     }
                 } else if (cd > 0.0f && mappedLum > 0.015f && mappedLum < 0.90f) {
                     // Default: Sony A6000 (BIONZ X Standard) Color Science:

@@ -59,10 +59,13 @@ public final class UltraRawProcessor {
     public static final int COLOR_PROFILE_CLASSIC_CHROME = 1;
     public static final int COLOR_PROFILE_RICH_WARM      = 2;
     public static final int COLOR_PROFILE_MONOCHROME     = 3;
+    public static final int COLOR_PROFILE_A6000_VIVID    = 4;
 
     public static int colorProfileFromPreference(String prefValue) {
         if (prefValue == null) return COLOR_PROFILE_SONY_STANDARD;
         switch (prefValue) {
+            case "a6000_vivid":
+                return COLOR_PROFILE_A6000_VIVID;
             case "classic_chrome":
                 return COLOR_PROFILE_CLASSIC_CHROME;
             case "rich_warm":
