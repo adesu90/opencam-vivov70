@@ -47,6 +47,9 @@ static constexpr uint32_t kSpvRlRadialVStep[] =
 static constexpr uint32_t kSpvRlFinalClamp[] =
 #include "rl_final_clamp_spv.inc"
 ;
+static constexpr uint32_t kSpvToneMap[] =
+#include "tone_map_spv.inc"
+;
 
 // std140 UBO matching sr2x_ewa.comp / lanczos2_h.comp / lanczos2_v.comp
 struct alignas(16) GpuSrParams {
@@ -120,6 +123,48 @@ struct GpuRlPushConstants {
     float strength;
 };
 static_assert(sizeof(GpuRlPushConstants) == 56, "GpuRlPushConstants size mismatch");
+
+// std140 UBO matching tone_map.comp
+struct alignas(16) GpuToneParams {
+    int32_t W;
+    int32_t H;
+    int32_t w2;
+    int32_t h2;
+
+    int32_t w3;
+    int32_t h3;
+    int32_t w4;
+    int32_t h4;
+
+    int32_t w5;
+    int32_t h5;
+    int32_t off2;
+    int32_t off3;
+
+    int32_t off4;
+    int32_t off5;
+    int32_t colorProfile;
+    int32_t useNightChroma;
+
+    float ft;
+    float lc;
+    float gd;
+    float cd;
+
+    float comp;
+    float effectiveShadowLiftEv;
+    float chromaCeiling;
+    float chromaMaxBlend;
+};
+static_assert(sizeof(GpuToneParams) == 96, "GpuToneParams must match std140 layout");
+
+struct GpuToneStripPC {
+    int32_t stripY0;
+    int32_t stripRows;
+    int32_t haloY0;
+    int32_t haloRows;
+};
+static_assert(sizeof(GpuToneStripPC) == 16, "GpuToneStripPC size mismatch");
 
 constexpr uint64_t kFenceTimeoutNs = 3000000000ULL; // 3.0s safety timeout per GPU submit
 
@@ -262,6 +307,7 @@ public:
     const ComputeStage& stageRlRadialVRatio() const { return rlRadialVRatio_; }
     const ComputeStage& stageRlRadialVStep() const { return rlRadialVStep_; }
     const ComputeStage& stageRlFinalClamp() const { return rlFinalClamp_; }
+    const ComputeStage& stageToneMap() const { return toneMap_; }
 
     bool allocateBufferLocked(
             VkDeviceSize size,
@@ -780,6 +826,12 @@ private:
             VK_LOGE("Failed to build rl_final_clamp Vulkan compute pipeline");
             return false;
         }
+        if (!createStage(kSpvToneMap, sizeof(kSpvToneMap),
+                {UBO, SSBO, SSBO, SSBO, SSBO, SSBO, SSBO},
+                sizeof(GpuToneStripPC), toneMap_)) {
+            VK_LOGE("Failed to build tone_map Vulkan compute pipeline");
+            return false;
+        }
 
         VK_LOGI("Vulkan Compute Engine ready: GPU=%s api=%u.%u.%u maxSSBO=%uMB qFamily=%u",
                 deviceName_.c_str(),
@@ -801,6 +853,7 @@ private:
             destroyStage(rlRadialVRatio_);
             destroyStage(rlRadialVStep_);
             destroyStage(rlFinalClamp_);
+            destroyStage(toneMap_);
             if (pipelineCache_ != VK_NULL_HANDLE && vk_.destroyPipelineCache) {
                 vk_.destroyPipelineCache(device_, pipelineCache_, nullptr);
                 pipelineCache_ = VK_NULL_HANDLE;
@@ -850,6 +903,7 @@ private:
     ComputeStage rlRadialVRatio_{};
     ComputeStage rlRadialVStep_{};
     ComputeStage rlFinalClamp_{};
+    ComputeStage toneMap_{};
 
     bool ready_ = false;
     bool initFailed_ = false;
@@ -1619,6 +1673,245 @@ bool tryGpuRestoreOpticalEdgeAcuity(
     return true;
 }
 
+bool tryGpuApplyToneMapAndColorScience(
+        const std::vector<float>& srgbLin,
+        const std::vector<float>& logLuma,
+        const std::vector<float>& fineBlur,
+        const std::vector<float>& l2, int w2, int h2,
+        const std::vector<float>& l3, int w3, int h3,
+        const std::vector<float>& l4, int w4, int h4,
+        const std::vector<float>& l5, int w5, int h5,
+        const std::vector<float>& chromaCr,
+        const std::vector<float>& chromaCb,
+        int width,
+        int height,
+        int colorProfile,
+        bool useNightChroma,
+        float ft,
+        float lc,
+        float gd,
+        float cd,
+        float comp,
+        float effectiveShadowLiftEv,
+        float chromaCeiling,
+        float chromaMaxBlend,
+        std::vector<uint32_t>& outArgb8888) {
+    if (width <= 0 || height <= 0) return false;
+    const size_t N = static_cast<size_t>(width) * height;
+    if (srgbLin.size() < N * 3 || logLuma.size() < N || fineBlur.size() < N
+            || chromaCr.size() < N || chromaCb.size() < N) {
+        return false;
+    }
+
+    auto& eng = VulkanComputeEngine::instance();
+    std::lock_guard<std::mutex> lock(eng.mutex());
+    if (!eng.ensureInitializedLocked()) {
+        return false;
+    }
+    ScopedTeardownGuard teardownGuard(eng);
+
+    // Strip height = 512 rows (+2 halo rows max) -> ~24 MB srgbLin strip, ~44 MB total peak VRAM!
+    const int stripMaxRows = std::min(height, 512);
+    const int haloMaxRows = std::min(height, stripMaxRows + 2);
+    const VkDeviceSize uboBytes = sizeof(GpuToneParams);
+    const VkDeviceSize srgbStripBytes = static_cast<VkDeviceSize>(width) * haloMaxRows * 3 * sizeof(float);
+    const VkDeviceSize scalarStripBytes = static_cast<VkDeviceSize>(width) * stripMaxRows * sizeof(float);
+    const VkDeviceSize chromaStripBytes = static_cast<VkDeviceSize>(width) * haloMaxRows * 2 * sizeof(float);
+    const VkDeviceSize outStripBytes = static_cast<VkDeviceSize>(width) * stripMaxRows * sizeof(uint32_t);
+
+    // Pack coarse pyramid levels (l2, l3, l4, l5) into one tiny flat float buffer (~3.5 MB at 12.6MP)
+    const int off2 = 0;
+    const int off3 = off2 + static_cast<int>(l2.size());
+    const int off4 = off3 + static_cast<int>(l3.size());
+    const int off5 = off4 + static_cast<int>(l4.size());
+    const size_t totalPyrFloats = std::max<size_t>(1, static_cast<size_t>(off5) + l5.size());
+    const VkDeviceSize pyrBytes = static_cast<VkDeviceSize>(totalPyrFloats) * sizeof(float);
+
+    if (srgbStripBytes > eng.limits().maxStorageBufferRange
+            || pyrBytes > eng.limits().maxStorageBufferRange) {
+        return false;
+    }
+
+    ScopedGpuBuffer uboBuf(eng), srgbBuf(eng), logBuf(eng), fineBuf(eng), pyrBuf(eng), chromaBuf(eng), outBuf(eng);
+    if (!eng.allocateBufferLocked(uboBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, uboBuf.buf)
+            || !eng.allocateBufferLocked(srgbStripBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, srgbBuf.buf)
+            || !eng.allocateBufferLocked(scalarStripBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, logBuf.buf)
+            || !eng.allocateBufferLocked(scalarStripBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, fineBuf.buf)
+            || !eng.allocateBufferLocked(pyrBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, pyrBuf.buf)
+            || !eng.allocateBufferLocked(chromaStripBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, chromaBuf.buf)
+            || !eng.allocateBufferLocked(outStripBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, outBuf.buf)) {
+        VK_LOGW("Failed to allocate Vulkan tone_map buffers; fallback to CPU");
+        return false;
+    }
+
+    GpuToneParams ubo{};
+    ubo.W = width;
+    ubo.H = height;
+    ubo.w2 = std::max(1, w2);
+    ubo.h2 = std::max(1, h2);
+    ubo.w3 = std::max(1, w3);
+    ubo.h3 = std::max(1, h3);
+    ubo.w4 = std::max(1, w4);
+    ubo.h4 = std::max(1, h4);
+    ubo.w5 = std::max(1, w5);
+    ubo.h5 = std::max(1, h5);
+    ubo.off2 = off2;
+    ubo.off3 = off3;
+    ubo.off4 = off4;
+    ubo.off5 = off5;
+    ubo.colorProfile = colorProfile;
+    ubo.useNightChroma = useNightChroma ? 1 : 0;
+    ubo.ft = ft;
+    ubo.lc = lc;
+    ubo.gd = gd;
+    ubo.cd = cd;
+    ubo.comp = comp;
+    ubo.effectiveShadowLiftEv = effectiveShadowLiftEv;
+    ubo.chromaCeiling = chromaCeiling;
+    ubo.chromaMaxBlend = chromaMaxBlend;
+    std::memcpy(uboBuf.buf.mapped, &ubo, sizeof(ubo));
+    eng.flushIfNeededLocked(uboBuf.buf);
+
+    // Upload coarse pyramid once
+    auto* pyrDst = static_cast<float*>(pyrBuf.buf.mapped);
+    if (!l2.empty()) std::memcpy(pyrDst + off2, l2.data(), l2.size() * sizeof(float));
+    if (!l3.empty()) std::memcpy(pyrDst + off3, l3.data(), l3.size() * sizeof(float));
+    if (!l4.empty()) std::memcpy(pyrDst + off4, l4.data(), l4.size() * sizeof(float));
+    if (!l5.empty()) std::memcpy(pyrDst + off5, l5.data(), l5.size() * sizeof(float));
+    eng.flushIfNeededLocked(pyrBuf.buf);
+
+    ScopedDescriptorPool dpool(eng);
+    VkDescriptorPoolSize poolSizes[2] = {
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6}
+    };
+    VkDescriptorPoolCreateInfo dpci{};
+    dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    dpci.maxSets = 1;
+    dpci.poolSizeCount = 2;
+    dpci.pPoolSizes = poolSizes;
+    if (eng.vk().createDescriptorPool(eng.device(), &dpci, nullptr, &dpool.pool) != VK_SUCCESS) {
+        return false;
+    }
+
+    VkDescriptorSetLayout layout = eng.stageToneMap().setLayout;
+    VkDescriptorSet dset = VK_NULL_HANDLE;
+    VkDescriptorSetAllocateInfo dsai{};
+    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    dsai.descriptorPool = dpool.pool;
+    dsai.descriptorSetCount = 1;
+    dsai.pSetLayouts = &layout;
+    if (eng.vk().allocateDescriptorSets(eng.device(), &dsai, &dset) != VK_SUCCESS) {
+        return false;
+    }
+
+    const VkDescriptorType UBO = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    const VkDescriptorType SSBO = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writeBufferDescriptors(eng.vk(), eng.device(), dset, {
+        {UBO,  &uboBuf.buf},
+        {SSBO, &srgbBuf.buf},
+        {SSBO, &logBuf.buf},
+        {SSBO, &fineBuf.buf},
+        {SSBO, &pyrBuf.buf},
+        {SSBO, &chromaBuf.buf},
+        {SSBO, &outBuf.buf}
+    });
+
+    ScopedCommandBuffer cmdWrap(eng);
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cbai.commandPool = eng.commandPool();
+    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbai.commandBufferCount = 1;
+    if (eng.vk().allocateCommandBuffers(eng.device(), &cbai, &cmdWrap.cmd) != VK_SUCCESS) {
+        return false;
+    }
+
+    ScopedFence fenceWrap(eng);
+    VkFenceCreateInfo fci{};
+    fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    if (eng.vk().createFence(eng.device(), &fci, nullptr, &fenceWrap.fence) != VK_SUCCESS) {
+        return false;
+    }
+
+    outArgb8888.resize(N);
+    const auto& vk = eng.vk();
+    const uint32_t gx = divCeil(static_cast<uint32_t>(width), 16u);
+
+    for (int stripY0 = 0; stripY0 < height; stripY0 += stripMaxRows) {
+        const int stripRows = std::min(stripMaxRows, height - stripY0);
+        const int haloY0 = std::max(0, stripY0 - 1);
+        const int haloY1 = std::min(height, stripY0 + stripRows + 1);
+        const int haloRows = haloY1 - haloY0;
+
+        // Upload strip inputs
+        const size_t srgbCount = static_cast<size_t>(width) * haloRows * 3;
+        std::memcpy(srgbBuf.buf.mapped,
+                srgbLin.data() + static_cast<size_t>(haloY0) * width * 3,
+                srgbCount * sizeof(float));
+        eng.flushIfNeededLocked(srgbBuf.buf);
+
+        const size_t stripPixels = static_cast<size_t>(width) * stripRows;
+        std::memcpy(logBuf.buf.mapped,
+                logLuma.data() + static_cast<size_t>(stripY0) * width,
+                stripPixels * sizeof(float));
+        eng.flushIfNeededLocked(logBuf.buf);
+
+        std::memcpy(fineBuf.buf.mapped,
+                fineBlur.data() + static_cast<size_t>(stripY0) * width,
+                stripPixels * sizeof(float));
+        eng.flushIfNeededLocked(fineBuf.buf);
+
+        // Interleave Cr/Cb into vec2 for coalesced GPU memory reads
+        auto* chromaDst = static_cast<float*>(chromaBuf.buf.mapped);
+        const size_t haloPixels = static_cast<size_t>(width) * haloRows;
+        const size_t haloOffset = static_cast<size_t>(haloY0) * width;
+        const float* crSrc = chromaCr.data() + haloOffset;
+        const float* cbSrc = chromaCb.data() + haloOffset;
+        for (size_t i = 0; i < haloPixels; ++i) {
+            chromaDst[i * 2 + 0] = crSrc[i];
+            chromaDst[i * 2 + 1] = cbSrc[i];
+        }
+        eng.flushIfNeededLocked(chromaBuf.buf);
+
+        if (vk.resetCommandBuffer(cmdWrap.cmd, 0) != VK_SUCCESS) {
+            return false;
+        }
+        VkCommandBufferBeginInfo cbbi{};
+        cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vk.beginCommandBuffer(cmdWrap.cmd, &cbbi) != VK_SUCCESS) {
+            return false;
+        }
+
+        GpuToneStripPC pc{stripY0, stripRows, haloY0, haloRows};
+        vk.cmdBindPipeline(cmdWrap.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, eng.stageToneMap().pipeline);
+        vk.cmdBindDescriptorSets(cmdWrap.cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                eng.stageToneMap().pipelineLayout, 0, 1, &dset, 0, nullptr);
+        vk.cmdPushConstants(cmdWrap.cmd, eng.stageToneMap().pipelineLayout,
+                VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vk.cmdDispatch(cmdWrap.cmd, gx, divCeil(static_cast<uint32_t>(stripRows), 8u), 1u);
+
+        emitComputeBarrier(vk, cmdWrap.cmd,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+
+        if (vk.endCommandBuffer(cmdWrap.cmd) != VK_SUCCESS) {
+            return false;
+        }
+        if (!eng.submitAndWaitLocked(cmdWrap.cmd, fenceWrap.fence)) {
+            return false;
+        }
+
+        eng.invalidateIfNeededLocked(outBuf.buf);
+        std::memcpy(outArgb8888.data() + static_cast<size_t>(stripY0) * width,
+                outBuf.buf.mapped,
+                stripPixels * sizeof(uint32_t));
+    }
+
+    return true;
+}
+
 } // namespace ultraraw
 
 #else // Non-Android host builds or Vulkan disabled: clean CPU fallback stubs
@@ -1652,6 +1945,32 @@ bool tryGpuRestoreOpticalEdgeAcuity(
         const UltraRawMetadata& /*meta*/,
         const PipelineConfig& /*cfg*/,
         std::vector<float>& /*outScaleY*/) {
+    return false;
+}
+
+bool tryGpuApplyToneMapAndColorScience(
+        const std::vector<float>& /*srgbLin*/,
+        const std::vector<float>& /*logLuma*/,
+        const std::vector<float>& /*fineBlur*/,
+        const std::vector<float>& /*l2*/, int /*w2*/, int /*h2*/,
+        const std::vector<float>& /*l3*/, int /*w3*/, int /*h3*/,
+        const std::vector<float>& /*l4*/, int /*w4*/, int /*h4*/,
+        const std::vector<float>& /*l5*/, int /*w5*/, int /*h5*/,
+        const std::vector<float>& /*chromaCr*/,
+        const std::vector<float>& /*chromaCb*/,
+        int /*width*/,
+        int /*height*/,
+        int /*colorProfile*/,
+        bool /*useNightChroma*/,
+        float /*ft*/,
+        float /*lc*/,
+        float /*gd*/,
+        float /*cd*/,
+        float /*comp*/,
+        float /*effectiveShadowLiftEv*/,
+        float /*chromaCeiling*/,
+        float /*chromaMaxBlend*/,
+        std::vector<uint32_t>& /*outArgb8888*/) {
     return false;
 }
 

@@ -4501,7 +4501,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         if (MyDebug.LOG)
             Log.d(TAG, "checkDisableGUIIcons");
         boolean changed = false;
-        if (!supportsExposureButton()) {
+        if (!supportsExposureButton()
+                && preview != null && preview.getCameraController() != null && !preview.isOpeningCamera()) {
             View button = findViewById(R.id.exposure);
             changed = changed || (button.getVisibility() != View.GONE);
             button.setVisibility(View.GONE);

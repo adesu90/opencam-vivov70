@@ -1,0 +1,414 @@
+#version 450
+
+// Full Stage-6 Mirrorless Color Science & Tone Mapping on Vulkan 1.1 Compute GPU (Adreno 722):
+// - Shadow & High-ISO YCbCr Chroma Denoise
+// - Sony DRO Shadow Recovery + 3-Scale Edge-Preserving 3D Pop (fine + l2/l3 + l4/l5)
+// - Wide-Latitude Filmic S-Curve + Sony Standard / Vivid Brilliance S-Curve
+// - All 5 Film Simulation Profiles (Sony Standard, Sony Vivid, Classic Chrome, Rich Warm, Monochrome)
+// - AgX Soft Highlight Roll-off + Exact sRGB Gamma + ARGB8888 Pack
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(std140, binding = 0) uniform ToneParams {
+    int W;
+    int H;
+    int w2;
+    int h2;
+
+    int w3;
+    int h3;
+    int w4;
+    int h4;
+
+    int w5;
+    int h5;
+    int off2;
+    int off3;
+
+    int off4;
+    int off5;
+    int colorProfile;
+    int useNightChroma;
+
+    float ft;
+    float lc;
+    float gd;
+    float cd;
+
+    float comp;
+    float effectiveShadowLiftEv;
+    float chromaCeiling;
+    float chromaMaxBlend;
+} u;
+
+layout(push_constant) uniform StripPC {
+    int stripY0;     // global y of first output row in this strip
+    int stripRows;   // number of output rows in this strip
+    int haloY0;      // global y of first row in halo-padded buffers (srgbLin, chromaCrCb)
+    int haloRows;    // total rows in halo-padded buffers
+} pc;
+
+layout(std430, binding = 1) readonly buffer SrgbLinBuf {
+    float srgbLin[];
+};
+
+layout(std430, binding = 2) readonly buffer LogLumaBuf {
+    float logLuma[];
+};
+
+layout(std430, binding = 3) readonly buffer FineBlurBuf {
+    float fineBlur[];
+};
+
+layout(std430, binding = 4) readonly buffer PyrBuf {
+    float pyr[];
+};
+
+layout(std430, binding = 5) readonly buffer ChromaBuf {
+    vec2 chromaCrCb[];
+};
+
+layout(std430, binding = 6) writeonly buffer OutArgbBuf {
+    uint outArgb[];
+};
+
+const int COLOR_PROFILE_SONY_STANDARD  = 0;
+const int COLOR_PROFILE_CLASSIC_CHROME = 1;
+const int COLOR_PROFILE_RICH_WARM      = 2;
+const int COLOR_PROFILE_MONOCHROME     = 3;
+const int COLOR_PROFILE_A6000_VIVID    = 4;
+
+float smoothstep01(float edge0, float edge1, float x) {
+    float t = clamp((x - edge0) / max(1e-6, edge1 - edge0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+float samplePyrBilinear(int baseOff, int w, int h, float fx, float fy) {
+    float cx = clamp(fx, 0.0, float(w - 1));
+    float cy = clamp(fy, 0.0, float(h - 1));
+    int x0 = int(floor(cx));
+    int y0 = int(floor(cy));
+    int x1 = min(w - 1, x0 + 1);
+    int y1 = min(h - 1, y0 + 1);
+    float tx = cx - float(x0);
+    float ty = cy - float(y0);
+    float p00 = pyr[baseOff + y0 * w + x0];
+    float p10 = pyr[baseOff + y0 * w + x1];
+    float p01 = pyr[baseOff + y1 * w + x0];
+    float p11 = pyr[baseOff + y1 * w + x1];
+    return mix(mix(p00, p10, tx), mix(p01, p11, tx), ty);
+}
+
+float filmicTonemapWide(float x, float compression) {
+    if (x <= 0.0) return 0.0;
+    float toe = x * (x + 0.012) / (x + 0.022);
+    const float a = 2.51;
+    const float b = 0.020;
+    const float c = 2.38;
+    const float d = 0.50;
+    const float e = 0.14;
+    float s = toe * (1.26 - 0.18 * compression);
+    float y = (s * (a * s + b)) / (s * (c * s + d) + e);
+    return clamp(y, 0.0, 1.0);
+}
+
+uint linearToSrgb8(float v) {
+    float c = clamp(v, 0.0, 1.0);
+    float s = (c <= 0.0031308) ? (12.92 * c) : (1.055 * pow(c, 1.0 / 2.4) - 0.055);
+    return uint(clamp(s * 255.0 + 0.5, 0.0, 255.0));
+}
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int ly = int(gl_GlobalInvocationID.y);
+    if (x >= u.W || ly >= pc.stripRows) {
+        return;
+    }
+
+    int y = pc.stripY0 + ly;
+    int hy = y - pc.haloY0;
+    int stripIdx = ly * u.W + x;
+    int haloIdx = hy * u.W + x;
+
+    int rgbIdx = haloIdx * 3;
+    float r = srgbLin[rgbIdx + 0];
+    float g = srgbLin[rgbIdx + 1];
+    float b = srgbLin[rgbIdx + 2];
+    float lum = max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
+
+    // 1. Clean chroma noise (deep shadows at base ISO; shadows + midtones at high ISO night)
+    if (lum < u.chromaCeiling) {
+        vec2 curC = chromaCrCb[haloIdx];
+        vec2 avgC;
+        if (u.useNightChroma != 0) {
+            avgC = curC;
+        } else {
+            int xm1 = max(0, x - 1);
+            int xp1 = min(u.W - 1, x + 1);
+            int hym1 = max(0, hy - 1);
+            int hyp1 = min(pc.haloRows - 1, hy + 1);
+            avgC = 0.2 * (curC
+                    + chromaCrCb[hym1 * u.W + x]
+                    + chromaCrCb[hyp1 * u.W + x]
+                    + chromaCrCb[hy * u.W + xm1]
+                    + chromaCrCb[hy * u.W + xp1]);
+        }
+        float rawCr = r - lum;
+        float rawCb = b - lum;
+        float blend = (u.chromaCeiling - lum) / max(1e-5, u.chromaCeiling);
+        float newCr = rawCr + blend * u.chromaMaxBlend * (avgC.x - rawCr);
+        float newCb = rawCb + blend * u.chromaMaxBlend * (avgC.y - rawCb);
+        r = max(0.0, lum + newCr);
+        b = max(0.0, lum + newCb);
+        g = max(0.0, (lum - 0.2126 * r - 0.0722 * b) / 0.7152);
+    }
+
+    // 2. 3-scale edge-preserving local contrast + Sony DRO shadow recovery
+    float shadowGate = lum / (lum + 0.012);
+    float hlGate = 1.0 / (1.0 + 0.35 * max(0.0, lum - 1.0));
+    float scaleGate = shadowGate * hlGate;
+
+    float totalLogBoost = 0.0;
+    if (u.effectiveShadowLiftEv > 0.0) {
+        float shadowMask = (1.0 - smoothstep01(0.02, 0.26, lum))
+                         * smoothstep01(0.0005, 0.010, lum);
+        totalLogBoost += u.effectiveShadowLiftEv * shadowMask;
+    }
+    float logL = logLuma[stripIdx];
+    if (u.ft > 0.0) {
+        float fineDetail = logL - fineBlur[stripIdx];
+        float mag = abs(fineDetail);
+        float texGate = mag / (mag + 0.025);
+        totalLogBoost += clamp(fineDetail * u.ft * texGate * scaleGate, -0.22, 0.22);
+    }
+    if (u.lc > 0.0) {
+        float fx2 = (float(x) + 0.5) * 0.25 - 0.5;
+        float fy2 = (float(y) + 0.5) * 0.25 - 0.5;
+        float fx3 = (float(x) + 0.5) * 0.125 - 0.5;
+        float fy3 = (float(y) + 0.5) * 0.125 - 0.5;
+        float base2 = samplePyrBilinear(u.off2, u.w2, u.h2, fx2, fy2);
+        float base3 = samplePyrBilinear(u.off3, u.w3, u.h3, fx3, fy3);
+        float midDetail = logL - (0.55 * base2 + 0.45 * base3);
+        totalLogBoost += clamp(midDetail * u.lc * scaleGate, -0.28, 0.28);
+    }
+    if (u.gd > 0.0 && u.w5 >= 2 && u.h5 >= 2) {
+        float fx4 = (float(x) + 0.5) * 0.0625 - 0.5;
+        float fy4 = (float(y) + 0.5) * 0.0625 - 0.5;
+        float fx5 = (float(x) + 0.5) * 0.03125 - 0.5;
+        float fy5 = (float(y) + 0.5) * 0.03125 - 0.5;
+        float base4 = samplePyrBilinear(u.off4, u.w4, u.h4, fx4, fy4);
+        float base5 = samplePyrBilinear(u.off5, u.w5, u.h5, fx5, fy5);
+        float depthDiff = logL - 0.5 * (base4 + base5);
+        totalLogBoost += clamp(depthDiff * u.gd * scaleGate, -0.14, 0.14);
+    }
+    if (totalLogBoost != 0.0) {
+        float boost = exp2(totalLogBoost);
+        r *= boost;
+        g *= boost;
+        b *= boost;
+    }
+
+    // 3. Wide-latitude luminance-preserving filmic highlight roll-off
+    float lumBoosted = max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
+    float mappedLum = filmicTonemapWide(lumBoosted, u.comp);
+    if (u.colorProfile == COLOR_PROFILE_SONY_STANDARD) {
+        float brillMask = smoothstep01(0.14, 0.42, mappedLum)
+                        * (1.0 - smoothstep01(0.68, 0.92, mappedLum));
+        float deepAnchor = 1.0 - smoothstep01(0.01, 0.11, mappedLum);
+        mappedLum = clamp(mappedLum * (1.0 + 0.055 * brillMask - 0.035 * deepAnchor), 0.0, 1.0);
+    } else if (u.colorProfile == COLOR_PROFILE_A6000_VIVID) {
+        float brillMask = smoothstep01(0.12, 0.40, mappedLum)
+                        * (1.0 - smoothstep01(0.70, 0.93, mappedLum));
+        float deepAnchor = 1.0 - smoothstep01(0.01, 0.14, mappedLum);
+        mappedLum = clamp(mappedLum * (1.0 + 0.072 * brillMask - 0.062 * deepAnchor), 0.0, 1.0);
+    }
+    float lumRatio = mappedLum / lumBoosted;
+    r *= lumRatio;
+    g *= lumRatio;
+    b *= lumRatio;
+
+    // 4. Film Simulation / Color Science Profile (in linear space before sRGB)
+    if (u.colorProfile == COLOR_PROFILE_MONOCHROME) {
+        float monoRaw = max(0.0, 0.36 * r + 0.56 * g + 0.08 * b);
+        float mono = clamp(
+                monoRaw * (0.94 + 0.14 * smoothstep01(0.18, 0.72, monoRaw))
+                - 0.008 * (1.0 - smoothstep01(0.0, 0.12, monoRaw)),
+                0.0, 1.0);
+        r = mono;
+        g = mono;
+        b = mono;
+    } else if (u.colorProfile == COLOR_PROFILE_CLASSIC_CHROME) {
+        if (mappedLum > 0.015 && mappedLum < 0.92) {
+            float maxC = max(r, max(g, b));
+            float minC = min(r, min(g, b));
+            float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+            if (sat > 0.05) {
+                if (b > r && b > g) {
+                    float blueDom = min(1.0, (b - max(r, g)) / max(1e-4, b));
+                    float skyMask = smoothstep01(0.08, 0.40, mappedLum) * blueDom;
+                    r *= (1.0 - 0.07 * skyMask);
+                    g *= (1.0 + 0.02 * skyMask);
+                    b *= (1.0 - 0.02 * skyMask);
+                } else if (g > r && g > b) {
+                    float greenDom = min(1.0, (g - max(r, b)) / max(1e-4, g));
+                    float folMask = smoothstep01(0.03, 0.30, mappedLum) * greenDom;
+                    float desatG = 0.24 * folMask;
+                    r = mix(r, mappedLum, desatG);
+                    g = mix(g, mappedLum, desatG);
+                    b = mix(b, mappedLum, desatG);
+                } else if (r > g && r > b) {
+                    float redDom = min(1.0, (r - g) / max(1e-4, r));
+                    float redMask = smoothstep01(0.16, 0.55, redDom)
+                                  * (1.0 - smoothstep01(0.65, 0.88, mappedLum));
+                    r *= (1.0 + 0.055 * redMask);
+                    g *= (1.0 - 0.025 * redMask);
+                    b *= (1.0 - 0.020 * redMask);
+                }
+            }
+            float curLum = max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
+            r = max(0.0, curLum + (r - curLum) * 0.88);
+            g = max(0.0, curLum + (g - curLum) * 0.88);
+            b = max(0.0, curLum + (b - curLum) * 0.88);
+        }
+        float shPunch = 1.0 - 0.06 * (1.0 - smoothstep01(0.02, 0.16, mappedLum));
+        r *= shPunch;
+        g *= shPunch;
+        b *= shPunch;
+    } else if (u.colorProfile == COLOR_PROFILE_RICH_WARM) {
+        float warmMask = smoothstep01(0.04, 0.55, mappedLum);
+        r *= (1.0 + 0.045 * warmMask);
+        g *= (1.0 + 0.012 * warmMask);
+        b *= (1.0 - 0.045 * warmMask);
+        if (u.cd > 0.0 && mappedLum > 0.015 && mappedLum < 0.90) {
+            float maxC = max(r, max(g, b));
+            float minC = min(r, min(g, b));
+            float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+            float midMask = smoothstep01(0.02, 0.16, mappedLum)
+                          * (1.0 - smoothstep01(0.62, 0.88, mappedLum));
+            float vib = (u.cd * 0.82) * midMask * (1.0 - 0.50 * sat);
+            float curLum = max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
+            r = max(0.0, curLum + (r - curLum) * (1.0 + vib));
+            g = max(0.0, curLum + (g - curLum) * (1.0 + vib));
+            b = max(0.0, curLum + (b - curLum) * (1.0 + vib));
+        }
+    } else if (u.colorProfile == COLOR_PROFILE_A6000_VIVID) {
+        if (mappedLum > 0.012 && mappedLum < 0.92) {
+            float maxC = max(r, max(g, b));
+            float minC = min(r, min(g, b));
+            float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+            if (sat > 0.05) {
+                if (b > r && b > g) {
+                    float blueDom = min(1.0, (b - max(r, g)) / max(1e-4, b));
+                    float skyMask = smoothstep01(0.06, 0.34, mappedLum) * blueDom;
+                    float skyDensity = 1.0 - 0.082 * skyMask;
+                    r *= skyDensity * (1.0 - 0.025 * skyMask);
+                    g *= skyDensity;
+                    b *= (skyDensity + 0.072 * skyMask);
+                } else if (g > r && g > b) {
+                    float greenDom = min(1.0, (g - max(r, b)) / max(1e-4, g));
+                    float folMask = smoothstep01(0.025, 0.24, mappedLum) * greenDom;
+                    float yellowWarmth = min(1.0, r / max(1e-4, g));
+                    float rShift = (yellowWarmth > 0.78) ? 0.015 : -0.042;
+                    r = max(0.0, r * (1.0 + rShift * folMask));
+                    g *= (1.0 + 0.052 * folMask);
+                    b *= (1.0 - 0.014 * folMask);
+                } else if (r > g) {
+                    if (b >= g * 0.88) {
+                        float magDom = min(1.0, (min(r, b) - g) / max(1e-4, maxC));
+                        float pinkMask = smoothstep01(0.04, 0.35, magDom + 0.25 * sat)
+                                       * (1.0 - smoothstep01(0.68, 0.90, mappedLum));
+                        r *= (1.0 + 0.060 * pinkMask);
+                        g *= (1.0 - 0.022 * pinkMask);
+                        b *= (1.0 + 0.052 * pinkMask);
+                    } else {
+                        float redDom = min(1.0, (r - g) / max(1e-4, r));
+                        float redMask = smoothstep01(0.18, 0.52, redDom)
+                                      * (1.0 - smoothstep01(0.66, 0.89, mappedLum));
+                        r *= (1.0 + 0.058 * redMask);
+                        g *= (1.0 - 0.018 * redMask);
+                        b *= (1.0 - 0.012 * redMask);
+                    }
+                }
+            }
+            float midMask = smoothstep01(0.018, 0.14, mappedLum)
+                          * (1.0 - smoothstep01(0.64, 0.90, mappedLum));
+            float baseCd = max(u.cd, 0.16);
+            float vib = (baseCd * 1.38) * midMask * (1.0 - 0.48 * sat);
+            float satScale = 1.0 + vib;
+            float curLum = max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
+            float density = 1.0 - 0.028 * sat * midMask;
+            r = max(0.0, (curLum + (r - curLum) * satScale) * density);
+            g = max(0.0, (curLum + (g - curLum) * satScale) * density);
+            b = max(0.0, (curLum + (b - curLum) * satScale) * density);
+            if (sat < 0.16 && mappedLum > 0.25) {
+                float neutMask = (1.0 - smoothstep01(0.05, 0.16, sat))
+                               * smoothstep01(0.25, 0.62, mappedLum);
+                float curLumN = max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
+                float pull = 0.36 * neutMask;
+                r = mix(r, curLumN, pull) * (1.0 - 0.004 * neutMask);
+                g = mix(g, curLumN, pull);
+                b = mix(b, curLumN, pull) * (1.0 + 0.008 * neutMask);
+            }
+        }
+    } else if (u.cd > 0.0 && mappedLum > 0.015 && mappedLum < 0.90) {
+        float maxC = max(r, max(g, b));
+        float minC = min(r, min(g, b));
+        float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+        if (sat > 0.06) {
+            if (b > r && b > g) {
+                float blueDom = min(1.0, (b - max(r, g)) / max(1e-4, b));
+                float skyMask = smoothstep01(0.08, 0.35, mappedLum) * blueDom;
+                float skyDensity = 1.0 - 0.055 * skyMask;
+                r *= skyDensity;
+                g *= skyDensity;
+                b *= (skyDensity + 0.045 * skyMask);
+            } else if (g > r && g > b) {
+                float greenDom = min(1.0, (g - max(r, b)) / max(1e-4, g));
+                float folMask = smoothstep01(0.03, 0.25, mappedLum) * greenDom;
+                r = max(0.0, r * (1.0 - 0.045 * folMask));
+                g *= (1.0 + 0.035 * folMask);
+                b *= (1.0 + 0.012 * folMask);
+            } else if (r > g && r > b) {
+                float redDom = min(1.0, (r - g) / max(1e-4, r));
+                float redMask = smoothstep01(0.18, 0.55, redDom)
+                              * (1.0 - smoothstep01(0.65, 0.88, mappedLum));
+                r *= (1.0 + 0.040 * redMask);
+                g *= (1.0 - 0.015 * redMask);
+            }
+        }
+        float midMask = smoothstep01(0.02, 0.14, mappedLum)
+                      * (1.0 - smoothstep01(0.62, 0.88, mappedLum));
+        float vib = u.cd * midMask * (1.0 - 0.55 * sat);
+        float satScale = 1.0 + vib;
+        float curLum = max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
+        r = max(0.0, curLum + (r - curLum) * satScale);
+        g = max(0.0, curLum + (g - curLum) * satScale);
+        b = max(0.0, curLum + (b - curLum) * satScale);
+        if (sat < 0.14 && mappedLum > 0.30) {
+            float neutMask = (1.0 - smoothstep01(0.05, 0.14, sat))
+                           * smoothstep01(0.30, 0.65, mappedLum);
+            float curLumN = max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
+            float pull = 0.28 * neutMask;
+            r = mix(r, curLumN, pull);
+            g = mix(g, curLumN, pull);
+            b = mix(b, curLumN, pull);
+        }
+    }
+
+    // 5. AgX-style soft highlight desaturation near white
+    if (u.colorProfile != COLOR_PROFILE_MONOCHROME) {
+        float maxC = max(r, max(g, b));
+        if (maxC > 0.78) {
+            float t = min(1.0, (maxC - 0.78) / 0.55);
+            float desat = t * t * 0.50;
+            r = mix(r, mappedLum, desat);
+            g = mix(g, mappedLum, desat);
+            b = mix(b, mappedLum, desat);
+        }
+    }
+
+    uint r8 = linearToSrgb8(r);
+    uint g8 = linearToSrgb8(g);
+    uint b8 = linearToSrgb8(b);
+    outArgb[stripIdx] = 0xFF000000u | (r8 << 16) | (g8 << 8) | b8;
+}

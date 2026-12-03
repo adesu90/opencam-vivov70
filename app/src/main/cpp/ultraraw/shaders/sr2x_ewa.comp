@@ -147,7 +147,7 @@ vec4 sampleLsc4(int x, int y) {
     vec4 g11 = vec4(lscMap[i11], lscMap[i11 + 1], lscMap[i11 + 2], lscMap[i11 + 3]);
 
     vec4 v = mix(mix(g00, g10, fx), mix(g01, g11, fx), fy);
-    return clamp(v, vec4(0.5), vec4(4.0));
+    return clamp(v, vec4(0.5), vec4(12.0));
 }
 
 vec3 sampleMotionBilinear(int motionOffset, int x, int y) {

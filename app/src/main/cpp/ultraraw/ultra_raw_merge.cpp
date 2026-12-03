@@ -55,7 +55,7 @@ inline float sampleLscFast(
 
     const float top = g00 + fx * (g10 - g00);
     const float bot = g01 + fx * (g11 - g01);
-    return std::max(0.5f, std::min(4.0f, top + fy * (bot - top)));
+    return std::max(0.5f, std::min(12.0f, top + fy * (bot - top)));
 }
 
 // Bilinearly interpolate tile motion vector & confidence at full-res pixel (x, y)

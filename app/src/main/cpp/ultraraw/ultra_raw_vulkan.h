@@ -47,6 +47,33 @@ bool tryGpuRestoreOpticalEdgeAcuity(
         const PipelineConfig& cfg,
         std::vector<float>& outScaleY);
 
+// GPU-accelerated strip-based Stage-6 Color Science & Tone Mapping (Adreno 722 Vulkan 1.1):
+// Runs 3-scale 3D pop, shadow/night chroma denoise, filmic S-curve, all 5 film profiles,
+// AgX highlight roll-off, and sRGB ARGB8888 packing in parallel compute workgroups.
+bool tryGpuApplyToneMapAndColorScience(
+        const std::vector<float>& srgbLin,
+        const std::vector<float>& logLuma,
+        const std::vector<float>& fineBlur,
+        const std::vector<float>& l2, int w2, int h2,
+        const std::vector<float>& l3, int w3, int h3,
+        const std::vector<float>& l4, int w4, int h4,
+        const std::vector<float>& l5, int w5, int h5,
+        const std::vector<float>& chromaCr,
+        const std::vector<float>& chromaCb,
+        int width,
+        int height,
+        int colorProfile,
+        bool useNightChroma,
+        float ft,
+        float lc,
+        float gd,
+        float cd,
+        float comp,
+        float effectiveShadowLiftEv,
+        float chromaCeiling,
+        float chromaMaxBlend,
+        std::vector<uint32_t>& outArgb8888);
+
 } // namespace ultraraw
 
 #endif // ULTRA_RAW_VULKAN_H

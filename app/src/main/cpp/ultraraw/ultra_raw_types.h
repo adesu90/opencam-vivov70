@@ -73,6 +73,7 @@ struct StageTimingsMs {
     float caShiftPxB = 0.0f;
     bool srUsedGpu = false;
     bool rlUsedGpu = false;
+    bool toneUsedGpu = false;
 };
 
 struct PipelineConfig {
@@ -257,7 +258,8 @@ void applyColorScienceAndToneMap(
         const std::vector<float>& rgbLinear,
         const UltraRawMetadata& meta,
         const PipelineConfig& cfg,
-        std::vector<uint32_t>& outArgb8888);
+        std::vector<uint32_t>& outArgb8888,
+        bool* outUsedGpu = nullptr);
 
 // Export 12-frame merged, super-resolved, CA/RL-corrected linear RGB as a 16-bit Linear DNG (DNG 1.4)
 bool writeLinearDng16(

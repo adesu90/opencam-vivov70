@@ -430,19 +430,21 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     }
 
     // 6. Mirrorless Color Science (Micro-Dehaze + 3-Scale 3D Pop + Wide AgX/Filmic + Film Profile)
+    //    (Hybrid: Vulkan 1.1 GPU Compute on Adreno 722 with transparent CPU fallback)
     tStage = Clock::now();
     std::vector<uint32_t> argbPixels;
-    ultraraw::applyColorScienceAndToneMap(linearRgb, meta, cfg, argbPixels);
+    ultraraw::applyColorScienceAndToneMap(linearRgb, meta, cfg, argbPixels, &timings.toneUsedGpu);
     timings.toneMapMs = elapsedMs(tStage);
 
     timings.totalMs = elapsedMs(tTotal);
-    const bool anyGpu = timings.srUsedGpu || timings.rlUsedGpu;
+    const bool anyGpu = timings.srUsedGpu || timings.rlUsedGpu || timings.toneUsedGpu;
     const char* gpuName = anyGpu ? ultraraw::getVulkanGpuDeviceName() : "CPU";
-    LOGI("ULTRA_RAW_TIMING v3-%s [gpu=%s sr2x=%s rl=%s] used=%d/%zu (base=%d hl=%d drop=%d) ref=%d thr=%d %dx%d | "
+    LOGI("ULTRA_RAW_TIMING v3-%s [gpu=%s sr2x=%s rl=%s tone=%s] used=%d/%zu (base=%d hl=%d drop=%d) ref=%d thr=%d %dx%d | "
          "ref=%.1fms align=%.1fms sr2x=%.1fms ca=%.1fms(R=%.2f,B=%.2f) rl=%.1fms tone=%.1fms | TOTAL=%.1fms",
-            anyGpu ? "HYBRID" : "CPU", gpuName,
+            anyGpu ? "GPU" : "CPU", gpuName,
             timings.srUsedGpu ? "GPU" : "CPU",
             timings.rlUsedGpu ? "GPU" : "CPU",
+            timings.toneUsedGpu ? "GPU" : "CPU",
             timings.mergedFrames, numFrames, acceptedBaseCount, acceptedHlCount, timings.rejectedBlurryFrames,
             refIdx, meta.numThreads, meta.width, meta.height,
             timings.refSelectMs, timings.alignMs, timings.mergeMs,

@@ -388,18 +388,13 @@ public class MainUI {
         if (!popup_container_only) {
             top_icon = main_activity.findViewById(R.id.settings);
 
-            // Position preview cleanly at top in Portrait so 16:9 video viewfinder never overlaps
-            // the bottom PHOTO | VIDEO mode bar (and keep centered in Landscape).
+            // Keep preview container permanently centered in both Portrait and Landscape so
+            // rotating the phone never shifts or jumps the viewfinder box.
             View previewContainer = main_activity.findViewById(R.id.preview);
             if (previewContainer != null) {
                 RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) previewContainer.getLayoutParams();
                 clearRelativeRules(lp);
-                if (is_portrait) {
-                    lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
-                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
-                } else {
-                    lp.addRule(RelativeLayout.CENTER_IN_PARENT, RelativeLayout.TRUE);
-                }
+                lp.addRule(RelativeLayout.CENTER_IN_PARENT, RelativeLayout.TRUE);
                 lp.setMargins(0, 0, 0, 0);
                 previewContainer.setLayoutParams(lp);
             }
@@ -714,11 +709,12 @@ public class MainUI {
                 if (zoomPill != null) {
                     RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) zoomPill.getLayoutParams();
                     clearRelativeRules(lp);
-                    lp.width = RelativeLayout.LayoutParams.WRAP_CONTENT;
+                    int zoom_side_margin = side_margin + dp(44) + dp(8);
+                    lp.width = RelativeLayout.LayoutParams.MATCH_PARENT;
                     lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
-                    lp.addRule(RelativeLayout.RIGHT_OF, R.id.exposure);
-                    lp.addRule(RelativeLayout.LEFT_OF, R.id.oneui_quick_drawer_toggle);
-                    lp.setMargins(dp(8), 0, dp(8), context_bottom + dp(4));
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_LEFT, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_RIGHT, RelativeLayout.TRUE);
+                    lp.setMargins(zoom_side_margin, 0, zoom_side_margin, context_bottom + dp(4));
                     zoomPill.setLayoutParams(lp);
                     setViewRotation(zoomPill, ui_rotation);
                 }

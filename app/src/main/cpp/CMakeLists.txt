@@ -203,6 +203,7 @@ if(ULTRA_RAW_GLSLC)
         rl_radial_v_ratio
         rl_radial_v_step
         rl_final_clamp
+        tone_map
     )
     foreach(_shader ${ULTRA_RAW_SHADERS})
         set(_src "${CMAKE_CURRENT_SOURCE_DIR}/ultraraw/shaders/${_shader}.comp")

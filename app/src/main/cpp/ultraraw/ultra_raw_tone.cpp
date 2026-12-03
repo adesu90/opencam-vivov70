@@ -599,7 +599,9 @@ void applyColorScienceAndToneMap(
         const std::vector<float>& rgbLinear,
         const UltraRawMetadata& meta,
         const PipelineConfig& cfg,
-        std::vector<uint32_t>& outArgb8888) {
+        std::vector<uint32_t>& outArgb8888,
+        bool* outUsedGpu) {
+    if (outUsedGpu) *outUsedGpu = false;
     const int W = meta.width;
     const int H = meta.height;
     const size_t N = static_cast<size_t>(W) * H;
@@ -649,27 +651,6 @@ void applyColorScienceAndToneMap(
                 float sr = std::max(0.0f, (m[0] * r + m[1] * g + m[2] * b) * expBoost);
                 float sg = std::max(0.0f, (m[3] * r + m[4] * g + m[5] * b) * expBoost);
                 float sb = std::max(0.0f, (m[6] * r + m[7] * g + m[8] * b) * expBoost);
-
-                // Fix #4: Corner color-shading neutralization on bright overcast white skies (r > 0.72)
-                const float nx = static_cast<float>(x) * invHalfW - 1.0f;
-                const float rad2 = nx * nx + ny2;
-                if (rad2 > 0.52f) {
-                    const float lumC = 0.2126f * sr + 0.7152f * sg + 0.0722f * sb;
-                    if (lumC > 0.38f) {
-                        const float maxS = std::max(sr, std::max(sg, sb));
-                        const float minS = std::min(sr, std::min(sg, sb));
-                        const float satS = (maxS > 1e-4f) ? ((maxS - minS) / maxS) : 0.0f;
-                        if (satS < 0.22f) {
-                            const float cornerMask = smoothstep(0.52f, 1.35f, rad2)
-                                                   * smoothstep(0.38f, 0.75f, lumC)
-                                                   * (1.0f - smoothstep(0.08f, 0.22f, satS));
-                            const float pull = 0.55f * cornerMask;
-                            sr = sr + pull * (lumC - sr);
-                            sg = sg + pull * (lumC - sg);
-                            sb = sb + pull * (lumC - sb);
-                        }
-                    }
-                }
 
                 srgbLin[idx + 0] = sr;
                 srgbLin[idx + 1] = sg;
@@ -881,6 +862,22 @@ void applyColorScienceAndToneMap(
             : ((colorProfile == COLOR_PROFILE_CLASSIC_CHROME)
                     ? (shadowLiftEv * 0.78f)
                     : ((colorProfile == COLOR_PROFILE_A6000_VIVID) ? (shadowLiftEv * 0.74f) : shadowLiftEv));
+
+    // GPU Acceleration: execute entire Step-4 per-pixel 3D pop + chroma clean + Filmic S-curve +
+    // all 5 Film Profiles + AgX highlight roll-off + sRGB ARGB8888 pack on Vulkan 1.1 GPU (Adreno 722).
+    // Automatically falls through to CPU below if Vulkan is unavailable.
+    const std::vector<float>& activeCr = useNightChroma ? smoothCr : shadowCr;
+    const std::vector<float>& activeCb = useNightChroma ? smoothCb : shadowCb;
+    if (tryGpuApplyToneMapAndColorScience(
+            srgbLin, logLuma, fineBlur,
+            l2, w2, h2, l3, w3, h3, l4, w4, h4, l5, w5, h5,
+            activeCr, activeCb, W, H,
+            colorProfile, useNightChroma,
+            ft, lc, gd, cd, comp, effectiveShadowLiftEv,
+            chromaCeiling, chromaMaxBlend, outArgb8888)) {
+        if (outUsedGpu) *outUsedGpu = true;
+        return;
+    }
 
     parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
         for (int y = yBegin; y < yEnd; ++y) {
