@@ -612,18 +612,64 @@ void applyColorScienceAndToneMap(
     const float postBoost = std::max(0.5f, std::min(4.0f, meta.postRawSensitivityBoost));
     const float expBoost = cfg.exposureBoost * postBoost;
 
+    const float invHalfW = 2.0f / static_cast<float>(std::max(1, W));
+    const float invHalfH = 2.0f / static_cast<float>(std::max(1, H));
+
     parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
         for (int y = yBegin; y < yEnd; ++y) {
             const size_t row = static_cast<size_t>(y) * W;
+            const float ny = static_cast<float>(y) * invHalfH - 1.0f;
+            const float ny2 = ny * ny;
             for (int x = 0; x < W; ++x) {
                 const size_t idx = (row + x) * 3;
-                const float r = rgbLinear[idx + 0];
-                const float g = rgbLinear[idx + 1];
-                const float b = rgbLinear[idx + 2];
+                float r = rgbLinear[idx + 0];
+                float g = rgbLinear[idx + 1];
+                float b = rgbLinear[idx + 2];
+
+                // Fix #1: Physics-exact RAW Highlight Color Reconstruction (Sony BIONZ X / Lightroom style).
+                // On Bayer sensors, Green clips first while WB-boosted R & B exceed G -> magenta/pink highlights!
+                // Detect G-clipped highlights before CCM and reconstruct cleanly toward pure neutral white.
+                const float maxRaw = std::max(r, std::max(g, b));
+                if (maxRaw > 0.85f) {
+                    // Strongest trigger when R & B both exceed G in bright highlights (classic magenta clip)
+                    const float rbMin = std::min(r, b);
+                    const float magExcess = std::max(0.0f, rbMin - g);
+                    const float magTrigger = smoothstep(0.78f, 0.98f, g) * smoothstep(0.02f, 0.16f, magExcess);
+                    // General highlight roll-off desaturation when any sensor channel exceeds 0.96
+                    const float clipTrigger = smoothstep(0.94f, 1.28f, maxRaw) * 0.85f;
+                    const float hlDesat = std::min(1.0f, std::max(magTrigger, clipTrigger));
+                    if (hlDesat > 0.001f) {
+                        const float hlTarget = std::max(g, 0.5f * (r + b));
+                        r = r + hlDesat * (hlTarget - r);
+                        g = g + hlDesat * (hlTarget - g);
+                        b = b + hlDesat * (hlTarget - b);
+                    }
+                }
 
                 float sr = std::max(0.0f, (m[0] * r + m[1] * g + m[2] * b) * expBoost);
                 float sg = std::max(0.0f, (m[3] * r + m[4] * g + m[5] * b) * expBoost);
                 float sb = std::max(0.0f, (m[6] * r + m[7] * g + m[8] * b) * expBoost);
+
+                // Fix #4: Corner color-shading neutralization on bright overcast white skies (r > 0.72)
+                const float nx = static_cast<float>(x) * invHalfW - 1.0f;
+                const float rad2 = nx * nx + ny2;
+                if (rad2 > 0.52f) {
+                    const float lumC = 0.2126f * sr + 0.7152f * sg + 0.0722f * sb;
+                    if (lumC > 0.38f) {
+                        const float maxS = std::max(sr, std::max(sg, sb));
+                        const float minS = std::min(sr, std::min(sg, sb));
+                        const float satS = (maxS > 1e-4f) ? ((maxS - minS) / maxS) : 0.0f;
+                        if (satS < 0.22f) {
+                            const float cornerMask = smoothstep(0.52f, 1.35f, rad2)
+                                                   * smoothstep(0.38f, 0.75f, lumC)
+                                                   * (1.0f - smoothstep(0.08f, 0.22f, satS));
+                            const float pull = 0.55f * cornerMask;
+                            sr = sr + pull * (lumC - sr);
+                            sg = sg + pull * (lumC - sg);
+                            sb = sb + pull * (lumC - sb);
+                        }
+                    }
+                }
 
                 srgbLin[idx + 0] = sr;
                 srgbLin[idx + 1] = sg;
@@ -694,20 +740,21 @@ void applyColorScienceAndToneMap(
         }
     }
 
-    // Highlight-safe adaptive midtone anchor: smoothly lifts underexposed ETTR RAW frames toward
-    // natural 18% middle gray while guarding bright skies/clouds from clipping!
+    // Fix #2: Backlight-aware adaptive midtone anchor + Sony DRO shadow recovery:
+    // Keeps backlit foreground subjects (e.g. flowers/faces against bright windows) luminous
+    // while filmic highlight shoulder + Dual-Exposure -2 EV frames protect bright skies/windows!
     float autoExpGain = 1.0f;
     if (cfg.targetMidtoneLinear > 0.05f && p50Lum > 0.005f && p50Lum < cfg.targetMidtoneLinear) {
-        const float wantGain = std::pow(cfg.targetMidtoneLinear / p50Lum, 0.68f);
-        // Gently restrain autoExpGain when upper highlights (p98Lum) are already bright (e.g. overcast sky)
-        const float hlHeadroomCap = (p98Lum > 0.55f)
-                ? std::max(1.12f, 1.85f / std::max(0.55f, p98Lum))
+        const float wantGain = std::pow(cfg.targetMidtoneLinear / p50Lum, 0.70f);
+        const float hlHeadroomCap = (p98Lum > 0.65f)
+                ? std::max(1.42f, 2.10f / std::max(0.65f, p98Lum))
                 : 2.35f;
         autoExpGain = std::max(1.0f, std::min(std::min(2.35f, hlHeadroomCap), wantGain));
     }
     const float drRatio = (p98Lum * autoExpGain) / std::max(0.015f, p50Lum * autoExpGain);
+    const float backlightExtraEv = 0.34f * smoothstep(7.0f, 18.0f, drRatio);
     const float shadowLiftEv = cfg.shadowRecoveryStrength
-            * (0.55f + 0.45f * smoothstep(3.0f, 10.0f, drRatio));
+            * (0.55f + 0.45f * smoothstep(3.0f, 10.0f, drRatio)) + backlightExtraEv;
 
     if (veilingFloor > 1e-5f || autoExpGain > 1.01f) {
         parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
@@ -923,7 +970,16 @@ void applyColorScienceAndToneMap(
 
                 // Wide-latitude luminance-preserving filmic highlight roll-off
                 const float lumBoosted = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                const float mappedLum = filmicTonemapWide(lumBoosted, comp);
+                float mappedLum = filmicTonemapWide(lumBoosted, comp);
+                // Fix #3: Sony A6000 BIONZ X daylight brilliance S-curve:
+                // Adds subtle crisp upper-midtone sparkle (0.20..0.72) while anchoring clean deep blacks!
+                if (colorProfile == COLOR_PROFILE_SONY_STANDARD) {
+                    const float brillMask = smoothstep(0.14f, 0.42f, mappedLum)
+                                          * (1.0f - smoothstep(0.68f, 0.92f, mappedLum));
+                    const float deepAnchor = 1.0f - smoothstep(0.01f, 0.11f, mappedLum);
+                    mappedLum = std::max(0.0f, std::min(1.0f,
+                            mappedLum * (1.0f + 0.055f * brillMask - 0.035f * deepAnchor)));
+                }
                 const float lumRatio = mappedLum / lumBoosted;
                 r *= lumRatio;
                 g *= lumRatio;
@@ -1028,13 +1084,13 @@ void applyColorScienceAndToneMap(
                             g *= skyDensity;
                             b *= (skyDensity + 0.045f * skyMask);
                         }
-                        // Foliage green refinement (g dominant): shift muddy yellow-green -> crisp Sony A6000 emerald
+                        // Foliage green refinement (g dominant): lush, vibrant Sony A6000 emerald (no cool-dusty cast)
                         else if (g > r && g > b) {
                             const float greenDom = std::min(1.0f, (g - std::max(r, b)) / std::max(1e-4f, g));
                             const float folMask = smoothstep(0.03f, 0.25f, mappedLum) * greenDom;
-                            r = std::max(0.0f, r * (1.0f - 0.068f * folMask));
-                            g *= (1.0f + 0.022f * folMask);
-                            b *= (1.0f + 0.034f * folMask);
+                            r = std::max(0.0f, r * (1.0f - 0.045f * folMask));
+                            g *= (1.0f + 0.035f * folMask);
+                            b *= (1.0f + 0.012f * folMask);
                         }
                         // Deep terracotta / red richness (r dominant, gently guarding mid-saturation skin tones)
                         else if (r > g && r > b) {

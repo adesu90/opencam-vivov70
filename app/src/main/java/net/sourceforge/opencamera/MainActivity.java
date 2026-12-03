@@ -3117,6 +3117,15 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
     }
 
     public void userSwitchToCamera(int cameraId, String cameraIdSPhysical) {
+        userSwitchToCameraInternal(cameraId, cameraIdSPhysical, true);
+    }
+
+    /** Smooth optical lens switch (0.6x <-> 1x <-> 3x) without dimming/flashing the preview. */
+    public void userSwitchToOpticalLens(int cameraId) {
+        userSwitchToCameraInternal(cameraId, null, false);
+    }
+
+    private void userSwitchToCameraInternal(int cameraId, String cameraIdSPhysical, boolean dimPreview) {
         if (MyDebug.LOG)
             Log.d(TAG, "userSwitchToCamera: " + cameraId + " / " + cameraIdSPhysical);
         View switchCameraButton = findViewById(R.id.switch_camera);
@@ -3125,7 +3134,9 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         switchCameraButton.setEnabled(false);
         switchMultiCameraButton.setEnabled(false);
         applicationInterface.reset(true);
-        this.getApplicationInterface().getDrawPreview().setDimPreview(true);
+        if (dimPreview) {
+            this.getApplicationInterface().getDrawPreview().setDimPreview(true);
+        }
         if (this.switch_multi_camera_dialog != null) {
             // only clear if switching to a different camera ID (switching between lenses is
             // fine)

@@ -646,7 +646,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeCropUpscaleLanc
         }
     });
 
-    const float sharpenAmt = std::min(0.55f, 0.24f + 0.10f * std::max(0.0f, zoomUpFactor - 1.0f));
+    const float sharpenAmt = std::min(0.64f, 0.34f + 0.12f * std::max(0.0f, zoomUpFactor - 1.0f));
     const int chromaRad = (zoomUpFactor >= 1.8f) ? 2 : 1;
 
     std::vector<uint32_t> dst(dstN);

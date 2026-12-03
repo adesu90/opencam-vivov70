@@ -14,6 +14,21 @@
         android:layout_height="wrap_content"
         android:layout_centerInParent="true" />
 
+    <!-- Smooth freeze-frame cross-fade cover aligned pixel-for-pixel to viewfinder during optical lens switch -->
+    <ImageView
+        android:id="@+id/oneui_lens_transition_cover"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_alignLeft="@id/preview"
+        android:layout_alignRight="@id/preview"
+        android:layout_alignTop="@id/preview"
+        android:layout_alignBottom="@id/preview"
+        android:clickable="false"
+        android:focusable="false"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY"
+        android:visibility="gone" />
+
     <!-- Subtle top & bottom gradient scrims for crisp legibility over bright scenes -->
     <View
         android:id="@+id/oneui_top_scrim"
