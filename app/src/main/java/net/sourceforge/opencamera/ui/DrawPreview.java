@@ -1408,7 +1408,8 @@ public class DrawPreview {
                 location_x2 = location_x - icon_size + flash_padding;
             }
 
-            if( store_location_pref ) {
+            // Hide GPS location status icon from viewfinder for a clean preview (EXIF geotagging still works)
+            if( false && store_location_pref ) {
                 icon_dest.set(location_x2, location_y, location_x2 + icon_size, location_y + icon_size);
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(Color.BLACK);

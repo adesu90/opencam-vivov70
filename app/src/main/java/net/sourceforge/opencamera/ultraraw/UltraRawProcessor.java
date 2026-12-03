@@ -142,6 +142,32 @@ public final class UltraRawProcessor {
         return Bitmap.createBitmap(dstPixels, dstW, dstH, Bitmap.Config.ARGB_8888);
     }
 
+    /**
+     * Applies zero-texture-alteration optical fill light & true skin-tone protection
+     * guided by Hexagon NPU semantic masks (subjectMask & skinMask).
+     * Returns applied subject backlight fill EV (0.0 if scene was not backlit).
+     */
+    public static float applyNpuNaturalRefinement(
+            Bitmap bitmap,
+            byte[] subjectMask,
+            byte[] skinMask,
+            int maskW,
+            int maskH,
+            int colorProfile) {
+        if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()
+                || subjectMask == null || skinMask == null) {
+            return 0f;
+        }
+        int w = bitmap.getWidth();
+        int h = bitmap.getHeight();
+        int[] pixels = new int[w * h];
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
+        float fillEv = nativeApplyNpuNaturalRefinement(
+                pixels, w, h, subjectMask, skinMask, maskW, maskH, colorProfile);
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
+        return fillEv;
+    }
+
     public static void releaseBatch(long handle) {
         if (handle == 0L || !nativeLoaded) return;
         nativeReleaseBatch(handle);
@@ -184,5 +210,9 @@ public final class UltraRawProcessor {
             int[] srcArgb, int srcW, int srcH,
             int cropX, int cropY, int cropW, int cropH,
             int dstW, int dstH);
+    private static native float nativeApplyNpuNaturalRefinement(
+            int[] argbPixels, int width, int height,
+            byte[] subjectMask, byte[] skinMask, int maskW, int maskH,
+            int colorProfile);
     private static native void nativeReleaseBatch(long handle);
 }

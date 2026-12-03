@@ -44,6 +44,11 @@ android {
         }
     }
 
+    // Keep .tflite NPU models uncompressed for zero-copy mmap via AssetFileDescriptor
+    androidResources {
+        noCompress += "tflite"
+    }
+
     // Load signing properties from local.properties (gitignored)
     def keystorePropertiesFile = rootProject.file("local.properties")
     def keystoreProperties = new Properties()
@@ -114,6 +119,9 @@ dependencies {
     implementation 'androidx.legacy:legacy-support-v4:1.0.0'
 
     implementation 'androidx.exifinterface:exifinterface:1.4.1'
+
+    // Google LiteRT (16 KB ELF aligned) for Qualcomm Hexagon NPU semantic masking (zero-AI-texture)
+    implementation 'com.google.ai.edge.litert:litert:1.4.0'
 
     testImplementation 'junit:junit:4.13.2'
 

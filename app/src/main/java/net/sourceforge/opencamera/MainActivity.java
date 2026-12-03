@@ -446,6 +446,15 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         if (MyDebug.LOG)
             Log.d(TAG, "onCreate: time after creating magnetic sensor: " + (System.currentTimeMillis() - debug_time));
 
+        // Always launch into true Auto PHOTO mode (never inherit stale PRO manual ISO/Shutter from prior session)
+        {
+            SharedPreferences startupPrefs = PreferenceManager.getDefaultSharedPreferences(this);
+            SharedPreferences.Editor startupEd = startupPrefs.edit();
+            startupEd.putString(PreferenceKeys.ISOPreferenceKey, CameraController.ISO_DEFAULT);
+            startupEd.putLong(PreferenceKeys.ExposureTimePreferenceKey, CameraController.EXPOSURE_TIME_DEFAULT);
+            startupEd.apply();
+        }
+
         // clear any seek bars (just in case??)
         mainUI.closeExposureUI();
 

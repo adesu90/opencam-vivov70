@@ -282,27 +282,27 @@ inline float sampleBilinearFloat(
     return (p00 + u * (p10 - p00)) + v * ((p01 + u * (p11 - p01)) - (p00 + u * (p10 - p00)));
 }
 
-// Sony A6000 (BIONZ X Standard) Luminous Filmic S-Curve:
-// Delivers crisp APS-C black-to-white contrast, luminous clean whites on clouds (~0.93-0.97 sRGB),
-// calibrated 18% middle gray, and silky highlight roll-off up to 3.4x linear without dulling highlights!
+// Natural Mirrorless Filmic S-Curve (Sony A6000 optical density + silky highlight roll-off):
+// Grounded shadow toe (no milky blacks), faithful middle gray, and smooth highlight compression
+// up to 3.8x linear so bright white metal roofs / clouds retain natural texture instead of clipping.
 inline float filmicTonemapWide(float x, float compression) {
     if (x <= 0.0f) return 0.0f;
-    // Crisp Sony-style shadow toe (adds clean black depth without crushing shadow detail)
-    const float toe = x * (x + 0.012f) / (x + 0.022f);
-    // Luminous ACES/Filmic core with brighter shoulder
+    // Clean optical shadow toe (grounds blacks naturally without crushing shadow detail)
+    const float toe = x * (x + 0.010f) / (x + 0.024f);
+    // Natural ACES-inspired filmic curve (neutral midtones, gentle contrast, zero harsh white clip)
     const float a = 2.51f;
-    const float b = 0.024f;
-    const float c = 2.28f;
-    const float d = 0.54f;
-    const float e = 0.12f;
+    const float b = 0.020f;
+    const float c = 2.43f;
+    const float d = 0.59f;
+    const float e = 0.14f;
     const float aces = (toe * (a * toe + b)) / (toe * (c * toe + d) + e);
-    // Extended Reinhard shoulder normalized cleanly at whitePt = 3.4 so bright whites stay crisp & airy
-    const float whitePt = 3.4f;
-    const float comp = std::max(0.25f, compression);
+    // Extended Reinhard highlight shoulder normalized at whitePt = 3.8 for silky unclipped highlights
+    const float whitePt = 3.8f;
+    const float comp = std::max(0.35f, compression);
     const float rawReinhard = (toe * (1.0f + toe / (whitePt * whitePt))) / (1.0f + toe * comp);
     const float maxReinhard = (whitePt * (1.0f + 1.0f / whitePt)) / (1.0f + whitePt * comp);
     const float reinhardNorm = rawReinhard / std::max(0.5f, maxReinhard);
-    return std::max(0.0f, std::min(1.0f, 0.58f * aces + 0.42f * reinhardNorm));
+    return std::max(0.0f, std::min(1.0f, 0.55f * aces + 0.45f * reinhardNorm));
 }
 
 inline uint8_t linearToSrgb8(float v) {
@@ -704,11 +704,14 @@ void applyColorScienceAndToneMap(
                 }
             }
             const float p1Lin = (static_cast<float>(p1Bin) / 255.0f) * 0.12f;
-            // Adaptive black-point anchor: lifts milky overcast/telephoto atmospheric veil
-            // so dark blacks stay crisp & 3D while protecting deep shadow detail.
-            const float veilCap = (cfg.zoomSrScale >= 2) ? 0.026f : 0.014f;
-            const float veilGain = (cfg.zoomSrScale >= 2) ? std::max(cfg.dehazeStrength, 0.42f)
-                                                          : std::max(cfg.dehazeStrength, 0.26f);
+            // Adaptive black-point anchor: removes milky telephoto/daylight atmospheric veil
+            // so distant foliage & shadows stay crisp & 3D while protecting deep shadow detail.
+            const bool strongDehaze = (cfg.zoomSrScale >= 2 || cfg.dehazeStrength >= 0.24f);
+            const float veilCap = strongDehaze ? 0.028f : 0.014f;
+            // Respect the configured (now gentle) dehaze at 1x instead of clamping up to 0.30;
+            // telephoto still needs the stronger atmospheric anchor.
+            const float veilGain = strongDehaze ? std::max(cfg.dehazeStrength, 0.42f)
+                                                : cfg.dehazeStrength;
             veilingFloor = std::min(veilCap, p1Lin * veilGain);
         }
         if (lumSamples.size() >= 16) {
@@ -721,23 +724,34 @@ void applyColorScienceAndToneMap(
         }
     }
 
-    // Fix #2: Backlight-aware adaptive midtone anchor + Sony DRO shadow recovery:
-    // Keeps backlit foreground subjects (e.g. flowers/faces against bright windows) luminous
-    // while filmic highlight shoulder + Dual-Exposure -2 EV frames protect bright skies/windows!
+    // Highlight-safe adaptive midtone anchor + smart Sony DRO shadow recovery:
+    // - Protects bright sunlit outdoor scenes (prevents blown-out white roofs / over-bright leaves)
+    // - Still lifts dark backlit foregrounds smoothly when p50Lum is genuinely dark
     float autoExpGain = 1.0f;
-    if (cfg.targetMidtoneLinear > 0.05f && p50Lum > 0.005f && p50Lum < cfg.targetMidtoneLinear) {
-        const float wantGain = std::pow(cfg.targetMidtoneLinear / p50Lum, 0.70f);
-        const float hlHeadroomCap = (p98Lum > 0.65f)
-                ? std::max(1.42f, 2.10f / std::max(0.65f, p98Lum))
-                : 2.35f;
-        autoExpGain = std::max(1.0f, std::min(std::min(2.35f, hlHeadroomCap), wantGain));
+    if (cfg.targetMidtoneLinear > 0.05f && p50Lum > 0.005f) {
+        if (p50Lum < cfg.targetMidtoneLinear) {
+            const float wantGain = std::pow(cfg.targetMidtoneLinear / p50Lum, 0.65f);
+            const float hlHeadroomCap = (p98Lum > 0.60f)
+                    ? std::max(1.0f, std::min(1.30f, 1.15f / std::max(0.60f, p98Lum)))
+                    : 1.85f;
+            autoExpGain = std::max(1.0f, std::min(hlHeadroomCap, wantGain));
+        } else if (p50Lum > 0.20f && p98Lum > 0.72f) {
+            // Gently pull down over-bright midday outdoor scenes to preserve highlight & foliage richness
+            const float pull = std::pow(0.20f / p50Lum, 0.45f);
+            autoExpGain = std::max(0.78f, std::min(1.0f, pull));
+        }
     }
     const float drRatio = (p98Lum * autoExpGain) / std::max(0.015f, p50Lum * autoExpGain);
-    const float backlightExtraEv = 0.34f * smoothstep(7.0f, 18.0f, drRatio);
+    // Only add extra backlight lift when foreground is actually dark (not already bright midday sun)
+    const float darkSceneMask = 1.0f - smoothstep(0.11f, 0.22f, p50Lum * autoExpGain);
+    const float backlightExtraEv = (cfg.targetMidtoneLinear > 0.05f)
+            ? (0.30f * smoothstep(7.0f, 18.0f, drRatio) * darkSceneMask)
+            : 0.0f;
     const float shadowLiftEv = cfg.shadowRecoveryStrength
-            * (0.55f + 0.45f * smoothstep(3.0f, 10.0f, drRatio)) + backlightExtraEv;
+            * (0.38f + 0.62f * smoothstep(3.5f, 11.0f, drRatio)) * (0.45f + 0.55f * darkSceneMask)
+            + backlightExtraEv;
 
-    if (veilingFloor > 1e-5f || autoExpGain > 1.01f) {
+    if (veilingFloor > 1e-5f || std::fabs(autoExpGain - 1.0f) > 0.008f) {
         parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
             for (int y = yBegin; y < yEnd; ++y) {
                 const size_t row = static_cast<size_t>(y) * W;
@@ -970,22 +984,21 @@ void applyColorScienceAndToneMap(
                 // Wide-latitude luminance-preserving filmic highlight roll-off
                 const float lumBoosted = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
                 float mappedLum = filmicTonemapWide(lumBoosted, comp);
-                // Fix #3: Sony A6000 BIONZ X daylight brilliance S-curve:
-                // Adds subtle crisp upper-midtone sparkle (0.20..0.72) while anchoring clean deep blacks!
+                // Natural mirrorless S-curve contrast: grounded true blacks + subtle clean midtone clarity
                 if (colorProfile == COLOR_PROFILE_SONY_STANDARD) {
-                    const float brillMask = smoothstep(0.14f, 0.42f, mappedLum)
-                                          * (1.0f - smoothstep(0.68f, 0.92f, mappedLum));
-                    const float deepAnchor = 1.0f - smoothstep(0.01f, 0.11f, mappedLum);
+                    const float brillMask = smoothstep(0.16f, 0.44f, mappedLum)
+                                          * (1.0f - smoothstep(0.68f, 0.90f, mappedLum));
+                    const float deepAnchor = 1.0f - smoothstep(0.01f, 0.13f, mappedLum);
                     mappedLum = std::max(0.0f, std::min(1.0f,
-                            mappedLum * (1.0f + 0.055f * brillMask - 0.035f * deepAnchor)));
+                            mappedLum * (1.0f + 0.032f * brillMask - 0.048f * deepAnchor)));
                 } else if (colorProfile == COLOR_PROFILE_A6000_VIVID) {
                     // Sony A6000 Vivid (calibrated to daylight APS-C reference samples):
-                    // Crisper shadow toe (grounded true blacks) + luminous sunlit midtone clarity
-                    const float brillMask = smoothstep(0.12f, 0.40f, mappedLum)
-                                          * (1.0f - smoothstep(0.70f, 0.93f, mappedLum));
-                    const float deepAnchor = 1.0f - smoothstep(0.01f, 0.14f, mappedLum);
+                    // Grounded shadow depth + clean sunlit midtone pop without blowing out highlights
+                    const float brillMask = smoothstep(0.14f, 0.42f, mappedLum)
+                                          * (1.0f - smoothstep(0.68f, 0.91f, mappedLum));
+                    const float deepAnchor = 1.0f - smoothstep(0.01f, 0.15f, mappedLum);
                     mappedLum = std::max(0.0f, std::min(1.0f,
-                            mappedLum * (1.0f + 0.072f * brillMask - 0.062f * deepAnchor)));
+                            mappedLum * (1.0f + 0.045f * brillMask - 0.068f * deepAnchor)));
                 }
                 const float lumRatio = mappedLum / lumBoosted;
                 r *= lumRatio;
@@ -1167,13 +1180,13 @@ void applyColorScienceAndToneMap(
                             g *= skyDensity;
                             b *= (skyDensity + 0.045f * skyMask);
                         }
-                        // Foliage green refinement (g dominant): lush, vibrant Sony A6000 emerald (no cool-dusty cast)
+                        // Foliage green refinement (g dominant): deeper, warmer emerald (no cool-dusty cast)
                         else if (g > r && g > b) {
                             const float greenDom = std::min(1.0f, (g - std::max(r, b)) / std::max(1e-4f, g));
                             const float folMask = smoothstep(0.03f, 0.25f, mappedLum) * greenDom;
-                            r = std::max(0.0f, r * (1.0f - 0.045f * folMask));
-                            g *= (1.0f + 0.035f * folMask);
-                            b *= (1.0f + 0.012f * folMask);
+                            r = std::max(0.0f, r * (1.0f - 0.035f * folMask));
+                            g *= (1.0f + 0.045f * folMask);
+                            b *= (1.0f - 0.030f * folMask);
                         }
                         // Deep terracotta / red richness (r dominant, gently guarding mid-saturation skin tones)
                         else if (r > g && r > b) {
@@ -1194,24 +1207,30 @@ void applyColorScienceAndToneMap(
                     r = std::max(0.0f, curLum + (r - curLum) * satScale);
                     g = std::max(0.0f, curLum + (g - curLum) * satScale);
                     b = std::max(0.0f, curLum + (b - curLum) * satScale);
-                    // 3. Clean neutral whites & greys (matches Sony A6000 crisp D65 neutrals without yellow cast)
+                    // 3. Clean neutral whites & greys, with a whisper of warmth on concrete/roofs
+                    //    (keeps daylight neutrals organic instead of cool washed-out blue-grey)
                     if (sat < 0.14f && mappedLum > 0.30f) {
                         const float neutMask = (1.0f - smoothstep(0.05f, 0.14f, sat))
                                              * smoothstep(0.30f, 0.65f, mappedLum);
                         const float curLumN = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                        const float pull = 0.28f * neutMask;
+                        const float pull = 0.24f * neutMask;
                         r = r + pull * (curLumN - r);
                         g = g + pull * (curLumN - g);
                         b = b + pull * (curLumN - b);
+                        // Subtle subtractive warmth: lift R slightly, trim B (no global yellow cast)
+                        r *= (1.0f + 0.010f * neutMask);
+                        b *= (1.0f - 0.014f * neutMask);
                     }
                 }
 
-                // AgX-style soft highlight desaturation near white -> natural lens highlight roll-off
+                // AgX-style soft highlight desaturation near white -> natural lens highlight roll-off.
+                // Gentle onset & lower ceiling keep bright white metal roofs / clouds gradated
+                // (they fade toward white gradually) instead of snapping to a flat white patch.
                 if (colorProfile != COLOR_PROFILE_MONOCHROME) {
                     const float maxC = std::max(r, std::max(g, b));
-                    if (maxC > 0.78f) {
-                        const float t = std::min(1.0f, (maxC - 0.78f) / 0.55f);
-                        const float desat = t * t * 0.50f;
+                    if (maxC > 0.84f) {
+                        const float t = std::min(1.0f, (maxC - 0.84f) / 0.55f);
+                        const float desat = t * t * 0.40f;
                         r = r + desat * (mappedLum - r);
                         g = g + desat * (mappedLum - g);
                         b = b + desat * (mappedLum - b);

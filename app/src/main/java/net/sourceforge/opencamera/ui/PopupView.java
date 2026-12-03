@@ -137,33 +137,8 @@ public class PopupView extends LinearLayout {
             // don't add any more options
         }
         else {
-            // make a copy of getSupportedFocusValues() so we can modify it
-            List<String> supported_focus_values = preview.getSupportedFocusValues();
+            // Focus is automatic in PHOTO/VIDEO and controlled directly via AF/MF inside the PRO panel.
             MyApplicationInterface.PhotoMode photo_mode = main_activity.getApplicationInterface().getPhotoMode();
-            if( !preview.isVideo() && photo_mode == MyApplicationInterface.PhotoMode.FocusBracketing ) {
-                // don't show focus modes in focus bracketing mode (as we'll always run in manual focus mode)
-                supported_focus_values = null;
-            }
-            if( supported_focus_values != null ) {
-                supported_focus_values = new ArrayList<>(supported_focus_values);
-                supported_focus_values.remove("focus_mode_edof");
-                // only show appropriate continuous focus mode
-                if( preview.isVideo() ) {
-                    supported_focus_values.remove("focus_mode_continuous_picture");
-                }
-                else {
-                    supported_focus_values.remove("focus_mode_continuous_video");
-                }
-            }
-            addButtonOptionsToPopup(supported_focus_values, R.array.focus_mode_icons, R.array.focus_mode_values, getResources().getString(R.string.focus_mode), preview.getCurrentFocusValue(), 0, "TEST_FOCUS", new ButtonOptionsPopupListener() {
-                @Override
-                public void onClick(String option) {
-                    if( MyDebug.LOG )
-                        Log.d(TAG, "clicked focus: " + option);
-                    preview.updateFocus(option, false, true);
-                    main_activity.getMainUI().destroyPopup(); // need to recreate popup for new selection
-                }
-            });
             if( MyDebug.LOG )
                 Log.d(TAG, "PopupView time 4: " + (System.nanoTime() - debug_time));
 
@@ -304,7 +279,8 @@ public class PopupView extends LinearLayout {
             if( MyDebug.LOG )
                 Log.d(TAG, "PopupView time 8: " + (System.nanoTime() - debug_time));
 
-            if( !preview.isVideo() && photo_mode != MyApplicationInterface.PhotoMode.Panorama ) {
+            // Photo Resolution option removed from popup: Ultra Detail always captures full native RAW resolution.
+            if( false && !preview.isVideo() && photo_mode != MyApplicationInterface.PhotoMode.Panorama ) {
                 // Only show photo resolutions in photo mode - even if photo snapshots whilst recording video is supported, the
                 // resolutions for that won't match what the user has requested for photo mode resolutions.
                 // And Panorama mode chooses its own resolution.
@@ -718,76 +694,27 @@ public class PopupView extends LinearLayout {
 
             // Timer (already available on the top bar) and Repeat/Looping mode are intentionally omitted from this popup.
 
-            final String [] grid_values = getResources().getStringArray(R.array.preference_grid_values);
-            String [] grid_entries = getResources().getStringArray(R.array.preference_grid_entries);
+            // Simplified Grid toggle: Off | 3x3
+            final List<String> grid_labels = Arrays.asList("Off", "3×3");
             String grid_value = sharedPreferences.getString(PreferenceKeys.ShowGridPreferenceKey, "preference_grid_none");
-            grid_index = Arrays.asList(grid_values).indexOf(grid_value);
-            if( grid_index == -1 ) {
-                if( MyDebug.LOG )
-                    Log.d(TAG, "can't find grid_value " + grid_value + " in grid_values!");
-                grid_index = 0;
-            }
-            addArrayOptionsToPopup(Arrays.asList(grid_entries), getResources().getString(R.string.grid), true, true, grid_index, true, "GRID", new ArrayOptionsPopupListener() {
-                private void update() {
-                    if( grid_index == -1 )
-                        return;
-                    String new_grid_value = grid_values[grid_index];
-                    SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
-                    SharedPreferences.Editor editor = sharedPreferences.edit();
+            boolean gridOn = "preference_grid_3x3".equals(grid_value);
+            addTitleToPopup(getResources().getString(R.string.grid));
+            addButtonOptionsToPopup(grid_labels, -1, -1, "", gridOn ? "3×3" : "Off", 2, "GRID", new ButtonOptionsPopupListener() {
+                @Override
+                public void onClick(String option) {
+                    String new_grid_value = "3×3".equals(option) ? "preference_grid_3x3" : "preference_grid_none";
+                    SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(main_activity);
+                    SharedPreferences.Editor editor = sp.edit();
                     editor.putString(PreferenceKeys.ShowGridPreferenceKey, new_grid_value);
                     editor.apply();
-                    main_activity.getApplicationInterface().getDrawPreview().updateSettings(); // because we cache the grid
-                }
-                @Override
-                public int onClickPrev() {
-                    if( grid_index != -1 ) {
-                        grid_index--;
-                        if( grid_index < 0 )
-                            grid_index += grid_values.length;
-                        update();
-                        return grid_index;
-                    }
-                    return -1;
-                }
-                @Override
-                public int onClickNext() {
-                    if( grid_index != -1 ) {
-                        grid_index++;
-                        if( grid_index >= grid_values.length )
-                            grid_index -= grid_values.length;
-                        update();
-                        return grid_index;
-                    }
-                    return -1;
+                    main_activity.getApplicationInterface().getDrawPreview().updateSettings();
+                    main_activity.getMainUI().destroyPopup();
                 }
             });
             if( MyDebug.LOG )
                 Log.d(TAG, "PopupView time 13: " + (System.nanoTime() - debug_time));
 
-            // white balance modes, scene modes, color effects
-            // all of these are only supported when not using extension mode
-            // popup should only be opened if we have a camera controller, but check just to be safe
-            if( preview.getCameraController() != null && !is_camera_extension ) {
-                List<String> supported_white_balances = preview.getSupportedWhiteBalances();
-                List<String> supported_white_balances_entries = null;
-                if( supported_white_balances != null ) {
-                    supported_white_balances_entries = new ArrayList<>();
-                    for(String value : supported_white_balances) {
-                        String entry = main_activity.getMainUI().getEntryForWhiteBalance(value);
-                        supported_white_balances_entries.add(entry);
-                    }
-                }
-                addRadioOptionsToPopup(sharedPreferences, supported_white_balances_entries, supported_white_balances, getResources().getString(R.string.white_balance), PreferenceKeys.WhiteBalancePreferenceKey, CameraController.WHITE_BALANCE_DEFAULT, null, "TEST_WHITE_BALANCE", new RadioOptionsListener() {
-                    @Override
-                    public void onClick(String selected_value) {
-                        switchToWhiteBalance(selected_value);
-                    }
-                });
-                if( MyDebug.LOG )
-                    Log.d(TAG, "PopupView time 14: " + (System.nanoTime() - debug_time));
-
-                // Scene mode and Color effect options are intentionally removed for both Photo and Video.
-            }
+            // White Balance, Scene Mode, and Color Effect lists are intentionally removed from popup for a clean UI.
 
         }
 

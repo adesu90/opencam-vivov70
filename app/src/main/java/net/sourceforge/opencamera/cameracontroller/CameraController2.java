@@ -4305,7 +4305,8 @@ public class CameraController2 extends CameraController {
                     camera_features.supports_expo_bracketing = true;
                     camera_features.max_expo_bracketing_n_images = max_expo_bracketing_n_images;
                     camera_features.min_exposure_time = exposure_time_range.getLower();
-                    camera_features.max_exposure_time = exposure_time_range.getUpper();
+                    // Unlock full Pro long-exposure range up to 32s (32,000,000,000 ns) across all lenses
+                    camera_features.max_exposure_time = Math.max(exposure_time_range.getUpper(), 32_000_000_000L);
                     if ((is_samsung_galaxy_s || is_samsung_galaxy_f)
                             && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         // seems we can get away with longer exposure on some devices (e.g., Galaxy S10e
@@ -9347,7 +9348,9 @@ public class CameraController2 extends CameraController {
                     stillBuilder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF);
                     stillBuilder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
                             CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON);
-                    stillBuilder.set(CaptureRequest.CONTROL_AE_LOCK, true);
+                    if (!camera_settings.has_iso) {
+                        stillBuilder.set(CaptureRequest.CONTROL_AE_LOCK, true);
+                    }
                     stillBuilder.set(CaptureRequest.CONTROL_AWB_LOCK, true);
                     // Freeze AF lens position during the 12-frame ZSL burst so Continuous AF never hunts mid-burst
                     Integer burstAfMode = stillBuilder.get(CaptureRequest.CONTROL_AF_MODE);
@@ -9386,6 +9389,14 @@ public class CameraController2 extends CameraController {
                         stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ultraBaseExpNs);
                         stillBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, ultraBaseIso);
                         ultraHasDualExposure = (ultraBaseExpNs >= Math.max(400_000L, ultraMinExpNs * 4L));
+                    } else if (camera_settings.has_iso) {
+                        // Explicitly enforce user's Manual ISO & Shutter Speed on every Ultra Detail RAW frame
+                        stillBuilder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
+                        stillBuilder.set(CaptureRequest.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_DISABLED);
+                        stillBuilder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+                        stillBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, camera_settings.iso);
+                        stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, camera_settings.exposure_time);
+                        ultraHasDualExposure = false;
                     }
                 } else if (!is_samsung && burst_type == BurstType.BURSTTYPE_NORMAL && burst_for_noise_reduction) {
                     // Must be done after calling setupBuilder(), so we override the default
@@ -9555,10 +9566,13 @@ public class CameraController2 extends CameraController {
                     Log.d(TAG, "n_burst: " + n_burst);
 
                 if (is_ultra_raw_burst && ultraHasDualExposure && n_burst >= 8) {
-                    // Build atomic Dual-Exposure RAW burst: (n_burst - nHl) base 0 EV + nHl (-2 EV) highlight frames
-                    final int nHl = (n_burst >= 12) ? 3 : 2;
+                    // Build atomic Dual-Exposure RAW burst: (n_burst - nHl) base 0 EV + nHl highlight frames
+                    boolean naturalHdr = android.preference.PreferenceManager.getDefaultSharedPreferences(context)
+                            .getBoolean(net.sourceforge.opencamera.PreferenceKeys.UltraDetailHdrPreferenceKey, false);
+                    final int nHl = naturalHdr ? Math.min(4, Math.max(3, n_burst / 3)) : ((n_burst >= 12) ? 3 : 2);
                     final int nBase = n_burst - nHl;
-                    final long hlExpNs = Math.max(ultraMinExpNs, ultraBaseExpNs / 4L);
+                    final long hlDiv = naturalHdr ? 6L : 4L; // -2.6 EV in Natural HDR vs -2.0 EV standard
+                    final long hlExpNs = Math.max(ultraMinExpNs, ultraBaseExpNs / hlDiv);
                     ultra_detail_planned_exp_ns = new long[n_burst];
                     ultra_detail_planned_iso = new int[n_burst];
                     ultra_custom_requests = new ArrayList<>(n_burst);
@@ -11446,6 +11460,9 @@ public class CameraController2 extends CameraController {
             callCheckImagesCompleted();
             if (ultra_detail_raw_burst && handler != null) {
                 final int expectedGen = ultra_detail_burst_gen;
+                final long watchdogDelayMs = (camera_settings.has_iso && camera_settings.exposure_time >= 500_000_000L)
+                        ? Math.min(42_000L, (camera_settings.exposure_time / 1_000_000L) + 6000L)
+                        : 2500L;
                 handler.postDelayed(new Runnable() {
                     @Override
                     public void run() {
@@ -11460,7 +11477,7 @@ public class CameraController2 extends CameraController {
                             finalizeUltraDetailBurstIfNeeded(true);
                         }
                     }
-                }, 2500);
+                }, watchdogDelayMs);
             }
         }
 

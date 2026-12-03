@@ -776,6 +776,18 @@ public class ImageSaver extends Thread {
                             PreferenceKeys.UltraDetailColorProfilePreferenceKey, "sony_standard");
                     int colorProfile = net.sourceforge.opencamera.ultraraw.UltraRawProcessor
                             .colorProfileFromPreference(colorProfilePref);
+                    Preview previewRef = main_activity.getPreview();
+                    boolean isManualIso = (previewRef != null && previewRef.getCameraController() != null
+                            && previewRef.getCameraController().isManualISO());
+                    boolean isEvAdjusted = (previewRef != null && previewRef.getCurrentExposure() != 0);
+                    final boolean honorManualExposure = isManualIso || isEvAdjusted;
+                    boolean naturalHdr = sharedPreferences.getBoolean(
+                            PreferenceKeys.UltraDetailHdrPreferenceKey, false)
+                            && !honorManualExposure
+                            && (main_activity.getMainUI() == null || !main_activity.getMainUI().isOneUiProMode());
+                    int colorProfileFlags = colorProfile
+                            | (naturalHdr ? 0x100 : 0)
+                            | (honorManualExposure ? 0x200 : 0);
                     boolean saveLinearDng = sharedPreferences.getBoolean(
                             PreferenceKeys.UltraDetailSaveDngPreferenceKey, false);
 
@@ -804,7 +816,7 @@ public class ImageSaver extends Thread {
                     bitmap = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.processBatchToBitmap(
                             nativeBatchHandle,
                             meta,
-                            colorProfile,
+                            colorProfileFlags,
                             zoomSrScale,
                             dngPath,
                             rotDeg,
@@ -876,6 +888,39 @@ public class ImageSaver extends Thread {
                         }
                         Log.i(TAG, "Applied Ultra Detail Lanczos-3 zoom crop " + effectiveCropFactor
                                 + "x -> crop=" + cropW + "x" + cropH + " out=" + targetW + "x" + targetH);
+                    }
+
+                    // Hexagon NPU Semantic Masking (zero-AI-texture: subject-aware backlight fill + true skin-tone protection)
+                    // Skip in explicit manual ISO/Shutter/EV mode so brightness matches live preview 1:1.
+                    if (!honorManualExposure) try {
+                        net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks masks =
+                                net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.analyze(appContext, outputBitmap);
+                        if (masks != null && (masks.subjectCoverage >= 0.025f || masks.skinCoverage >= 0.004f)) {
+                            if (!outputBitmap.isMutable()) {
+                                Bitmap mutableCopy = outputBitmap.copy(Bitmap.Config.ARGB_8888, true);
+                                if (mutableCopy != null) {
+                                    outputBitmap.recycle();
+                                    if (outputBitmap == bitmap) bitmap = null;
+                                    rotatedBitmap = mutableCopy;
+                                    outputBitmap = mutableCopy;
+                                }
+                            }
+                            long tNpuApply = System.nanoTime();
+                            float fillEv = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuNaturalRefinement(
+                                    outputBitmap, masks.subjectMask, masks.skinMask,
+                                    masks.width, masks.height, colorProfile);
+                            double applyMs = (System.nanoTime() - tNpuApply) / 1_000_000.0;
+                            Log.i(TAG, String.format(Locale.US,
+                                    "NPU_SEMANTIC [delegate=%s infer=%.1fms apply=%.1fms subj=%.1f%% skin=%.1f%% fill=+%.2fEV]",
+                                    masks.delegateName, masks.inferMs, applyMs,
+                                    masks.subjectCoverage * 100f, masks.skinCoverage * 100f, fillEv));
+                        } else if (masks != null) {
+                            Log.i(TAG, String.format(Locale.US,
+                                    "NPU_SEMANTIC [delegate=%s infer=%.1fms skipped: no subject/skin (subj=%.1f%%)]",
+                                    masks.delegateName, masks.inferMs, masks.subjectCoverage * 100f));
+                        }
+                    } catch (Throwable npuErr) {
+                        Log.w(TAG, "NPU semantic refinement skipped: " + npuErr.getMessage());
                     }
 
                     tempJpeg = File.createTempFile("ultra_detail_", ".jpg", main_activity.getCacheDir());

@@ -226,21 +226,36 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     }
 
     ultraraw::PipelineConfig cfg;
-    cfg.colorProfile = static_cast<int>(colorProfile);
+    const bool naturalHdr = (static_cast<int>(colorProfile) & 0x100) != 0;
+    const bool honorManualExposure = (static_cast<int>(colorProfile) & 0x200) != 0;
+    cfg.colorProfile = static_cast<int>(colorProfile) & 0xFF;
     cfg.zoomSrScale = (zoomSrScale == 4) ? 4 : ((zoomSrScale == 2) ? 2 : 1);
-    // Stricter anti-shake & sharpness rejection on Telephoto lens (13.85mm / ~75mm equiv)
+    if (honorManualExposure) {
+        // User explicitly set Manual ISO/Shutter or EV compensation: disable autoExpGain so
+        // captured photo brightness matches the live preview 1:1!
+        cfg.targetMidtoneLinear = 0.0f;
+        cfg.shadowRecoveryStrength = 0.10f;
+    } else if (naturalHdr) {
+        // Natural HDR (PHOTO Auto mode): wider shadow recovery + silky highlight roll-off,
+        // preserving 100% natural color science with zero halo or flat HDR look!
+        cfg.shadowRecoveryStrength = std::max(cfg.shadowRecoveryStrength, 0.48f);
+        cfg.highlightCompression = std::min(1.0f, cfg.highlightCompression + 0.14f);
+        cfg.localContrastStrength = std::max(cfg.localContrastStrength, 0.10f);
+    }
+    // Stricter anti-shake, sharpness rejection & gentle atmospheric dehaze on Telephoto lens (13.85mm / ~75mm equiv)
     if (focalLengthMm >= 10.0f) {
         cfg.minSharpnessRatio = (cfg.zoomSrScale >= 4) ? 0.90f : 0.88f;
         cfg.gyroRejectRadPerSec = (cfg.zoomSrScale >= 4) ? 0.22f : 0.28f;
+        cfg.dehazeStrength = std::max(cfg.dehazeStrength, 0.18f);
     }
     if (cfg.zoomSrScale >= 2) {
         // Calibrate optical RL PSF for 2x / 4x Super-Resolution grid + telephoto atmospheric dehaze
         cfg.rlSigmaCenter = (cfg.zoomSrScale == 4) ? 1.72f : 1.38f;
         cfg.rlSigmaCorner = (cfg.zoomSrScale == 4) ? 1.92f : 1.65f;
         cfg.rlIterations = (cfg.zoomSrScale == 4) ? 12 : 9;
-        cfg.dehazeStrength = (cfg.zoomSrScale == 4) ? 0.34f : 0.30f;
-        cfg.localContrastStrength = (cfg.zoomSrScale == 4) ? 0.32f : 0.30f;
-        cfg.fineTextureStrength = (cfg.zoomSrScale == 4) ? 0.36f : 0.42f;
+        cfg.dehazeStrength = (cfg.zoomSrScale == 4) ? 0.24f : 0.22f;
+        cfg.localContrastStrength = (cfg.zoomSrScale == 4) ? 0.12f : 0.10f;
+        cfg.fineTextureStrength = (cfg.zoomSrScale == 4) ? 0.20f : 0.22f;
     }
     ultraraw::StageTimingsMs timings;
     const size_t numFrames = batch->frames.size();
@@ -743,6 +758,190 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeCropUpscaleLanc
     if (outArr == nullptr) return nullptr;
     env->SetIntArrayRegion(outArr, 0, dstW * dstH, reinterpret_cast<const jint*>(dst.data()));
     return outArr;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNaturalRefinement(
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jintArray argbPixelsArr,
+        jint width,
+        jint height,
+        jbyteArray subjectMaskArr,
+        jbyteArray skinMaskArr,
+        jint maskW,
+        jint maskH,
+        jint colorProfile) {
+    if (argbPixelsArr == nullptr || subjectMaskArr == nullptr || skinMaskArr == nullptr
+            || width <= 0 || height <= 0 || maskW <= 1 || maskH <= 1) {
+        return 0.0f;
+    }
+    const size_t N = static_cast<size_t>(width) * height;
+    const size_t M = static_cast<size_t>(maskW) * maskH;
+    if (static_cast<size_t>(env->GetArrayLength(argbPixelsArr)) < N
+            || static_cast<size_t>(env->GetArrayLength(subjectMaskArr)) < M
+            || static_cast<size_t>(env->GetArrayLength(skinMaskArr)) < M) {
+        return 0.0f;
+    }
+
+    std::vector<uint8_t> rawSubj(M), rawSkin(M);
+    env->GetByteArrayRegion(subjectMaskArr, 0, static_cast<jsize>(M), reinterpret_cast<jbyte*>(rawSubj.data()));
+    env->GetByteArrayRegion(skinMaskArr, 0, static_cast<jsize>(M), reinterpret_cast<jbyte*>(rawSkin.data()));
+
+    // Smooth 5x5 feather on 256x256 semantic masks so transitions between subject/background are 100% invisible
+    std::vector<float> subjMask(M, 0.0f), skinMask(M, 0.0f);
+    for (int y = 0; y < maskH; ++y) {
+        for (int x = 0; x < maskW; ++x) {
+            float sSum = 0.0f, kSum = 0.0f;
+            int cnt = 0;
+            for (int dy = -2; dy <= 2; ++dy) {
+                int yy = std::max(0, std::min(maskH - 1, y + dy));
+                for (int dx = -2; dx <= 2; ++dx) {
+                    int xx = std::max(0, std::min(maskW - 1, x + dx));
+                    const size_t idx = static_cast<size_t>(yy) * maskW + xx;
+                    sSum += static_cast<float>(rawSubj[idx]);
+                    kSum += static_cast<float>(rawSkin[idx]);
+                    cnt++;
+                }
+            }
+            const float inv = 1.0f / (255.0f * cnt);
+            subjMask[static_cast<size_t>(y) * maskW + x] = sSum * inv;
+            skinMask[static_cast<size_t>(y) * maskW + x] = kSum * inv;
+        }
+    }
+
+    std::vector<uint32_t> pixels(N);
+    env->GetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(pixels.data()));
+
+    // Precompute sRGB <-> linear LUTs for ultra-fast optical-accurate fill light
+    float srgbToLin[256];
+    for (int i = 0; i < 256; ++i) {
+        float c = static_cast<float>(i) / 255.0f;
+        srgbToLin[i] = (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    }
+
+    // Subsample subject vs background linear luminance to detect true backlit portraits/subjects
+    double subjLumSum = 0.0, subjW = 0.0;
+    double bgLumSum = 0.0, bgW = 0.0;
+    double skinCovSum = 0.0;
+    const int stepY = std::max(1, height / 128);
+    const int stepX = std::max(1, width / 128);
+    int sampleCount = 0;
+    for (int y = 0; y < height; y += stepY) {
+        const int my = std::min(maskH - 1, (y * maskH) / height);
+        const size_t row = static_cast<size_t>(y) * width;
+        for (int x = 0; x < width; x += stepX) {
+            const int mx = std::min(maskW - 1, (x * maskW) / width);
+            const size_t mIdx = static_cast<size_t>(my) * maskW + mx;
+            const float sp = subjMask[mIdx];
+            const float kp = skinMask[mIdx];
+            skinCovSum += kp;
+            sampleCount++;
+
+            const uint32_t p = pixels[row + x];
+            const float r = srgbToLin[(p >> 16) & 0xFF];
+            const float g = srgbToLin[(p >> 8) & 0xFF];
+            const float b = srgbToLin[p & 0xFF];
+            const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+
+            if (sp > 0.55f) {
+                subjLumSum += lum * sp;
+                subjW += sp;
+            } else if (sp < 0.15f) {
+                bgLumSum += lum * (1.0f - sp);
+                bgW += (1.0f - sp);
+            }
+        }
+    }
+
+    const float subjCoverage = (sampleCount > 0) ? static_cast<float>(subjW / sampleCount) : 0.0f;
+    const float skinCoverage = (sampleCount > 0) ? static_cast<float>(skinCovSum / sampleCount) : 0.0f;
+    const float meanSubjLum = (subjW > 10.0) ? static_cast<float>(subjLumSum / subjW) : 0.5f;
+    const float meanBgLum = (bgW > 10.0) ? static_cast<float>(bgLumSum / bgW) : 0.5f;
+
+    // Subject-aware backlight fill (Sony Eye-DRO): ONLY when a foreground subject is genuinely backlit
+    float backlightFillEv = 0.0f;
+    if (subjCoverage >= 0.025f && subjCoverage <= 0.85f && meanBgLum > meanSubjLum * 1.35f && meanSubjLum < 0.36f) {
+        const float ratio = meanBgLum / std::max(0.03f, meanSubjLum);
+        backlightFillEv = std::max(0.0f, std::min(0.38f, (ratio - 1.35f) * 0.24f));
+    }
+
+    const bool applySkinProtection = (colorProfile != ultraraw::COLOR_PROFILE_MONOCHROME) && (skinCoverage >= 0.004f);
+    if (backlightFillEv < 0.02f && !applySkinProtection) {
+        return 0.0f; // Zero pixel modification when neither backlit subject nor human skin is present
+    }
+
+    const float skinDesatStrength = (colorProfile == ultraraw::COLOR_PROFILE_A6000_VIVID) ? 0.14f : 0.08f;
+    const int numThreads = ultraraw::clampNumThreads(0);
+
+    ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const float fy = (static_cast<float>(y) + 0.5f) * static_cast<float>(maskH) / static_cast<float>(height) - 0.5f;
+            const float cy = std::max(0.0f, std::min(static_cast<float>(maskH - 1), fy));
+            const int y0 = static_cast<int>(cy);
+            const int y1 = std::min(maskH - 1, y0 + 1);
+            const float ty = cy - y0;
+            const size_t mRow0 = static_cast<size_t>(y0) * maskW;
+            const size_t mRow1 = static_cast<size_t>(y1) * maskW;
+            uint32_t* pRow = pixels.data() + static_cast<size_t>(y) * width;
+
+            for (int x = 0; x < width; ++x) {
+                const float fx = (static_cast<float>(x) + 0.5f) * static_cast<float>(maskW) / static_cast<float>(width) - 0.5f;
+                const float cx = std::max(0.0f, std::min(static_cast<float>(maskW - 1), fx));
+                const int x0 = static_cast<int>(cx);
+                const int x1 = std::min(maskW - 1, x0 + 1);
+                const float tx = cx - x0;
+
+                const float sp = (subjMask[mRow0 + x0] * (1.0f - tx) + subjMask[mRow0 + x1] * tx) * (1.0f - ty)
+                               + (subjMask[mRow1 + x0] * (1.0f - tx) + subjMask[mRow1 + x1] * tx) * ty;
+                const float kp = (skinMask[mRow0 + x0] * (1.0f - tx) + skinMask[mRow0 + x1] * tx) * (1.0f - ty)
+                               + (skinMask[mRow1 + x0] * (1.0f - tx) + skinMask[mRow1 + x1] * tx) * ty;
+
+                if (sp < 0.04f && kp < 0.04f) continue;
+
+                const uint32_t p = pRow[x];
+                float r = srgbToLin[(p >> 16) & 0xFF];
+                float g = srgbToLin[(p >> 8) & 0xFF];
+                float b = srgbToLin[p & 0xFF];
+                float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+
+                // 1. Highlight-safe optical fill light on backlit subject/face
+                if (backlightFillEv >= 0.02f && sp > 0.04f) {
+                    const float hlProtect = 1.0f - std::max(0.0f, std::min(1.0f, (lum - 0.55f) / 0.35f));
+                    const float blkProtect = std::max(0.0f, std::min(1.0f, lum / 0.008f));
+                    const float gain = std::exp2(backlightFillEv * sp * hlProtect * blkProtect);
+                    r *= gain;
+                    g *= gain;
+                    b *= gain;
+                    lum *= gain;
+                }
+
+                // 2. NPU True Skin-Tone Protection (prevents oversaturated red/orange cast on faces)
+                if (applySkinProtection && kp > 0.08f && lum > 0.02f && lum < 0.90f) {
+                    const float maxC = std::max(r, std::max(g, b));
+                    const float minC = std::min(r, std::min(g, b));
+                    const float sat = (maxC > 1e-4f) ? ((maxC - minC) / maxC) : 0.0f;
+                    if (sat > 0.28f) {
+                        const float excess = std::min(1.0f, (sat - 0.28f) / 0.45f);
+                        const float pull = skinDesatStrength * kp * excess;
+                        r = r + pull * (lum - r);
+                        g = g + pull * (lum - g);
+                        b = b + pull * (lum - b);
+                    }
+                }
+
+                auto toSrgb8 = [](float v) -> uint32_t {
+                    float c = std::max(0.0f, std::min(1.0f, v));
+                    float s = (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
+                    return static_cast<uint32_t>(std::max(0, std::min(255, static_cast<int>(s * 255.0f + 0.5f))));
+                };
+                pRow[x] = 0xFF000000u | (toSrgb8(r) << 16) | (toSrgb8(g) << 8) | toSrgb8(b);
+            }
+        }
+    });
+
+    env->SetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(pixels.data()));
+    return backlightFillEv;
 }
 
 JNIEXPORT void JNICALL

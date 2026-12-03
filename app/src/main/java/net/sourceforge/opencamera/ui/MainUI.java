@@ -161,16 +161,24 @@ public class MainUI {
             galleryButton.setClipToOutline(true);
         }
 
-        // One UI bottom mode switcher (PHOTO | VIDEO) wired strictly to existing clickedSwitchVideo()
+        // One UI bottom mode switcher (PHOTO [Auto] | VIDEO | PRO [Manual])
         final View photoTab = main_activity.findViewById(R.id.oneui_mode_photo);
         if (photoTab != null) {
             photoTab.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    if (main_activity.getPreview() != null && main_activity.getPreview().isVideo()
-                            && !main_activity.getPreview().isVideoRecording()) {
+                    Preview preview = main_activity.getPreview();
+                    if (preview == null || preview.isVideoRecording()) return;
+                    oneui_pro_mode = false;
+                    closeExposureUI();
+                    if (preview.isVideo()) {
                         main_activity.clickedSwitchVideo(v);
                     }
+                    // Mode Auto: fast Continuous AF + automatic ISO & shutter speed
+                    ensureFastAutoFocus(preview, false);
+                    setAutoExposureMode();
+                    updateOneUiModeBar();
+                    destroyPopup();
                 }
             });
         }
@@ -179,8 +187,82 @@ public class MainUI {
             videoTab.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    if (main_activity.getPreview() != null && !main_activity.getPreview().isVideo()) {
+                    Preview preview = main_activity.getPreview();
+                    if (preview == null) return;
+                    oneui_pro_mode = false;
+                    closeExposureUI();
+                    setAutoExposureMode();
+                    if (!preview.isVideo()) {
                         main_activity.clickedSwitchVideo(v);
+                    }
+                    updateOneUiModeBar();
+                    destroyPopup();
+                }
+            });
+        }
+        final View proTab = main_activity.findViewById(R.id.oneui_mode_pro);
+        if (proTab != null) {
+            proTab.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Preview preview = main_activity.getPreview();
+                    if (preview == null || preview.isVideoRecording()) return;
+                    oneui_pro_mode = true;
+                    if (preview.isVideo()) {
+                        main_activity.clickedSwitchVideo(v);
+                    }
+                    updateOneUiModeBar();
+                    destroyPopup();
+                    if (preview.getCameraController() != null && !preview.isPreviewStarting()
+                            && main_activity.supportsExposureButton()) {
+                        openManualIsoShutterUI();
+                    }
+                }
+            });
+        }
+
+        // Top-bar Natural HDR toggle (PHOTO Auto mode only)
+        final View hdrBtn = main_activity.findViewById(R.id.oneui_hdr);
+        if (hdrBtn != null) {
+            hdrBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
+                    boolean next = !prefs.getBoolean(PreferenceKeys.UltraDetailHdrPreferenceKey, false);
+                    prefs.edit().putBoolean(PreferenceKeys.UltraDetailHdrPreferenceKey, next).apply();
+                    updateOneUiHdrButton();
+                    showTopNotification(next ? "HDR On" : "HDR Off", 1400);
+                }
+            });
+        }
+
+        // Direct AF / MF buttons inside PRO sliders panel
+        final TextView proAfBtn = main_activity.findViewById(R.id.oneui_pro_focus_af);
+        final TextView proMfBtn = main_activity.findViewById(R.id.oneui_pro_focus_mf);
+        if (proAfBtn != null) {
+            proAfBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Preview preview = main_activity.getPreview();
+                    if (preview == null) return;
+                    ensureFastAutoFocus(preview, preview.isVideo());
+                    updateProFocusToggleUI();
+                    showTopNotification("Auto Focus", 1200);
+                }
+            });
+        }
+        if (proMfBtn != null) {
+            proMfBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Preview preview = main_activity.getPreview();
+                    if (preview == null) return;
+                    List<String> supported = preview.getSupportedFocusValues();
+                    if (supported != null && supported.contains("focus_mode_manual2")) {
+                        preview.updateFocus("focus_mode_manual2", false, false);
+                        syncFocusSliderPosition();
+                        updateProFocusToggleUI();
+                        showTopNotification("Manual Focus", 1200);
                     }
                 }
             });
@@ -388,13 +470,14 @@ public class MainUI {
         if (!popup_container_only) {
             top_icon = main_activity.findViewById(R.id.settings);
 
-            // Keep preview container permanently centered in both Portrait and Landscape so
-            // rotating the phone never shifts or jumps the viewfinder box.
+            // Keep preview container permanently anchored at top-center in both Portrait and Landscape
+            // so rotating the phone never shifts or jumps the viewfinder box.
             View previewContainer = main_activity.findViewById(R.id.preview);
             if (previewContainer != null) {
                 RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) previewContainer.getLayoutParams();
                 clearRelativeRules(lp);
-                lp.addRule(RelativeLayout.CENTER_IN_PARENT, RelativeLayout.TRUE);
+                lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
                 lp.setMargins(0, 0, 0, 0);
                 previewContainer.setLayoutParams(lp);
             }
@@ -470,6 +553,19 @@ public class MainUI {
                 lp.setMargins(is_rev_land ? dp(8) : 0, top_inset, is_rev_land ? 0 : dp(8), 0);
                 flashBtn.setLayoutParams(lp);
                 setViewRotation(flashBtn, ui_rotation);
+            }
+
+            View hdrTopBtn = main_activity.findViewById(R.id.oneui_hdr);
+            if (hdrTopBtn != null) {
+                RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) hdrTopBtn.getLayoutParams();
+                clearRelativeRules(lp);
+                lp.width = dp(44);
+                lp.height = dp(44);
+                lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+                lp.addRule(top_inward_from_right, R.id.oneui_flash);
+                lp.setMargins(is_rev_land ? dp(8) : 0, top_inset, is_rev_land ? 0 : dp(8), 0);
+                hdrTopBtn.setLayoutParams(lp);
+                setViewRotation(hdrTopBtn, ui_rotation);
             }
 
             View flashPopover = main_activity.findViewById(R.id.oneui_flash_popover);
@@ -1008,6 +1104,7 @@ public class MainUI {
             syncFocusSliderPosition();
             updateExposureButtonStyle();
             updateOneUiFlashIcon();
+            updateOneUiHdrButton();
             updateColorProfilePreview();
         }
 
@@ -1063,24 +1160,97 @@ public class MainUI {
         }
     }
 
-    /** Updates the One UI bottom PHOTO | VIDEO mode bar to mirror Preview.isVideo(). */
+    private boolean oneui_pro_mode = false;
+
+    public boolean isOneUiProMode() {
+        return oneui_pro_mode;
+    }
+
+    private void ensureFastAutoFocus(Preview preview, boolean isVideo) {
+        if (preview == null) return;
+        List<String> supported = preview.getSupportedFocusValues();
+        if (supported == null) return;
+        String target = isVideo ? "focus_mode_continuous_video" : "focus_mode_continuous_picture";
+        if (!supported.contains(target)) {
+            target = "focus_mode_auto";
+        }
+        if (supported.contains(target) && !target.equals(preview.getCurrentFocusValue())) {
+            preview.updateFocus(target, false, false);
+        }
+    }
+
+    private void updateProFocusToggleUI() {
+        View row = main_activity.findViewById(R.id.oneui_pro_focus_row);
+        TextView afBtn = main_activity.findViewById(R.id.oneui_pro_focus_af);
+        TextView mfBtn = main_activity.findViewById(R.id.oneui_pro_focus_mf);
+        Preview preview = main_activity.getPreview();
+        if (row == null || afBtn == null || mfBtn == null || preview == null) return;
+        List<String> supported = preview.getSupportedFocusValues();
+        boolean canMf = (oneui_pro_mode && !preview.isVideo()
+                && supported != null && supported.contains("focus_mode_manual2"));
+        row.setVisibility(canMf ? View.VISIBLE : View.GONE);
+        if (!canMf) return;
+        boolean isMf = "focus_mode_manual2".equals(preview.getCurrentFocusValue());
+        int activeColor = ContextCompat.getColor(main_activity, R.color.oneui_accent_amber);
+        int normalColor = ContextCompat.getColor(main_activity, R.color.oneui_text_primary);
+        afBtn.setBackgroundResource(isMf ? R.drawable.oneui_pill_surface : R.drawable.oneui_zoom_chip_selected);
+        afBtn.setTextColor(isMf ? normalColor : activeColor);
+        mfBtn.setBackgroundResource(isMf ? R.drawable.oneui_zoom_chip_selected : R.drawable.oneui_pill_surface);
+        mfBtn.setTextColor(isMf ? activeColor : normalColor);
+    }
+
+    /** Updates the One UI bottom PHOTO | VIDEO | PRO mode bar. */
     public void updateOneUiModeBar() {
         TextView photoTab = main_activity.findViewById(R.id.oneui_mode_photo);
         TextView videoTab = main_activity.findViewById(R.id.oneui_mode_video);
+        TextView proTab = main_activity.findViewById(R.id.oneui_mode_pro);
         if (photoTab == null || videoTab == null || main_activity.getPreview() == null) {
             return;
         }
         boolean isVideo = main_activity.getPreview().isVideo();
+        if (isVideo) {
+            oneui_pro_mode = false;
+        }
+        boolean isPro = (!isVideo && oneui_pro_mode);
+        boolean isPhotoAuto = (!isVideo && !isPro);
         int activeColor = ContextCompat.getColor(main_activity, R.color.oneui_accent_amber);
         int inactiveColor = ContextCompat.getColor(main_activity, R.color.oneui_text_secondary);
 
-        photoTab.setTextColor(isVideo ? inactiveColor : activeColor);
-        photoTab.setBackgroundResource(isVideo ? 0 : R.drawable.oneui_mode_pill_active);
-        photoTab.setTypeface(null, isVideo ? Typeface.NORMAL : Typeface.BOLD);
+        photoTab.setTextColor(isPhotoAuto ? activeColor : inactiveColor);
+        photoTab.setBackgroundResource(isPhotoAuto ? R.drawable.oneui_mode_pill_active : 0);
+        photoTab.setTypeface(null, isPhotoAuto ? Typeface.BOLD : Typeface.NORMAL);
 
         videoTab.setTextColor(isVideo ? activeColor : inactiveColor);
         videoTab.setBackgroundResource(isVideo ? R.drawable.oneui_mode_pill_active : 0);
         videoTab.setTypeface(null, isVideo ? Typeface.BOLD : Typeface.NORMAL);
+
+        if (proTab != null) {
+            proTab.setTextColor(isPro ? activeColor : inactiveColor);
+            proTab.setBackgroundResource(isPro ? R.drawable.oneui_mode_pill_active : 0);
+            proTab.setTypeface(null, isPro ? Typeface.BOLD : Typeface.NORMAL);
+        }
+        updateExposureButtonStyle();
+        updateOneUiHdrButton();
+    }
+
+    /** Shows Natural HDR button strictly in PHOTO Auto mode (hidden in VIDEO & PRO). */
+    public void updateOneUiHdrButton() {
+        ImageButton hdrBtn = main_activity.findViewById(R.id.oneui_hdr);
+        if (hdrBtn == null) return;
+        Preview preview = main_activity.getPreview();
+        boolean showHdr = (preview != null && !preview.isVideo() && !oneui_pro_mode
+                && !inImmersiveMode() && show_gui_photo);
+        hdrBtn.setVisibility(showHdr ? View.VISIBLE : View.GONE);
+        if (!showHdr) return;
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        boolean enabled = prefs.getBoolean(PreferenceKeys.UltraDetailHdrPreferenceKey, false);
+        if (enabled) {
+            hdrBtn.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_accent_amber));
+            hdrBtn.setBackgroundResource(R.drawable.oneui_circle_button_active_bg);
+        } else {
+            hdrBtn.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_text_primary));
+            hdrBtn.setBackgroundResource(R.drawable.oneui_circle_button_bg);
+        }
     }
 
     /** Updates the top One UI status pill with active camera quality/FPS/HDR strictly from existing state. */
@@ -2162,8 +2332,9 @@ public class MainUI {
         }
         boolean manualActive = preview != null && preview.getCameraController() != null
                 && preview.getCameraController().isManualISO();
+        boolean isProMode = (oneui_pro_mode && preview != null && !preview.isVideo());
         boolean active = isExposureUIOpen() || manualActive;
-        btn.setImageResource(R.drawable.iso_icon);
+        btn.setImageResource(isProMode ? R.drawable.iso_icon : R.drawable.ev_icon);
         if (active) {
             btn.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_accent_amber));
             btn.setBackgroundResource(R.drawable.oneui_circle_button_active_bg);
@@ -3969,7 +4140,8 @@ public class MainUI {
         if (preview == null) return;
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
         String oldIso = prefs.getString(PreferenceKeys.ISOPreferenceKey, CameraController.ISO_DEFAULT);
-        if (!oldIso.equals(CameraController.ISO_DEFAULT)) {
+        boolean hwManual = (preview.getCameraController() != null && preview.getCameraController().isManualISO());
+        if (!oldIso.equals(CameraController.ISO_DEFAULT) || hwManual) {
             SharedPreferences.Editor editor = prefs.edit();
             editor.putString(PreferenceKeys.ISOPreferenceKey, CameraController.ISO_DEFAULT);
             editor.putLong(PreferenceKeys.ExposureTimePreferenceKey, CameraController.EXPOSURE_TIME_DEFAULT);
@@ -4374,11 +4546,13 @@ public class MainUI {
         closeOneUiQuickDrawer();
         oneui_zoom_slider_expanded = false;
         ImageButton view = main_activity.findViewById(R.id.exposure);
-        view.setImageResource(R.drawable.ic_exposure_white_48dp);
+        boolean isProModeBtn = (oneui_pro_mode && preview != null && !preview.isVideo());
+        view.setImageResource(isProModeBtn ? R.drawable.iso_icon : R.drawable.ev_icon);
         view.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_accent_amber));
         view.setBackgroundResource(R.drawable.oneui_circle_button_active_bg);
         View sliders_container = main_activity.findViewById(R.id.sliders_container);
         sliders_container.setVisibility(View.VISIBLE);
+        updateProFocusToggleUI();
         syncZoomSliderVisibility();
         Animation animation = AnimationUtils.loadAnimation(main_activity, R.anim.fade_in);
         sliders_container.startAnimation(animation);
@@ -4465,6 +4639,16 @@ public class MainUI {
                                 if (preview.getCameraController() != null
                                         && preview.getCameraController().captureResultHasExposureTime()) {
                                     long exposure_time = preview.getCameraController().captureResultExposureTime();
+                                    // Preserve live metered exposure brightness when switching from Auto -> Manual ISO
+                                    int chosenIso = preview.parseManualISOValue(option);
+                                    if (chosenIso > 0 && preview.getCameraController().captureResultHasIso()) {
+                                        int meteredIso = preview.getCameraController().captureResultIso();
+                                        if (meteredIso > 0) {
+                                            long compensated = Math.round(exposure_time * ((double) meteredIso / (double) chosenIso));
+                                            exposure_time = Math.max(preview.getMinimumExposureTime(),
+                                                    Math.min(preview.getMaximumExposureTime(), compensated));
+                                        }
+                                    }
                                     editor.putLong(PreferenceKeys.ExposureTimePreferenceKey, exposure_time);
                                 }
                                 editor.apply();
@@ -4491,15 +4675,16 @@ public class MainUI {
                 iso_buttons.add(btn);
             }
         }
-        if (supported_isos != null) {
-            View iso_container_view = main_activity.findViewById(R.id.iso_container);
-            iso_container_view.setVisibility(View.VISIBLE);
+        final boolean isProMode = (oneui_pro_mode && !preview.isVideo());
+        View iso_container_view = main_activity.findViewById(R.id.iso_container);
+        if (iso_container_view != null) {
+            iso_container_view.setVisibility((isProMode && supported_isos != null) ? View.VISIBLE : View.GONE);
         }
 
         View exposure_seek_bar = main_activity.findViewById(R.id.exposure_container);
         View manual_exposure_seek_bar = main_activity.findViewById(R.id.manual_exposure_container);
         String iso_value = main_activity.getApplicationInterface().getISOPref();
-        if (main_activity.getPreview().usingCamera2API() && !iso_value.equals(CameraController.ISO_DEFAULT)) {
+        if (isProMode && main_activity.getPreview().usingCamera2API() && !iso_value.equals(CameraController.ISO_DEFAULT)) {
             exposure_seek_bar.setVisibility(View.GONE);
 
             // with Camera2 API, when using manual ISO we instead show sliders for ISO range

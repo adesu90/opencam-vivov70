@@ -101,15 +101,19 @@ float samplePyrBilinear(int baseOff, int w, int h, float fx, float fy) {
 
 float filmicTonemapWide(float x, float compression) {
     if (x <= 0.0) return 0.0;
-    float toe = x * (x + 0.012) / (x + 0.022);
+    float toe = x * (x + 0.010) / (x + 0.024);
     const float a = 2.51;
     const float b = 0.020;
-    const float c = 2.38;
-    const float d = 0.50;
+    const float c = 2.43;
+    const float d = 0.59;
     const float e = 0.14;
-    float s = toe * (1.26 - 0.18 * compression);
-    float y = (s * (a * s + b)) / (s * (c * s + d) + e);
-    return clamp(y, 0.0, 1.0);
+    float aces = (toe * (a * toe + b)) / (toe * (c * toe + d) + e);
+    const float whitePt = 3.8;
+    float comp = max(0.35, compression);
+    float rawReinhard = (toe * (1.0 + toe / (whitePt * whitePt))) / (1.0 + toe * comp);
+    float maxReinhard = (whitePt * (1.0 + 1.0 / whitePt)) / (1.0 + whitePt * comp);
+    float reinhardNorm = rawReinhard / max(0.5, maxReinhard);
+    return clamp(0.55 * aces + 0.45 * reinhardNorm, 0.0, 1.0);
 }
 
 uint linearToSrgb8(float v) {
@@ -212,15 +216,15 @@ void main() {
     float lumBoosted = max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
     float mappedLum = filmicTonemapWide(lumBoosted, u.comp);
     if (u.colorProfile == COLOR_PROFILE_SONY_STANDARD) {
-        float brillMask = smoothstep01(0.14, 0.42, mappedLum)
-                        * (1.0 - smoothstep01(0.68, 0.92, mappedLum));
-        float deepAnchor = 1.0 - smoothstep01(0.01, 0.11, mappedLum);
-        mappedLum = clamp(mappedLum * (1.0 + 0.055 * brillMask - 0.035 * deepAnchor), 0.0, 1.0);
+        float brillMask = smoothstep01(0.16, 0.44, mappedLum)
+                        * (1.0 - smoothstep01(0.68, 0.90, mappedLum));
+        float deepAnchor = 1.0 - smoothstep01(0.01, 0.13, mappedLum);
+        mappedLum = clamp(mappedLum * (1.0 + 0.032 * brillMask - 0.048 * deepAnchor), 0.0, 1.0);
     } else if (u.colorProfile == COLOR_PROFILE_A6000_VIVID) {
-        float brillMask = smoothstep01(0.12, 0.40, mappedLum)
-                        * (1.0 - smoothstep01(0.70, 0.93, mappedLum));
-        float deepAnchor = 1.0 - smoothstep01(0.01, 0.14, mappedLum);
-        mappedLum = clamp(mappedLum * (1.0 + 0.072 * brillMask - 0.062 * deepAnchor), 0.0, 1.0);
+        float brillMask = smoothstep01(0.14, 0.42, mappedLum)
+                        * (1.0 - smoothstep01(0.68, 0.91, mappedLum));
+        float deepAnchor = 1.0 - smoothstep01(0.01, 0.15, mappedLum);
+        mappedLum = clamp(mappedLum * (1.0 + 0.045 * brillMask - 0.068 * deepAnchor), 0.0, 1.0);
     }
     float lumRatio = mappedLum / lumBoosted;
     r *= lumRatio;
@@ -362,13 +366,13 @@ void main() {
                 r *= skyDensity;
                 g *= skyDensity;
                 b *= (skyDensity + 0.045 * skyMask);
-            } else if (g > r && g > b) {
-                float greenDom = min(1.0, (g - max(r, b)) / max(1e-4, g));
-                float folMask = smoothstep01(0.03, 0.25, mappedLum) * greenDom;
-                r = max(0.0, r * (1.0 - 0.045 * folMask));
-                g *= (1.0 + 0.035 * folMask);
-                b *= (1.0 + 0.012 * folMask);
-            } else if (r > g && r > b) {
+                } else if (g > r && g > b) {
+                    float greenDom = min(1.0, (g - max(r, b)) / max(1e-4, g));
+                    float folMask = smoothstep01(0.03, 0.25, mappedLum) * greenDom;
+                    r = max(0.0, r * (1.0 - 0.035 * folMask));
+                    g *= (1.0 + 0.045 * folMask);
+                    b *= (1.0 - 0.030 * folMask);
+                } else if (r > g && r > b) {
                 float redDom = min(1.0, (r - g) / max(1e-4, r));
                 float redMask = smoothstep01(0.18, 0.55, redDom)
                               * (1.0 - smoothstep01(0.65, 0.88, mappedLum));
@@ -388,19 +392,21 @@ void main() {
             float neutMask = (1.0 - smoothstep01(0.05, 0.14, sat))
                            * smoothstep01(0.30, 0.65, mappedLum);
             float curLumN = max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
-            float pull = 0.28 * neutMask;
+            float pull = 0.24 * neutMask;
             r = mix(r, curLumN, pull);
             g = mix(g, curLumN, pull);
             b = mix(b, curLumN, pull);
+            r *= (1.0 + 0.010 * neutMask);
+            b *= (1.0 - 0.014 * neutMask);
         }
     }
 
-    // 5. AgX-style soft highlight desaturation near white
+    // 5. AgX-style soft highlight desaturation near white (gentle onset keeps white roofs gradated)
     if (u.colorProfile != COLOR_PROFILE_MONOCHROME) {
         float maxC = max(r, max(g, b));
-        if (maxC > 0.78) {
-            float t = min(1.0, (maxC - 0.78) / 0.55);
-            float desat = t * t * 0.50;
+        if (maxC > 0.84) {
+            float t = min(1.0, (maxC - 0.84) / 0.55);
+            float desat = t * t * 0.40;
             r = mix(r, mappedLum, desat);
             g = mix(g, mappedLum, desat);
             b = mix(b, mappedLum, desat);

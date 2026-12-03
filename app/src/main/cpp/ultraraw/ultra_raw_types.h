@@ -97,18 +97,18 @@ struct PipelineConfig {
     int rlIterations = 7;
     float rlSigmaCenter = 0.86f;
     float rlSigmaCorner = 1.32f;
-    float rlDampStrength = 0.95f;
-    // Sony A6000 (BIONZ X Standard) tone curve + crisp clarity + subtractive color depth
-    float dehazeStrength = 0.16f;
-    float fineTextureStrength = 0.36f;
-    float localContrastStrength = 0.22f;
-    float globalDepthStrength = 0.10f;
-    float colorDepthStrength = 0.16f;
-    // Luminous highlight shoulder + calibrated 18% middle gray + natural shadow recovery
-    float highlightCompression = 0.56f;
-    float exposureBoost = 1.40f;
-    float targetMidtoneLinear = 0.180f;
-    float shadowRecoveryStrength = 0.42f;
+    float rlDampStrength = 0.68f;
+    // Natural Mirrorless (Sony A6000) tone curve: clean optical detail without HDR clarity crunch
+    float dehazeStrength = 0.12f;
+    float fineTextureStrength = 0.15f;
+    float localContrastStrength = 0.06f;
+    float globalDepthStrength = 0.03f;
+    float colorDepthStrength = 0.18f;
+    // Silky highlight shoulder + grounded daylight middle gray + true optical shadow depth
+    float highlightCompression = 0.68f;
+    float exposureBoost = 0.96f;
+    float targetMidtoneLinear = 0.125f;
+    float shadowRecoveryStrength = 0.12f;
     // Active color science / film simulation profile (COLOR_PROFILE_*)
     int colorProfile = COLOR_PROFILE_SONY_STANDARD;
     // Zoom-Aware EWA Super-Resolution ROI scale:
