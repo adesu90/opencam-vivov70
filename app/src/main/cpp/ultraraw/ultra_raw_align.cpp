@@ -384,16 +384,20 @@ int selectSharpestReferenceFrame(
         int numThreads,
         std::vector<double>* outScores,
         const std::vector<float>* frameEvScales,
-        const std::vector<float>* frameGyroMotion) {
+        const std::vector<float>* frameGyroMotion,
+        int zoomSrScale) {
     if (outScores) outScores->assign(frames.size(), 1.0);
     if (frames.size() <= 1) return 0;
 
-    // Evaluate Tenengrad + Laplacian on green pixels across central 80% ROI,
-    // combined with optional gyroscope angular-velocity stability penalty.
-    const int x0 = (width * 10) / 100;
-    const int x1 = (width * 90) / 100;
-    const int y0 = (height * 10) / 100;
-    const int y1 = (height * 90) / 100;
+    // Evaluate Tenengrad + Laplacian on green pixels inside the active zoom ROI:
+    // - 1x (zoomSrScale == 1): central 80% (10%..90%)
+    // - 2x/10x (zoomSrScale == 2): central 52% (24%..76%)
+    // - 20x/50x (zoomSrScale == 4): central 28% (36%..64%) so lucky-frame ranking scores ONLY the zoomed subject!
+    const int marginPct = (zoomSrScale >= 4) ? 36 : ((zoomSrScale == 2) ? 24 : 10);
+    const int x0 = (width * marginPct) / 100;
+    const int x1 = (width * (100 - marginPct)) / 100;
+    const int y0 = (height * marginPct) / 100;
+    const int y1 = (height * (100 - marginPct)) / 100;
 
     int gx = 0, gy = 0;
     for (int dy = 0; dy < 2; ++dy) {

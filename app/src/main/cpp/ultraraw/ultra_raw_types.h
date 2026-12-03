@@ -190,7 +190,8 @@ int selectSharpestReferenceFrame(
         int numThreads,
         std::vector<double>* outScores = nullptr,
         const std::vector<float>* frameEvScales = nullptr,
-        const std::vector<float>* frameGyroMotion = nullptr);
+        const std::vector<float>* frameGyroMotion = nullptr,
+        int zoomSrScale = 1);
 
 void alignFrameCoarseToFine(
         const std::vector<uint16_t>& refRaw,

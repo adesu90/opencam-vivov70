@@ -50,7 +50,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeCreateBatch(
     batch->height = height;
     batch->cfaPattern = cfaPattern;
     batch->createdAt = Clock::now();
-    const size_t cap = static_cast<size_t>(std::max(1, std::min(16, static_cast<int>(expectedFrames))));
+    const size_t cap = static_cast<size_t>(std::max(1, std::min(20, static_cast<int>(expectedFrames))));
     const size_t pixelsPerFrame = static_cast<size_t>(width) * static_cast<size_t>(height);
 
     // Pre-allocate all expected RAW frame buffers upfront in parallel so nativeAddRawFrame
@@ -230,17 +230,17 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     cfg.zoomSrScale = (zoomSrScale == 4) ? 4 : ((zoomSrScale == 2) ? 2 : 1);
     // Stricter anti-shake & sharpness rejection on Telephoto lens (13.85mm / ~75mm equiv)
     if (focalLengthMm >= 10.0f) {
-        cfg.minSharpnessRatio = 0.88f;
-        cfg.gyroRejectRadPerSec = 0.28f;
+        cfg.minSharpnessRatio = (cfg.zoomSrScale >= 4) ? 0.90f : 0.88f;
+        cfg.gyroRejectRadPerSec = (cfg.zoomSrScale >= 4) ? 0.22f : 0.28f;
     }
     if (cfg.zoomSrScale >= 2) {
         // Calibrate optical RL PSF for 2x / 4x Super-Resolution grid + telephoto atmospheric dehaze
-        cfg.rlSigmaCenter = (cfg.zoomSrScale == 4) ? 1.62f : 1.38f;
-        cfg.rlSigmaCorner = (cfg.zoomSrScale == 4) ? 1.85f : 1.65f;
-        cfg.rlIterations = 9;
-        cfg.dehazeStrength = 0.30f;
-        cfg.localContrastStrength = 0.30f;
-        cfg.fineTextureStrength = (cfg.zoomSrScale == 4) ? 0.34f : 0.42f;
+        cfg.rlSigmaCenter = (cfg.zoomSrScale == 4) ? 1.72f : 1.38f;
+        cfg.rlSigmaCorner = (cfg.zoomSrScale == 4) ? 1.92f : 1.65f;
+        cfg.rlIterations = (cfg.zoomSrScale == 4) ? 12 : 9;
+        cfg.dehazeStrength = (cfg.zoomSrScale == 4) ? 0.34f : 0.30f;
+        cfg.localContrastStrength = (cfg.zoomSrScale == 4) ? 0.32f : 0.30f;
+        cfg.fineTextureStrength = (cfg.zoomSrScale == 4) ? 0.36f : 0.42f;
     }
     ultraraw::StageTimingsMs timings;
     const size_t numFrames = batch->frames.size();
@@ -271,12 +271,12 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
         frameEvScales[f] = std::max(0.5f, std::min(8.0f, ratio));
     }
 
-    // 1. Reference Frame Selection (Tenengrad + Laplacian + Gyro stability) among Base Exposure frames
+    // 1. Reference Frame Selection (Tenengrad + Laplacian on zoom ROI + Gyro stability) among Base Exposure frames
     auto tStage = Clock::now();
     std::vector<double> sharpnessScores;
     const int refIdx = ultraraw::selectSharpestReferenceFrame(
             batch->frames, meta.width, meta.height, meta.cfaPattern, meta.numThreads,
-            &sharpnessScores, &frameEvScales, &batch->gyroRadPerSec);
+            &sharpnessScores, &frameEvScales, &batch->gyroRadPerSec, cfg.zoomSrScale);
     timings.refFrameIndex = refIdx;
     timings.refSelectMs = elapsedMs(tStage);
 
@@ -339,6 +339,32 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
                 frameAccepted[idx] = true;
                 acceptedBaseCount++;
                 rejectedCount = std::max(0, rejectedCount - 1);
+            }
+        }
+    }
+    // Lucky-Frame Top-K Selection for high-zoom telephoto (10x / 20x / 50x):
+    // Keep only the sharpest ~60-72% of base frames inside the center zoom ROI so micro-shaken frames
+    // never soften the 2x/4x EWA Super-Resolution reconstruction!
+    if ((cfg.zoomSrScale >= 4 || (cfg.zoomSrScale == 2 && focalLengthMm >= 10.0f)) && acceptedBaseCount > 6) {
+        std::vector<size_t> acceptedBaseOrder;
+        for (size_t f = 0; f < numFrames; ++f) {
+            if (frameAccepted[f] && frameEvScales[f] < 1.35f) {
+                acceptedBaseOrder.push_back(f);
+            }
+        }
+        std::sort(acceptedBaseOrder.begin(), acceptedBaseOrder.end(), [&](size_t a, size_t b) {
+            return sharpnessScores[a] > sharpnessScores[b];
+        });
+        const float keepFrac = (cfg.zoomSrScale >= 4) ? 0.60f : 0.72f;
+        const int maxKeep = (cfg.zoomSrScale >= 4) ? 10 : 12;
+        const int targetKeep = std::max(6, std::min(maxKeep,
+                static_cast<int>(std::lround(acceptedBaseOrder.size() * keepFrac))));
+        for (size_t i = static_cast<size_t>(targetKeep); i < acceptedBaseOrder.size(); ++i) {
+            const size_t dropIdx = acceptedBaseOrder[i];
+            if (static_cast<int>(dropIdx) != refIdx && frameAccepted[dropIdx]) {
+                frameAccepted[dropIdx] = false;
+                acceptedBaseCount--;
+                rejectedCount++;
             }
         }
     }
