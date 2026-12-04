@@ -60,6 +60,7 @@ public final class UltraRawProcessor {
     public static final int COLOR_PROFILE_RICH_WARM      = 2;
     public static final int COLOR_PROFILE_MONOCHROME     = 3;
     public static final int COLOR_PROFILE_A6000_VIVID    = 4;
+    public static final int COLOR_PROFILE_ZEISS          = 5;
 
     public static int colorProfileFromPreference(String prefValue) {
         if (prefValue == null) return COLOR_PROFILE_SONY_STANDARD;
@@ -72,6 +73,8 @@ public final class UltraRawProcessor {
                 return COLOR_PROFILE_RICH_WARM;
             case "monochrome":
                 return COLOR_PROFILE_MONOCHROME;
+            case "zeiss":
+                return COLOR_PROFILE_ZEISS;
             default:
                 return COLOR_PROFILE_SONY_STANDARD;
         }

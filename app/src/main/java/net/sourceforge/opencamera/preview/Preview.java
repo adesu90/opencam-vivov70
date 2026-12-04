@@ -6706,15 +6706,9 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
 
             boolean has_capture_rate_factor = Math.abs(applicationInterface.getVideoCaptureRateFactor() - 1.0f) > 1.0e-5f;
             String pref_dynamic_range = applicationInterface.getVideoDynamicRangePref();
-            String pref_video_log = android.preference.PreferenceManager
-                    .getDefaultSharedPreferences(getContext())
-                    .getString(net.sourceforge.opencamera.PreferenceKeys.VideoLogPreferenceKey, "off");
-            // Guard: a 10-bit HDR/HLG stream must never be pushed through the 8-bit GPU Log shader,
-            // otherwise the log curve is applied on top of the HAL's HDR transfer and the result is
-            // washed-out/broken. Force the standard HAL pipeline in that case.
-            if (!"off".equals(pref_dynamic_range)) {
-                pref_video_log = "off";
-            }
+            // Log is now a Dynamic Range option (10-bit SDR). Picture profiles were removed, so derive
+            // the GPU log profile from the dynamic range selection (professional flat log).
+            String pref_video_log = "log".equals(pref_dynamic_range) ? "prolog" : "off";
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     && ProMediaCodecVideoRecorder.shouldUseFor(using_android_l, video_high_speed,
                             has_capture_rate_factor, profile, pref_dynamic_range, pref_video_log)) {

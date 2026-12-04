@@ -1362,7 +1362,7 @@ public class MainUI {
             return;
         }
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
-        String profile = prefs.getString(PreferenceKeys.UltraDetailColorProfilePreferenceKey, "sony_standard");
+        String profile = prefs.getString(PreferenceKeys.UltraDetailColorProfilePreferenceKey, "zeiss");
         if (profile == null || "sony_standard".equals(profile)) {
             tv.setLayerPaint(null);
             return;
@@ -1405,6 +1405,15 @@ public class MainUI {
                     0,     1.02f, 0,     0, 3f,
                     0,     0,     0.91f, 0, 2f,
                     0,     0,     0,     1, 0
+            });
+        } else if ("zeiss".equals(profile)) {
+            // ZEISS rendering approximation for the live preview (the saved photo uses the exact
+            // ZEISS-vs-normal CCM delta from the device tuning in the native RAW pipeline).
+            cm.set(new float[] {
+                    1.02073f, -0.00653f, -0.01419f, 0, 0,
+                    0.06952f,  0.91587f,  0.01461f, 0, 0,
+                    0.03110f,  0.01289f,  0.95593f, 0, 0,
+                    0,         0,         0,         1, 0
             });
         } else {
             tv.setLayerPaint(null);

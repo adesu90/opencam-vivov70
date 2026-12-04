@@ -253,41 +253,7 @@ public class PreferenceSubPhoto extends PreferenceSubScreen {
             pg.removePreference(pref);
         }
 
-        if( !using_android_l ) {
-            PreferenceGroup pg = (PreferenceGroup)this.findPreference("preference_category_photo_debugging");
-
-            Preference pref = findPreference("preference_camera2_fake_flash");
-            pg.removePreference(pref);
-
-            pref = findPreference("preference_camera2_dummy_capture_hack");
-            pg.removePreference(pref);
-
-            pref = findPreference("preference_camera2_fast_burst");
-            pg.removePreference(pref);
-
-            pref = findPreference("preference_camera2_photo_video_recording");
-            pg.removePreference(pref);
-        }
-        else {
-            if( !supports_photo_video_recording ) {
-                Preference pref = findPreference("preference_camera2_photo_video_recording");
-                PreferenceGroup pg = (PreferenceGroup)this.findPreference("preference_category_photo_debugging");
-                pg.removePreference(pref);
-            }
-        }
-
-        {
-            // remove preference_category_photo_debugging category if empty (which will be the case for old api)
-            PreferenceGroup pg = (PreferenceGroup)this.findPreference("preference_category_photo_debugging");
-            if( MyDebug.LOG )
-                Log.d(TAG, "preference_category_photo_debugging children: " + pg.getPreferenceCount());
-            if( pg.getPreferenceCount() == 0 ) {
-                // pg.getParent() requires API level 26
-                //PreferenceGroup parent = (PreferenceGroup)this.findPreference("preference_screen_photo_settings");
-                PreferenceGroup parent = (PreferenceGroup)this.findPreference("preferences_root");
-                parent.removePreference(pg);
-            }
-        }
+        // Photo debugging category removed from the settings UI entirely.
 
         MyPreferenceFragment.setSummary(findPreference("preference_exif_artist"));
         MyPreferenceFragment.setSummary(findPreference("preference_exif_copyright"));

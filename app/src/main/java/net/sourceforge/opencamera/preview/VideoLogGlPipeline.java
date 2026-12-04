@@ -129,6 +129,7 @@ final class VideoLogGlPipeline {
             case "extra_strong":
             case "jtlog":
             case "jtlog2":
+            case "prolog":
                 return true;
             default:
                 return false;
@@ -166,6 +167,14 @@ final class VideoLogGlPipeline {
                 this.blackLift = 0.110f;
                 this.whiteCeil = 0.900f;
                 this.satScale = 0.36f;
+                break;
+            case "prolog":
+                // Professional flat log (S-Log3 / F-Log-style): very low contrast, lifted blacks,
+                // compressed whites and heavily desaturated, so footage grades cleanly.
+                this.logStrength = 40.0f;
+                this.blackLift = 0.135f;
+                this.whiteCeil = 0.860f;
+                this.satScale = 0.26f;
                 break;
             case "jtlog":
             case "medium":

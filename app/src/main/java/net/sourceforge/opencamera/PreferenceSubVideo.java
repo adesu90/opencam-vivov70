@@ -168,15 +168,19 @@ public class PreferenceSubVideo extends PreferenceSubScreen {
             // (needed for Pixel 6 Pro where setting to sRGB causes camera to fail to open
             // when in video mode)
             Preference pref = findPreference(PreferenceKeys.VideoLogPreferenceKey);
-            // PreferenceGroup pg =
-            // (PreferenceGroup)this.findPreference("preference_screen_video_settings");
-            PreferenceGroup pg = (PreferenceGroup) this.findPreference("preferences_root");
-            pg.removePreference(pref);
+            if (pref != null) {
+                PreferenceGroup pg = (PreferenceGroup) this.findPreference("preferences_root");
+                if (pg != null) {
+                    pg.removePreference(pref);
+                }
+            }
 
             pref = findPreference(PreferenceKeys.VideoProfileGammaPreferenceKey);
             if (pref != null) {
-                pg = (PreferenceGroup) this.findPreference("preferences_root");
-                pg.removePreference(pref);
+                PreferenceGroup pg = (PreferenceGroup) this.findPreference("preferences_root");
+                if (pg != null) {
+                    pg.removePreference(pref);
+                }
             }
         }
 
@@ -188,11 +192,7 @@ public class PreferenceSubVideo extends PreferenceSubScreen {
             pg.removePreference(pref);
         }
 
-        if (!supports_force_video_4k || video_quality == null) {
-            Preference pref = findPreference("preference_force_video_4k");
-            PreferenceGroup pg = (PreferenceGroup) this.findPreference("preference_category_video_debugging");
-            pg.removePreference(pref);
-        }
+        // Force 4K / video debugging category removed from the settings UI.
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             MyPreferenceFragment.filterArrayEntry((ListPreference) findPreference("preference_video_output_format"),

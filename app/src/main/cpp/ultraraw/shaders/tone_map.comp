@@ -77,6 +77,7 @@ const int COLOR_PROFILE_CLASSIC_CHROME = 1;
 const int COLOR_PROFILE_RICH_WARM      = 2;
 const int COLOR_PROFILE_MONOCHROME     = 3;
 const int COLOR_PROFILE_A6000_VIVID    = 4;
+const int COLOR_PROFILE_ZEISS          = 5;
 
 float smoothstep01(float edge0, float edge1, float x) {
     float t = clamp((x - edge0) / max(1e-6, edge1 - edge0), 0.0, 1.0);
@@ -355,7 +356,7 @@ void main() {
                 b = mix(b, curLumN, pull) * (1.0 + 0.008 * neutMask);
             }
         }
-    } else if (u.cd > 0.0 && mappedLum > 0.015 && mappedLum < 0.90) {
+    } else if (u.colorProfile != COLOR_PROFILE_ZEISS && u.cd > 0.0 && mappedLum > 0.015 && mappedLum < 0.90) {
         float maxC = max(r, max(g, b));
         float minC = min(r, min(g, b));
         float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;

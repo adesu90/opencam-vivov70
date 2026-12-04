@@ -541,13 +541,11 @@
     </string-array>
     <string-array name="preference_video_dynamic_range_entries">
         <item>@string/preference_video_dynamic_range_off</item>
-        <item>@string/preference_video_dynamic_range_hlg10</item>
-        <item>@string/preference_video_dynamic_range_hdr10</item>
+        <item>@string/preference_video_dynamic_range_log</item>
     </string-array>
     <string-array name="preference_video_dynamic_range_values">
         <item>off</item>
-        <item>hlg10</item>
-        <item>hdr10</item>
+        <item>log</item>
     </string-array>
     <string-array name="preference_video_color_space_entries">
         <item>@string/preference_video_color_space_auto</item>
@@ -652,8 +650,6 @@
         <item>@string/preference_video_bitrate_80000000</item>
         <item>@string/preference_video_bitrate_90000000</item>
         <item>@string/preference_video_bitrate_100000000</item>
-        <item>@string/preference_video_bitrate_150000000</item>
-        <item>@string/preference_video_bitrate_200000000</item>
     </string-array>
     <string-array name="preference_video_bitrate_values">
         <item>default</item>
@@ -680,8 +676,6 @@
         <item>80000000</item>
         <item>90000000</item>
         <item>100000000</item>
-        <item>150000000</item>
-        <item>200000000</item>
     </string-array>
     <string-array name="preference_units_distance_entries">
         <item>@string/preference_units_distance_m</item>
@@ -907,6 +901,7 @@
         <item>Classic Chrome</item>
         <item>Rich Warm (Portra)</item>
         <item>Monochrome (B&amp;W)</item>
+        <item>ZEISS</item>
     </string-array>
     <string-array name="preference_ultra_detail_color_profile_values">
         <item>sony_standard</item>
@@ -914,6 +909,7 @@
         <item>classic_chrome</item>
         <item>rich_warm</item>
         <item>monochrome</item>
+        <item>zeiss</item>
     </string-array>
     <string-array name="preference_ui_placement_entries">
         <item>@string/preference_ui_placement_left</item>

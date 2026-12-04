@@ -330,6 +330,38 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             Log.d(TAG, "applyVivoStockVideoDefaultsOnce: reset video prefs to stock SDR defaults");
     }
 
+    /** One-time: make the ZEISS color profile the default Ultra Detail look. */
+    private void applyZeissProfileDefaultOnce() {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
+        final String migration_key = "omt_zeiss_default_v1";
+        if (prefs.getBoolean(migration_key, false)) {
+            return;
+        }
+        prefs.edit()
+                .putString(PreferenceKeys.UltraDetailColorProfilePreferenceKey, "zeiss")
+                .putBoolean(migration_key, true)
+                .apply();
+        if (MyDebug.LOG)
+            Log.d(TAG, "applyZeissProfileDefaultOnce: default color profile = zeiss");
+    }
+
+    /** One-time: 10-bit HDR options were removed; clamp any saved HDR dynamic-range to plain SDR. */
+    private void normalizeVideoDynamicRangeOnce() {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
+        final String migration_key = "omt_video_hdr_removed_v1";
+        if (prefs.getBoolean(migration_key, false)) {
+            return;
+        }
+        String dr = prefs.getString(PreferenceKeys.VideoDynamicRangePreferenceKey, "off");
+        if (!"log".equals(dr)) {
+            dr = "off";
+        }
+        prefs.edit()
+                .putString(PreferenceKeys.VideoDynamicRangePreferenceKey, dr)
+                .putBoolean(migration_key, true)
+                .apply();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {        long debug_time = 0;
         if (MyDebug.LOG) {
@@ -350,6 +382,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         PreferenceManager.setDefaultValues(this, R.xml.preferences_sub_video, false); // initialise video preferences
                                                                                       // (including OMT)
         applyVivoStockVideoDefaultsOnce();
+        applyZeissProfileDefaultOnce();
+        normalizeVideoDynamicRangeOnce();
         if (MyDebug.LOG)
             Log.d(TAG, "onCreate: time after setting default preference values: "
                     + (System.currentTimeMillis() - debug_time));

@@ -562,6 +562,7 @@
     <string name="preference_video_dynamic_range">Video dynamic range (10-bit)</string>
     <string name="preference_video_dynamic_range_summary">10-bit HDR needs HEVC Main10 and device support. Photo snapshots and OMT streaming are disabled while recording 10-bit.</string>
     <string name="preference_video_dynamic_range_off">8-bit SDR (default)</string>
+    <string name="preference_video_dynamic_range_log">10-bit Log SDR (flat, editable)</string>
     <string name="preference_video_dynamic_range_hlg10">10-bit HLG10</string>
     <string name="preference_video_dynamic_range_hdr10">10-bit HDR10</string>
     <string name="preference_video_color_space">Video colour space</string>

@@ -650,6 +650,9 @@ public class MyPreferenceFragment extends PreferenceFragment implements OnShared
      *  summary.
      */
     static void setSummary(Preference pref) {
+        if( pref == null ) {
+            return; // preference may have been removed (e.g. optional/experimental settings)
+        }
         if( pref instanceof EditTextPreference ) {
             /* We have a runtime check for using EditTextPreference - we don't want these due to importance of
              * supporting the Google Play emoji policy (see comment in MyEditTextPreference.java) - and this

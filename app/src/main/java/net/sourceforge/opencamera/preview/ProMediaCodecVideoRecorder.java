@@ -330,7 +330,10 @@ public class ProMediaCodecVideoRecorder {
                 : MediaFormat.MIMETYPE_VIDEO_AVC;
         final boolean isHevc = MediaFormat.MIMETYPE_VIDEO_HEVC.equals(videoMime);
         final boolean useLogGl = VideoLogGlPipeline.isLogProfile(videoLogProfile);
-        final boolean is10Bit = !useLogGl && !dynamicRange.equals("off");
+        final boolean isLogDr = "log".equals(dynamicRange);
+        final boolean isHdrDr = "hdr10".equals(dynamicRange) || "hlg10".equals(dynamicRange);
+        // 10-bit for HDR (HLG/PQ) and for Log (10-bit SDR); 10-bit Log needs an HEVC Main10 encoder.
+        final boolean is10Bit = isHdrDr || (isLogDr && isHevc);
 
         int hwMaxBitrate = queryHardwareMaxBitrate(videoMime);
         int targetBitrate = computeSafeTargetBitrate(profile.videoBitRate, hwMaxBitrate);
@@ -357,19 +360,30 @@ public class ProMediaCodecVideoRecorder {
                 MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
 
         if (isHevc && is10Bit) {
-            int encProfile = dynamicRange.equals("hdr10")
-                    ? MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
-                    : MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10;
-            videoFormat.setInteger(MediaFormat.KEY_PROFILE, encProfile);
-            // High Tier Level 5.1 covers 4K60 up to 160 Mbps cleanly without requiring Level 5.2
-            videoFormat.setInteger(MediaFormat.KEY_LEVEL,
-                    MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel51);
-            videoFormat.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020);
-            videoFormat.setInteger(MediaFormat.KEY_COLOR_TRANSFER,
-                    dynamicRange.equals("hdr10")
-                            ? MediaFormat.COLOR_TRANSFER_ST2084
-                            : MediaFormat.COLOR_TRANSFER_HLG);
-            videoFormat.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+            if (isHdrDr) {
+                int encProfile = dynamicRange.equals("hdr10")
+                        ? MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
+                        : MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10;
+                videoFormat.setInteger(MediaFormat.KEY_PROFILE, encProfile);
+                // High Tier Level 5.1 covers 4K60 up to 160 Mbps cleanly without requiring Level 5.2
+                videoFormat.setInteger(MediaFormat.KEY_LEVEL,
+                        MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel51);
+                videoFormat.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020);
+                videoFormat.setInteger(MediaFormat.KEY_COLOR_TRANSFER,
+                        dynamicRange.equals("hdr10")
+                                ? MediaFormat.COLOR_TRANSFER_ST2084
+                                : MediaFormat.COLOR_TRANSFER_HLG);
+                videoFormat.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+            } else {
+                // 10-bit SDR Log: HEVC Main10 but SDR (BT.709) transfer — flat, NOT HDR, easy to grade.
+                videoFormat.setInteger(MediaFormat.KEY_PROFILE,
+                        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
+                videoFormat.setInteger(MediaFormat.KEY_LEVEL,
+                        MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel51);
+                videoFormat.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
+                videoFormat.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+                videoFormat.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+            }
         } else {
             // Explicit BT.709 color aspects for 4K/1080p SDR (avoids BT.601 fallback tag)
             videoFormat.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);

@@ -596,8 +596,100 @@ void restoreOpticalEdgeAcuity(
     });
 }
 
-void applyColorScienceAndToneMap(
-        const std::vector<float>& rgbLinear,
+namespace {
+
+// ZEISS color science tables from this device's vivo nice2.0 tuning (PD2529F_EX).
+// Layout: 4 lux bins (outer) x 5 CCT bins (inner); index = lux*5 + cct.
+static const float kNormalCcm[20][9] = {
+    {1.380000f, -0.237000f, -0.143000f, -0.128000f, 1.166000f, -0.038000f, -0.021000f, -0.565000f, 1.586000f},
+    {1.380000f, -0.237000f, -0.143000f, -0.128000f, 1.166000f, -0.038000f, -0.021000f, -0.565000f, 1.586000f},
+    {1.250000f, -0.305000f, 0.055000f, -0.200000f, 1.221000f, -0.021000f, -0.001000f, -0.407000f, 1.408000f},
+    {1.346800f, -0.231700f, -0.119100f, -0.252800f, 1.517800f, -0.265000f, -0.025100f, -0.467900f, 1.493000f},
+    {1.346800f, -0.231700f, -0.119100f, -0.252800f, 1.517800f, -0.265000f, -0.025100f, -0.467900f, 1.493000f},
+    {1.380000f, -0.237000f, -0.143000f, -0.128000f, 1.166000f, -0.038000f, -0.021000f, -0.565000f, 1.586000f},
+    {1.380000f, -0.237000f, -0.143000f, -0.128000f, 1.166000f, -0.038000f, -0.021000f, -0.565000f, 1.586000f},
+    {1.250000f, -0.305000f, 0.055000f, -0.200000f, 1.221000f, -0.021000f, -0.001000f, -0.407000f, 1.408000f},
+    {1.323800f, -0.211700f, -0.112100f, -0.257800f, 1.517800f, -0.260000f, -0.018000f, -0.413900f, 1.431990f},
+    {1.323800f, -0.211700f, -0.112100f, -0.257800f, 1.517800f, -0.260000f, -0.018000f, -0.413900f, 1.431990f},
+    {1.380000f, -0.237000f, -0.143000f, -0.128000f, 1.166000f, -0.038000f, -0.021000f, -0.565000f, 1.586000f},
+    {1.380000f, -0.237000f, -0.143000f, -0.128000f, 1.166000f, -0.038000f, -0.021000f, -0.565000f, 1.586000f},
+    {1.250000f, -0.305000f, 0.055000f, -0.200000f, 1.221000f, -0.021000f, -0.001000f, -0.407000f, 1.408000f},
+    {1.293800f, -0.241700f, -0.052100f, -0.287800f, 1.487800f, -0.200000f, -0.018000f, -0.413900f, 1.431990f},
+    {1.293800f, -0.241700f, -0.052100f, -0.287800f, 1.487800f, -0.200000f, -0.018000f, -0.413900f, 1.431990f},
+    {1.380000f, -0.237000f, -0.143000f, -0.128000f, 1.166000f, -0.038000f, -0.021000f, -0.565000f, 1.586000f},
+    {1.380000f, -0.237000f, -0.143000f, -0.128000f, 1.166000f, -0.038000f, -0.021000f, -0.565000f, 1.586000f},
+    {1.250000f, -0.305000f, 0.055000f, -0.200000f, 1.221000f, -0.021000f, -0.001000f, -0.407000f, 1.408000f},
+    {1.323800f, -0.211700f, -0.112100f, -0.257800f, 1.517800f, -0.260000f, -0.018000f, -0.413900f, 1.431990f},
+    {1.323800f, -0.211700f, -0.112100f, -0.257800f, 1.517800f, -0.260000f, -0.018000f, -0.413900f, 1.431990f}
+};
+static const float kZeissCcm[20][9] = {
+    {1.164400f, -0.031000f, -0.133400f, -0.208400f, 1.452300f, -0.243900f, -0.089300f, -0.781800f, 1.871100f},
+    {1.164400f, -0.031000f, -0.133400f, -0.208400f, 1.452300f, -0.243900f, -0.089300f, -0.781800f, 1.871100f},
+    {1.406050f, -0.326910f, -0.079140f, -0.186250f, 1.438890f, -0.252640f, 0.000190f, -0.468750f, 1.468560f},
+    {1.476793f, -0.427175f, -0.049618f, -0.194859f, 1.498609f, -0.303750f, 0.007864f, -0.706618f, 1.698754f},
+    {1.476793f, -0.427175f, -0.049618f, -0.194859f, 1.498609f, -0.303750f, 0.007864f, -0.706618f, 1.698754f},
+    {1.164400f, -0.031000f, -0.133400f, -0.208400f, 1.452300f, -0.243900f, -0.089300f, -0.781800f, 1.871100f},
+    {1.164400f, -0.031000f, -0.133400f, -0.208400f, 1.452300f, -0.243900f, -0.089300f, -0.781800f, 1.871100f},
+    {1.406050f, -0.326910f, -0.079140f, -0.186250f, 1.438890f, -0.252640f, 0.000190f, -0.468750f, 1.468560f},
+    {1.353180f, -0.220130f, -0.133050f, -0.144340f, 1.369340f, -0.225000f, 0.020640f, -0.382680f, 1.362040f},
+    {1.353180f, -0.220130f, -0.133050f, -0.144340f, 1.369340f, -0.225000f, 0.020640f, -0.382680f, 1.362040f},
+    {1.164400f, -0.031000f, -0.133400f, -0.208400f, 1.452300f, -0.243900f, -0.089300f, -0.781800f, 1.871100f},
+    {1.164400f, -0.031000f, -0.133400f, -0.208400f, 1.452300f, -0.243900f, -0.089300f, -0.781800f, 1.871100f},
+    {1.406050f, -0.326910f, -0.079140f, -0.186250f, 1.438890f, -0.252640f, 0.000190f, -0.468750f, 1.468560f},
+    {1.353180f, -0.220130f, -0.133050f, -0.144340f, 1.369340f, -0.225000f, 0.020640f, -0.382680f, 1.362040f},
+    {1.353180f, -0.220130f, -0.133050f, -0.144340f, 1.369340f, -0.225000f, 0.020640f, -0.382680f, 1.362040f},
+    {1.164400f, -0.031000f, -0.133400f, -0.208400f, 1.452300f, -0.243900f, -0.089300f, -0.781800f, 1.871100f},
+    {1.164400f, -0.031000f, -0.133400f, -0.208400f, 1.452300f, -0.243900f, -0.089300f, -0.781800f, 1.871100f},
+    {1.406050f, -0.326910f, -0.079140f, -0.186250f, 1.438890f, -0.252640f, 0.000190f, -0.468750f, 1.468560f},
+    {1.353180f, -0.220130f, -0.133050f, -0.144340f, 1.369340f, -0.225000f, 0.020640f, -0.382680f, 1.362040f},
+    {1.353180f, -0.220130f, -0.133050f, -0.144340f, 1.369340f, -0.225000f, 0.020640f, -0.382680f, 1.362040f}
+};
+
+static inline bool invert3x3(const float m[9], float inv[9]) {
+    const float a = m[0], b = m[1], c = m[2];
+    const float d = m[3], e = m[4], f = m[5];
+    const float g = m[6], h = m[7], i = m[8];
+    const float det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if (std::fabs(det) < 1e-9f) return false;
+    const float idet = 1.0f / det;
+    inv[0] = (e * i - f * h) * idet; inv[1] = (c * h - b * i) * idet; inv[2] = (b * f - c * e) * idet;
+    inv[3] = (f * g - d * i) * idet; inv[4] = (a * i - c * g) * idet; inv[5] = (c * d - a * f) * idet;
+    inv[6] = (d * h - e * g) * idet; inv[7] = (b * g - a * h) * idet; inv[8] = (a * e - b * d) * idet;
+    return true;
+}
+static inline void mul3x3(const float a[9], const float b[9], float out[9]) {
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+            out[r * 3 + c] = a[r * 3 + 0] * b[0 + c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+}
+
+// Pick the ZEISS/normal CCM index from scene CCT (via WB gains) and approx lux (via EV100).
+static inline int zeissIndexForScene(float wbR, float wbB, float aperture, long long exposureNs, int iso) {
+    const float q = (wbB > 1e-5f) ? (wbR / wbB) : 1.0f; // R/B gain; low=warm/low-CCT, high=cool/high-CCT
+    int cct;
+    if (q < 0.55f) cct = 0;
+    else if (q < 0.75f) cct = 1;
+    else if (q < 0.95f) cct = 2;
+    else if (q < 1.25f) cct = 3;
+    else cct = 4;
+    const double t = (exposureNs > 0) ? (static_cast<double>(exposureNs) / 1e9) : (1.0 / 60.0);
+    const double N = (aperture > 0.05f) ? aperture : 1.8;
+    const double ev100 = std::log2((N * N) / t) - std::log2(std::max(1, iso) / 100.0);
+    const double L = 2.5 * std::pow(2.0, ev100); // approx scene luminance cd/m^2
+    int lux;
+    if (L < 180.0) lux = 0;
+    else if (L < 350.0) lux = 1;
+    else if (L < 530.0) lux = 2;
+    else lux = 3;
+    int idx = lux * 5 + cct;
+    if (idx < 0) idx = 0;
+    if (idx > 19) idx = 19;
+    return idx;
+}
+
+} // namespace
+
+void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
         const UltraRawMetadata& meta,
         const PipelineConfig& cfg,
         std::vector<uint32_t>& outArgb8888,
@@ -614,6 +706,19 @@ void applyColorScienceAndToneMap(
     const float* m = meta.sensorToSrgb;
     const float postBoost = std::max(0.5f, std::min(4.0f, meta.postRawSensitivityBoost));
     const float expBoost = cfg.exposureBoost * postBoost;
+
+    // ZEISS: select the device's ZEISS-vs-normal CCM delta for this scene's CCT/lux and precompute
+    // the 3x3 delta once (applied per pixel on top of our calibrated sensorToSrgb).
+    const bool useZeiss = (cfg.colorProfile == COLOR_PROFILE_ZEISS);
+    float zeissD[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    if (useZeiss) {
+        const int zIdx = zeissIndexForScene(meta.wbGains[0], meta.wbGains[3],
+                1.8f, meta.exposureTimeNs, meta.iso);
+        float invN[9];
+        if (invert3x3(kNormalCcm[zIdx], invN)) {
+            mul3x3(kZeissCcm[zIdx], invN, zeissD);
+        }
+    }
 
     const float invHalfW = 2.0f / static_cast<float>(std::max(1, W));
     const float invHalfH = 2.0f / static_cast<float>(std::max(1, H));
@@ -655,6 +760,17 @@ void applyColorScienceAndToneMap(
                 float sr = std::max(0.0f, (m[0] * r + m[1] * g + m[2] * b) * expBoost);
                 float sg = std::max(0.0f, (m[3] * r + m[4] * g + m[5] * b) * expBoost);
                 float sb = std::max(0.0f, (m[6] * r + m[7] * g + m[8] * b) * expBoost);
+
+                // ZEISS color profile: apply the scene-adaptive ZEISS-vs-normal CCM delta on top of
+                // our calibrated sensorToSrgb (device white balance preserved, ZEISS rendering added).
+                if (useZeiss) {
+                    const float zR = zeissD[0] * sr + zeissD[1] * sg + zeissD[2] * sb;
+                    const float zG = zeissD[3] * sr + zeissD[4] * sg + zeissD[5] * sb;
+                    const float zB = zeissD[6] * sr + zeissD[7] * sg + zeissD[8] * sb;
+                    sr = std::max(0.0f, zR);
+                    sg = std::max(0.0f, zG);
+                    sb = std::max(0.0f, zB);
+                }
 
                 srgbLin[idx + 0] = sr;
                 srgbLin[idx + 1] = sg;
@@ -1172,7 +1288,7 @@ void applyColorScienceAndToneMap(
                             b = (b + pull * (curLumN - b)) * (1.0f + 0.008f * neutMask);
                         }
                     }
-                } else if (cd > 0.0f && mappedLum > 0.015f && mappedLum < 0.90f) {
+                } else if (colorProfile != COLOR_PROFILE_ZEISS && cd > 0.0f && mappedLum > 0.015f && mappedLum < 0.90f) {
                     // Default: Sony A6000 (BIONZ X Standard) Color Science:
                     // - Clean cobalt sky blues with subtle polarizer-like luminance density
                     // - Natural deep emerald-pine foliage greens (removes muddy yellow-olive cast)

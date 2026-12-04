@@ -805,7 +805,15 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public String getVideoBitratePref() {
-        return sharedPreferences.getString(PreferenceKeys.VideoBitratePreferenceKey, "default");
+        String value = sharedPreferences.getString(PreferenceKeys.VideoBitratePreferenceKey, "default");
+        // Cap at 100 Mbps; clamp any previously-saved 150/200 Mbps values back to default.
+        try {
+            if (!value.equals("default") && Long.parseLong(value) > 100_000_000L) {
+                return "default";
+            }
+        } catch (NumberFormatException ignored) {
+        }
+        return value;
     }
 
     @Override
@@ -930,42 +938,31 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public CameraController.TonemapProfile getVideoTonemapProfile() {
-        String video_log = sharedPreferences.getString(PreferenceKeys.VideoLogPreferenceKey, "off");
-        // only return TONEMAPPROFILE_LOG for values recognised by
-        // getVideoLogProfileStrength()
-        switch (video_log) {
-            case "off":
-                return CameraController.TonemapProfile.TONEMAPPROFILE_OFF;
-            case "rec709":
-                return CameraController.TonemapProfile.TONEMAPPROFILE_REC709;
-            case "srgb":
-                return CameraController.TonemapProfile.TONEMAPPROFILE_SRGB;
-            case "fine":
-            case "low":
-            case "medium":
-            case "strong":
-            case "extra_strong":
-                return CameraController.TonemapProfile.TONEMAPPROFILE_LOG;
-            case "gamma":
-                return CameraController.TonemapProfile.TONEMAPPROFILE_GAMMA;
-            case "jtvideo":
-                return CameraController.TonemapProfile.TONEMAPPROFILE_JTVIDEO;
-            case "jtlog":
-                return CameraController.TonemapProfile.TONEMAPPROFILE_JTLOG;
-            case "jtlog2":
-                return CameraController.TonemapProfile.TONEMAPPROFILE_JTLOG2;
-        }
+        // Video picture profiles were removed. Log is selected via "Video dynamic range" and is
+        // applied by the GPU VideoLogGlPipeline; the HAL tonemap curve is left OFF so it can't
+        // fight the GPU log (and so 8-bit SDR stays default/neutral).
         return CameraController.TonemapProfile.TONEMAPPROFILE_OFF;
     }
 
     @Override
     public String getVideoDynamicRangePref() {
-        return sharedPreferences.getString(PreferenceKeys.VideoDynamicRangePreferenceKey, "off");
+        String value = sharedPreferences.getString(PreferenceKeys.VideoDynamicRangePreferenceKey, "off");
+        // 10-bit HDR (HDR10/HLG10) was removed (unnatural colour); only plain SDR and 10-bit Log SDR
+        // remain. Clamp any previously-saved HDR value back to plain SDR.
+        if ("log".equals(value)) {
+            return "log";
+        }
+        return "off";
     }
 
     @Override
     public String getVideoColorSpacePref() {
-        return sharedPreferences.getString(PreferenceKeys.VideoColorSpacePreferenceKey, "auto");
+        // Colour space now follows the Dynamic Range / picture-profile selection automatically:
+        // - 10-bit HDR10  -> BT.2020 PQ  (auto path)
+        // - 10-bit HLG    -> BT.2020 HLG (auto path)
+        // - 8-bit SDR/Log -> standard BT.709 (auto path, no manual override)
+        // The separate "Video colour space" setting has been removed from the UI.
+        return "auto";
     }
 
     @Override

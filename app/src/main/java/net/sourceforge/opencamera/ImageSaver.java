@@ -773,7 +773,7 @@ public class ImageSaver extends Thread {
                     android.content.SharedPreferences sharedPreferences =
                             android.preference.PreferenceManager.getDefaultSharedPreferences(main_activity);
                     String colorProfilePref = sharedPreferences.getString(
-                            PreferenceKeys.UltraDetailColorProfilePreferenceKey, "sony_standard");
+                            PreferenceKeys.UltraDetailColorProfilePreferenceKey, "zeiss");
                     int colorProfile = net.sourceforge.opencamera.ultraraw.UltraRawProcessor
                             .colorProfileFromPreference(colorProfilePref);
                     Preview previewRef = main_activity.getPreview();

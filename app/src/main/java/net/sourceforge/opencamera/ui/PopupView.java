@@ -152,10 +152,10 @@ public class PopupView extends LinearLayout {
 
             if( !preview.isVideo() && photo_mode == MyApplicationInterface.PhotoMode.UltraDetail ) {
                 // Quick Film Simulation / Color Profile selector (processed in linear RAW)
-                final List<String> profile_labels = Arrays.asList("Sony", "Vivid", "Chrome", "Warm", "Mono");
-                final List<String> profile_values = Arrays.asList("sony_standard", "a6000_vivid", "classic_chrome", "rich_warm", "monochrome");
+                final List<String> profile_labels = Arrays.asList("Sony", "Vivid", "Chrome", "Warm", "Mono", "ZEISS");
+                final List<String> profile_values = Arrays.asList("sony_standard", "a6000_vivid", "classic_chrome", "rich_warm", "monochrome", "zeiss");
                 String cur_profile_val = sharedPreferences.getString(
-                        PreferenceKeys.UltraDetailColorProfilePreferenceKey, "sony_standard");
+                        PreferenceKeys.UltraDetailColorProfilePreferenceKey, "zeiss");
                 int cur_profile_idx = profile_values.indexOf(cur_profile_val);
                 String cur_profile_label = (cur_profile_idx >= 0) ? profile_labels.get(cur_profile_idx) : "Sony";
                 addTitleToPopup(getResources().getString(R.string.ultra_detail_color_profile_title));

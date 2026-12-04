@@ -35,34 +35,7 @@
         android:defaultValue="off"
         />
 
-    <ListPreference
-        android:key="preference_video_color_space"
-        android:title="@string/preference_video_color_space"
-        android:summary="@string/preference_video_color_space_summary"
-        android:entries="@array/preference_video_color_space_entries"
-        android:entryValues="@array/preference_video_color_space_values"
-        android:defaultValue="auto"
-        />
-
-    <!--  if we move this to another PreferenceGroup, we should update code for the findPreference() call -->
-    <ListPreference
-        android:key="preference_video_log"
-        android:title="@string/preference_video_log"
-        android:summary="@string/preference_video_log_summary"
-        android:entries="@array/preference_video_log_entries"
-        android:entryValues="@array/preference_video_log_values"
-        android:defaultValue="off"
-        />
-
-    <ListPreference
-        android:key="preference_video_max_duration"
-        android:title="@string/preference_video_max_duration"
-        android:summary="@string/preference_video_max_duration_summary"
-        android:entries="@array/preference_video_max_duration_entries"
-        android:entryValues="@array/preference_video_max_duration_values"
-        android:defaultValue="0"
-        />
-
+    <!-- Video picture profiles removed: Log is now selected via Dynamic Range. -->
     <ListPreference
         android:key="preference_record_audio_src"
         android:title="@string/preference_record_audio_src"
@@ -72,35 +45,20 @@
         android:defaultValue="audio_src_camcorder"
         />
 
-    <PreferenceCategory
-        android:key="preference_category_video_debugging"
-        android:title="@string/preference_category_video_debugging"
-        >
+    <ListPreference
+        android:key="preference_video_bitrate"
+        android:title="@string/preference_video_bitrate"
+        android:summary="@string/preference_video_bitrate_summary"
+        android:entries="@array/preference_video_bitrate_entries"
+        android:entryValues="@array/preference_video_bitrate_values"
+        android:defaultValue="default"
+        />
 
-        <ListPreference
-            android:key="preference_video_bitrate"
-            android:title="@string/preference_video_bitrate"
-            android:summary="@string/preference_video_bitrate_summary"
-            android:entries="@array/preference_video_bitrate_entries"
-            android:entryValues="@array/preference_video_bitrate_values"
-            android:defaultValue="default"
-            />
-
-        <ListPreference
-            android:key="preference_video_fps"
-            android:title="@string/preference_video_fps"
-            android:summary="@string/preference_video_fps_summary"
-            android:defaultValue="default"
-            />
-
-        <!--  if we move this to another PreferenceGroup, we should update code for the findPreference() call -->
-        <SwitchPreference
-            android:key="preference_force_video_4k"
-            android:title="@string/preference_force_video_4k"
-            android:summary="@string/preference_force_video_4k_summary"
-            android:defaultValue="false"
-            />
-
-    </PreferenceCategory>
+    <ListPreference
+        android:key="preference_video_fps"
+        android:title="@string/preference_video_fps"
+        android:summary="@string/preference_video_fps_summary"
+        android:defaultValue="default"
+        />
 
 </PreferenceScreen>
