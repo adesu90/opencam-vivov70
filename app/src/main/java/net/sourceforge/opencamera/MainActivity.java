@@ -7601,6 +7601,14 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             public void onStartTrackingTouch(SeekBar seekBar) {
                 if (MyDebug.LOG)
                     Log.d(TAG, "manual focus seekbar: onStartTrackingTouch");
+                // If the slider is shown in video while focus is still continuous, taking control
+                // of the slider switches to manual focus so dragging actually pulls focus.
+                if (!is_target_distance) {
+                    String cur_focus = preview.getCurrentFocusValue();
+                    if (cur_focus == null || !cur_focus.equals("focus_mode_manual2")) {
+                        preview.updateFocus("focus_mode_manual2", false, false);
+                    }
+                }
                 has_saved_zoom = false;
                 if (preview.supportsZoom()) {
                     int focus_assist = applicationInterface.getFocusAssistPref();
@@ -7638,6 +7646,10 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         }
         if (is_target_distance) {
             return false; // target seekbar only shown in focus bracketing mode
+        }
+        // In video mode, always offer the manual-focus slider (pull focus while recording).
+        if (preview.isVideo() && preview.supportsFocus() && preview.getMinimumFocusDistance() > 0.0f) {
+            return true;
         }
         boolean is_visible = preview.getCurrentFocusValue() != null
                 && this.getPreview().getCurrentFocusValue().equals("focus_mode_manual2");

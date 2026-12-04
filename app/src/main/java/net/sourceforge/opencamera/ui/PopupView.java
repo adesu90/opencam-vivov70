@@ -554,7 +554,7 @@ public class PopupView extends LinearLayout {
                 }
             }
 
-            if( preview.isVideo() ) {
+            if( false && preview.isVideo() ) {
                 final List<Float> capture_rate_values = main_activity.getApplicationInterface().getSupportedVideoCaptureRates();
                 if( capture_rate_values.size() > 1 ) {
                     if( MyDebug.LOG )
