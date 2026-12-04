@@ -322,13 +322,17 @@ public final class UltraRawMetadata {
             }
         }
 
-        // Next try CaptureResult.COLOR_CORRECTION_TRANSFORM
+        // Next try CaptureResult.COLOR_CORRECTION_TRANSFORM.
+        // NOTE: this matrix maps (WB'd) camera RGB -> XYZ (D50), NOT directly to sRGB. Using it
+        // verbatim as sensorToSrgb (as the old code did) gives a strong magenta/purple cast on
+        // cameras that lack SENSOR_FORWARD_MATRIX (typical of front sensors). Convert through the
+        // same XYZ(D50)->sRGB matrix as the forward-matrix path.
         if (result != null) {
             ColorSpaceTransform cct = result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
             if (cct != null) {
                 float[] cctArr = toFloat3x3(cct);
                 if (isValidMatrix(cctArr)) {
-                    return normalizeRowsToOne(cctArr);
+                    return normalizeRowsToOne(mul3x3(xyzD50ToSrgb, cctArr));
                 }
             }
         }

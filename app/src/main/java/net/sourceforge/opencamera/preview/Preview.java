@@ -2758,7 +2758,8 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             camera_controller.setFocusBracketingNImages(applicationInterface.getFocusBracketingNImagesPref());
             camera_controller.setFocusBracketingAddInfinity(applicationInterface.getFocusBracketingAddInfinityPref());
         } else if (this.supports_burst && applicationInterface.isCameraBurstPref()) {
-            if (applicationInterface.isUltraDetailRawPref() && supportsRaw()) {
+            if (applicationInterface.isUltraDetailRawPref() && supportsRaw()
+                    && camera_controller.getFacing() == CameraController.Facing.FACING_BACK) {
                 camera_controller.setBurstType(CameraController.BurstType.BURSTTYPE_NORMAL);
                 camera_controller.setBurstForNoiseReduction(false, false);
                 camera_controller.setUltraDetailRawBurst(true, applicationInterface.getUltraDetailFramesPref());

@@ -931,7 +931,7 @@ public class ImageSaver extends Thread {
                     // Write complete EXIF metadata (camera, exposure, upright ORIENTATION_NORMAL, GPS)
                     try {
                         ExifInterface exif = new ExifInterface(tempJpeg.getAbsolutePath());
-                        exif.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER);
+                        exif.setAttribute(ExifInterface.TAG_MAKE, "vivo V70");
                         exif.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL);
                         exif.setAttribute(ExifInterface.TAG_SOFTWARE, "Open Camera OMT Ultra Detail");
                         exif.setAttribute(ExifInterface.TAG_DATETIME, dt);
