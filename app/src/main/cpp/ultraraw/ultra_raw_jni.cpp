@@ -236,11 +236,13 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
         cfg.targetMidtoneLinear = 0.0f;
         cfg.shadowRecoveryStrength = 0.10f;
     } else if (naturalHdr) {
-        // Natural HDR (PHOTO Auto mode): wider shadow recovery + silky highlight roll-off,
-        // preserving 100% natural color science with zero halo or flat HDR look!
-        cfg.shadowRecoveryStrength = std::max(cfg.shadowRecoveryStrength, 0.48f);
-        cfg.highlightCompression = std::min(1.0f, cfg.highlightCompression + 0.14f);
-        cfg.localContrastStrength = std::max(cfg.localContrastStrength, 0.10f);
+        // Natural HDR (PHOTO Auto mode): lift shadows locally for a brighter subject, and use a much
+        // longer highlight shoulder so bright sky radiance keeps its cloud/texture gradation instead
+        // of flattening to white. No global exposure boost (that clipped the sky).
+        cfg.naturalHdr = true;
+        cfg.shadowRecoveryStrength = std::max(cfg.shadowRecoveryStrength, 0.58f);
+        cfg.localContrastStrength = std::max(cfg.localContrastStrength, 0.14f);
+        cfg.highlightWhitePoint = 7.0f;
     }
     // Stricter anti-shake, sharpness rejection & gentle atmospheric dehaze on Telephoto lens (13.85mm / ~75mm equiv)
     if (focalLengthMm >= 10.0f) {
@@ -260,30 +262,29 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     ultraraw::StageTimingsMs timings;
     const size_t numFrames = batch->frames.size();
 
-    // Compute per-frame EV scale relative to the brightest (base 0 EV) exposure product (expNs * iso).
-    // Example: base = 20ms @ ISO 100, highlight frame = 5ms @ ISO 100 -> evScale = 4.0 (+2 EV linear boost).
-    double maxExpProduct = 0.0;
+    // Compute per-frame EV scale relative to the BASE (0 EV) exposure product (expNs * iso).
+    // The base frames are the majority of the burst, so their exposure is the median product.
+    // This stays correct whether the burst also contains -EV highlight frames (ratio > 1) and/or
+    // +EV bright shadow frames (ratio < 1) for Natural HDR.
+    std::vector<double> expProducts(numFrames, 1.0);
     for (size_t f = 0; f < numFrames; ++f) {
         const double exp = (f < batch->exposureNs.size() && batch->exposureNs[f] > 0)
                 ? static_cast<double>(batch->exposureNs[f]) : static_cast<double>(meta.exposureTimeNs);
         const double fIso = (f < batch->isos.size() && batch->isos[f] > 0)
                 ? static_cast<double>(batch->isos[f]) : static_cast<double>(meta.iso);
-        const double prod = exp * fIso;
-        if (prod > maxExpProduct) maxExpProduct = prod;
+        expProducts[f] = std::max(1.0, exp * fIso);
     }
-    if (maxExpProduct <= 0.0) maxExpProduct = 1.0;
+    std::vector<double> sortedProducts(expProducts);
+    std::sort(sortedProducts.begin(), sortedProducts.end());
+    const double baseExpProduct = sortedProducts.empty() ? 1.0 : sortedProducts[sortedProducts.size() / 2];
 
     std::vector<float> frameEvScales(numFrames, 1.0f);
     for (size_t f = 0; f < numFrames; ++f) {
-        const double exp = (f < batch->exposureNs.size() && batch->exposureNs[f] > 0)
-                ? static_cast<double>(batch->exposureNs[f]) : static_cast<double>(meta.exposureTimeNs);
-        const double fIso = (f < batch->isos.size() && batch->isos[f] > 0)
-                ? static_cast<double>(batch->isos[f]) : static_cast<double>(meta.iso);
-        const double prod = std::max(1.0, exp * fIso);
-        float ratio = static_cast<float>(maxExpProduct / prod);
+        float ratio = static_cast<float>(baseExpProduct / expProducts[f]);
         // Snap tiny HAL rounding jitter (<8%) back to exact 1.0
         if (std::fabs(ratio - 1.0f) < 0.08f) ratio = 1.0f;
-        frameEvScales[f] = std::max(0.5f, std::min(8.0f, ratio));
+        // Allow down to 0.2 (= +2.3 EV brighter bracket frame) and up to 8 (= -3 EV highlight frame)
+        frameEvScales[f] = std::max(0.2f, std::min(8.0f, ratio));
     }
 
     // 1. Reference Frame Selection (Tenengrad + Laplacian on zoom ROI + Gyro stability) among Base Exposure frames

@@ -174,10 +174,10 @@ public class PreferenceSubVideo extends PreferenceSubScreen {
             pg.removePreference(pref);
 
             pref = findPreference(PreferenceKeys.VideoProfileGammaPreferenceKey);
-            // pg =
-            // (PreferenceGroup)this.findPreference("preference_screen_video_settings");
-            pg = (PreferenceGroup) this.findPreference("preferences_root");
-            pg.removePreference(pref);
+            if (pref != null) {
+                pg = (PreferenceGroup) this.findPreference("preferences_root");
+                pg.removePreference(pref);
+            }
         }
 
         if (!supports_video_stabilization) {

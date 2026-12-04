@@ -285,7 +285,7 @@ inline float sampleBilinearFloat(
 // Natural Mirrorless Filmic S-Curve (Sony A6000 optical density + silky highlight roll-off):
 // Grounded shadow toe (no milky blacks), faithful middle gray, and smooth highlight compression
 // up to 3.8x linear so bright white metal roofs / clouds retain natural texture instead of clipping.
-inline float filmicTonemapWide(float x, float compression) {
+inline float filmicTonemapWide(float x, float compression, float whitePoint) {
     if (x <= 0.0f) return 0.0f;
     // Clean optical shadow toe (grounds blacks naturally without crushing shadow detail)
     const float toe = x * (x + 0.010f) / (x + 0.024f);
@@ -296,8 +296,9 @@ inline float filmicTonemapWide(float x, float compression) {
     const float d = 0.59f;
     const float e = 0.14f;
     const float aces = (toe * (a * toe + b)) / (toe * (c * toe + d) + e);
-    // Extended Reinhard highlight shoulder normalized at whitePt = 3.8 for silky unclipped highlights
-    const float whitePt = 3.8f;
+    // Extended Reinhard highlight shoulder normalized at whitePoint. A larger white point (used for
+    // Natural HDR) spreads bright sky radiance across a wider tonal range -> keeps cloud gradation.
+    const float whitePt = std::max(2.0f, whitePoint);
     const float comp = std::max(0.35f, compression);
     const float rawReinhard = (toe * (1.0f + toe / (whitePt * whitePt))) / (1.0f + toe * comp);
     const float maxReinhard = (whitePt * (1.0f + 1.0f / whitePt)) / (1.0f + whitePt * comp);
@@ -636,7 +637,10 @@ void applyColorScienceAndToneMap(
                     // Strongest trigger when R & B both exceed G in bright highlights (classic magenta clip)
                     const float rbMin = std::min(r, b);
                     const float magExcess = std::max(0.0f, rbMin - g);
-                    const float magTrigger = smoothstep(0.78f, 0.98f, g) * smoothstep(0.02f, 0.16f, magExcess);
+                    // Gate on overall brightness (maxRaw) rather than G alone: on white plastic that
+                    // clips green first, G can already be lower than R/B, so gating on g would miss it
+                    // and leave a purple cast. magExcess still requires R and B both above G.
+                    const float magTrigger = smoothstep(0.75f, 0.95f, maxRaw) * smoothstep(0.01f, 0.10f, magExcess);
                     // General highlight roll-off desaturation when any sensor channel exceeds 0.96
                     const float clipTrigger = smoothstep(0.94f, 1.28f, maxRaw) * 0.85f;
                     const float hlDesat = std::min(1.0f, std::max(magTrigger, clipTrigger));
@@ -731,12 +735,16 @@ void applyColorScienceAndToneMap(
     if (cfg.targetMidtoneLinear > 0.05f && p50Lum > 0.005f) {
         if (p50Lum < cfg.targetMidtoneLinear) {
             const float wantGain = std::pow(cfg.targetMidtoneLinear / p50Lum, 0.65f);
+            // Keep the conservative highlight-headroom cap even in Natural HDR: raising it lifted
+            // the whole sky to flat white. Brightness for the subject comes from local shadow
+            // recovery instead, so the sky keeps its gradient.
             const float hlHeadroomCap = (p98Lum > 0.60f)
                     ? std::max(1.0f, std::min(1.30f, 1.15f / std::max(0.60f, p98Lum)))
                     : 1.85f;
             autoExpGain = std::max(1.0f, std::min(hlHeadroomCap, wantGain));
-        } else if (p50Lum > 0.20f && p98Lum > 0.72f) {
+        } else if (!cfg.naturalHdr && p50Lum > 0.20f && p98Lum > 0.72f) {
             // Gently pull down over-bright midday outdoor scenes to preserve highlight & foliage richness
+            // (disabled in Natural HDR so it doesn't undo the brightening).
             const float pull = std::pow(0.20f / p50Lum, 0.45f);
             autoExpGain = std::max(0.78f, std::min(1.0f, pull));
         }
@@ -882,7 +890,9 @@ void applyColorScienceAndToneMap(
     // Automatically falls through to CPU below if Vulkan is unavailable.
     const std::vector<float>& activeCr = useNightChroma ? smoothCr : shadowCr;
     const std::vector<float>& activeCb = useNightChroma ? smoothCb : shadowCb;
-    if (tryGpuApplyToneMapAndColorScience(
+    // Natural HDR uses a longer highlight white point than the GPU shader's fixed 3.8 shoulder,
+    // so run the CPU tone path for HDR (preserves bright-sky gradation). GPU is used otherwise.
+    if (!cfg.naturalHdr && tryGpuApplyToneMapAndColorScience(
             srgbLin, logLuma, fineBlur,
             l2, w2, h2, l3, w3, h3, l4, w4, h4, l5, w5, h5,
             activeCr, activeCb, W, H,
@@ -947,8 +957,11 @@ void applyColorScienceAndToneMap(
                 // Natural mirrorless shadow recovery (Sony DRO / Fujifilm DR style): lifts dark foreground
                 // shadows smoothly under bright skies while protecting deep true blacks & unclipped highlights!
                 if (effectiveShadowLiftEv > 0.0f) {
+                    // Toe anchor: never lift the deepest blacks (prevents a grey "fog" in dark rooms).
+                    // Lift ramps in only above ~0.3% and reaches full effect around 5% luminance, so
+                    // mid-shadows (fan/table/floor) brighten but true black walls stay grounded.
                     const float shadowMask = (1.0f - smoothstep(0.02f, 0.26f, lum))
-                                           * smoothstep(0.0005f, 0.010f, lum);
+                                           * smoothstep(0.003f, 0.050f, lum);
                     totalLogBoost += effectiveShadowLiftEv * shadowMask;
                 }
                 if (ft > 0.0f) {
@@ -983,7 +996,7 @@ void applyColorScienceAndToneMap(
 
                 // Wide-latitude luminance-preserving filmic highlight roll-off
                 const float lumBoosted = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                float mappedLum = filmicTonemapWide(lumBoosted, comp);
+                float mappedLum = filmicTonemapWide(lumBoosted, comp, cfg.highlightWhitePoint);
                 // Natural mirrorless S-curve contrast: grounded true blacks + subtle clean midtone clarity
                 if (colorProfile == COLOR_PROFILE_SONY_STANDARD) {
                     const float brillMask = smoothstep(0.16f, 0.44f, mappedLum)
@@ -1220,6 +1233,25 @@ void applyColorScienceAndToneMap(
                         // Subtle subtractive warmth: lift R slightly, trim B (no global yellow cast)
                         r *= (1.0f + 0.010f * neutMask);
                         b *= (1.0f - 0.014f * neutMask);
+                    }
+                }
+
+                // Near-white magenta/purple cleanup (Bayer green-clip fringe on white plastic).
+                // If a bright pixel has both R and B above G, pull it toward its luminance. Genuine
+                // warm highlights (B<G) or cyan (R<G) are untouched. Runs after the film profile so
+                // it also neutralises any pink boost re-introduced by A6000 Vivid.
+                if (colorProfile != COLOR_PROFILE_MONOCHROME) {
+                    const float maxC = std::max(r, std::max(g, b));
+                    const float rbMin = std::min(r, b);
+                    const float magEx = rbMin - g;
+                    if (maxC > 0.40f && magEx > 0.0f) {
+                        const float brightMask = smoothstep(0.40f, 0.80f, maxC);
+                        const float magMask = smoothstep(0.0f, 0.06f, magEx);
+                        const float desat = 0.92f * brightMask * magMask;
+                        const float y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                        r = r + desat * (y - r);
+                        g = g + desat * (y - g);
+                        b = b + desat * (y - b);
                     }
                 }
 

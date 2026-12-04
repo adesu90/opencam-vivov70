@@ -296,9 +296,42 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
     private int exposure_seekbar_values_zero; // index in exposure_seekbar_values that maps to zero preview exposure
                                               // compensation
 
+    /**
+     * Vivo-stock-like video defaults. The Vivo camera app records standard SDR BT.709 video with
+     * EIS on, 30fps, auto bitrate and no custom log/HDR grade. Older builds of this app could have
+     * persisted an incompatible combination (e.g. HDR10 + Display P3 + GPU Log shader, or 60fps at
+     * 70 Mbps), which produced badly broken-looking video. This one-time migration resets only the
+     * video preferences to stock-like values; photo settings are left untouched.
+     */
+    private void applyVivoStockVideoDefaultsOnce() {
+        final String migration_key = "omt_vivo_video_defaults_v1";
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
+        if (prefs.getBoolean(migration_key, false)) {
+            return;
+        }
+        SharedPreferences.Editor editor = prefs.edit();
+        // Standard SDR, Rec.709/BT.709 pipeline like the stock camera.
+        editor.putString(PreferenceKeys.VideoDynamicRangePreferenceKey, "off");
+        editor.putString(PreferenceKeys.VideoColorSpacePreferenceKey, "auto");
+        editor.putString(PreferenceKeys.VideoLogPreferenceKey, "off");
+        editor.putString(PreferenceKeys.VideoBitratePreferenceKey, "default");
+        editor.putBoolean(PreferenceKeys.VideoStabilizationPreferenceKey, true);
+        // Reset per-camera frame-rate and resolution choices so defaults apply (30fps / FullHD).
+        for (String key : prefs.getAll().keySet()) {
+            if (key.startsWith("preference_video_fps")
+                    || key.startsWith("video_quality_")
+                    || key.startsWith("preference_capture_rate_")) {
+                editor.remove(key);
+            }
+        }
+        editor.putBoolean(migration_key, true);
+        editor.apply();
+        if (MyDebug.LOG)
+            Log.d(TAG, "applyVivoStockVideoDefaultsOnce: reset video prefs to stock SDR defaults");
+    }
+
     @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        long debug_time = 0;
+    protected void onCreate(Bundle savedInstanceState) {        long debug_time = 0;
         if (MyDebug.LOG) {
             Log.d(TAG, "onCreate: " + this);
             debug_time = System.currentTimeMillis();
@@ -316,6 +349,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                                                                             // default values
         PreferenceManager.setDefaultValues(this, R.xml.preferences_sub_video, false); // initialise video preferences
                                                                                       // (including OMT)
+        applyVivoStockVideoDefaultsOnce();
         if (MyDebug.LOG)
             Log.d(TAG, "onCreate: time after setting default preference values: "
                     + (System.currentTimeMillis() - debug_time));

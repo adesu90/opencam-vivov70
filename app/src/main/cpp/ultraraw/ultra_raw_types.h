@@ -109,6 +109,12 @@ struct PipelineConfig {
     float exposureBoost = 0.96f;
     float targetMidtoneLinear = 0.125f;
     float shadowRecoveryStrength = 0.12f;
+    // Natural HDR (multi-exposure +EV shadow frames): brighter midtone anchor, relaxed
+    // highlight-headroom gain cap and no midday pull-down. Off for normal Ultra Detail.
+    bool naturalHdr = false;
+    // Filmic highlight shoulder white point (linear scene radiance mapped to near-white).
+    // Larger = longer shoulder so bright HDR skies keep gradation instead of flattening.
+    float highlightWhitePoint = 3.8f;
     // Active color science / film simulation profile (COLOR_PROFILE_*)
     int colorProfile = COLOR_PROFILE_SONY_STANDARD;
     // Zoom-Aware EWA Super-Resolution ROI scale:

@@ -320,7 +320,7 @@ void mergeMultiFrameSuperResRgb(
     for (int f = 0; f < numFrames; ++f) {
         if (f == refIndex || !frameAccepted[f]) continue;
         float ev = (frameEvScales && f < static_cast<int>(frameEvScales->size()))
-                ? std::max(0.5f, (*frameEvScales)[f]) : 1.0f;
+                ? std::max(0.2f, (*frameEvScales)[f]) : 1.0f;
         float gyro = (frameGyroMotion && f < static_cast<int>(frameGyroMotion->size()))
                 ? std::max(0.0f, (*frameGyroMotion)[f]) : 0.0f;
         float gw = 1.0f / (1.0f + 3.0f * gyro * gyro);
@@ -375,6 +375,8 @@ void mergeMultiFrameSuperResRgb(
                       : ((cfg.zoomSrScale == 2 && W >= 8 && H >= 8) ? 2 : 1);
     if (cfg.use2xAnisotropicSr
             && srScale == 1
+            && !cfg.naturalHdr // Natural HDR uses +EV shadow frames: handle on CPU (GPU shader fusion
+                                // only models 0EV + -EV highlight frames, not brighter +EV frames)
             && tryGpuMergeMultiFrameSuperResRgb(
                     frames, refIndex, refRgb, altFrames, hasHighlightFrames,
                     motionFields, meta, cfg, invRange, wb, lanczosK, outRgbLinear)) {
@@ -476,7 +478,12 @@ void mergeMultiFrameSuperResRgb(
                         invTauSigma2[c] = 1.0f / (ts * ts);
                     }
 
-                    // Check reference saturation level in 3x3 neighborhood for Dual-Exposure Highlight Fusion
+                    // Per-channel reference clipping (Single-Channel Clipping Takeover).
+                    // A bright sky's blue (or a green-clipped white) can be clipped in ONE channel
+                    // while other channels are still fine. If we blend the 0EV base with the -EV
+                    // frame there, that channel washes toward grey/white. So detect clipping per
+                    // channel and hand only the clipped channel(s) over to the short-exposure frame.
+                    float refChanClipW[3] = {0.0f, 0.0f, 0.0f};
                     float refRawNormMax = 0.0f;
                     if (hasHighlightFrames) {
                         const int refP = ((y & 1) << 1) | (x & 1);
@@ -493,6 +500,13 @@ void mergeMultiFrameSuperResRgb(
                             float nv = (static_cast<float>(refRaw[static_cast<size_t>(nyC) * W + nxC])
                                     - meta.blackLevel[nc]) * invRange[nc];
                             if (nv > refRawNormMax) refRawNormMax = nv;
+                        }
+                        // Per-RGB-channel saturation from the demosaiced reference anchor. Uses a
+                        // knee/ceil slightly below the global one so takeover is decisive.
+                        const float chanKnee = std::min(clipKnee, 0.82f);
+                        const float chanCeil = std::min(clipCeil, 0.94f);
+                        for (int c = 0; c < 3; ++c) {
+                            refChanClipW[c] = smoothstep(chanKnee, chanCeil, refArr[c]);
                         }
                     }
                     const bool refNearClip = hasHighlightFrames && (refRawNormMax >= clipKnee);
@@ -580,6 +594,15 @@ void mergeMultiFrameSuperResRgb(
                         if (af.isHighlight && !refNearClip && refLum < 0.22f) {
                             continue;
                         }
+                        // +EV bright shadow frames clip in highlights and white regions; the -EV
+                        // frames own those. Only use the bright frames where shadows/midtones live.
+                        // They are +1 EV, so anything above ~0.5 reference luminance is already
+                        // near the bright frame's own clipping point (green clips first -> magenta),
+                        // so exclude earlier than before.
+                        const bool isBright = af.evScale <= 0.85f;
+                        if (isBright && (refNearClip || refLum > 0.50f)) {
+                            continue;
+                        }
 
                         float dx = 0.0f, dy = 0.0f, tileConf = 1.0f;
                         sampleMotionBilinear(motionFields[f], x, y, dx, dy, tileConf);
@@ -605,6 +628,13 @@ void mergeMultiFrameSuperResRgb(
                             if (hlFrameWeight < 0.02f) continue;
                         }
 
+                        // +EV bright frames dominate in shadows/midtones and fade out as the
+                        // reference brightens (they're for cleaner shadow data, not highlights).
+                        float brightWeight = 1.0f;
+                        if (isBright) {
+                            brightWeight = 0.45f + 0.55f * (1.0f - smoothstep(0.10f, 0.50f, refLum));
+                        }
+
                         // Inspect 3x3 Bayer neighborhood around (sx, sy) ONCE for all 4 sub-pixels!
                         for (int oyIdx = -1; oyIdx <= 1; ++oyIdx) {
                             const int ay = cy + oyIdx;
@@ -625,10 +655,13 @@ void mergeMultiFrameSuperResRgb(
                                 float v = (static_cast<float>(altPtr[aRow + ax]) - meta.blackLevel[cfaCh]) * invRange[cfaCh];
                                 if (v < 0.0f) v = 0.0f;
 
-                                // Base 0 EV frames fade out smoothly when clipped if -2 EV recovery frames exist
+                                // Base/bright frames fade out smoothly when clipped if -EV recovery
+                                // frames exist. Bright (+EV) frames clip sooner (green first -> magenta),
+                                // so use a lower knee for them to avoid injecting a purple cast.
                                 float sampleSatW = 1.0f;
-                                if (!af.isHighlight && hasHighlightFrames && v > clipKnee) {
-                                    sampleSatW = 1.0f - 0.96f * smoothstep(clipKnee, clipCeil, v);
+                                const float satKnee = isBright ? 0.70f : clipKnee;
+                                if (!af.isHighlight && hasHighlightFrames && v > satKnee) {
+                                    sampleSatW = 1.0f - 0.96f * smoothstep(satKnee, clipCeil, v);
                                     if (sampleSatW < 0.03f) continue;
                                 }
 
@@ -653,7 +686,18 @@ void mergeMultiFrameSuperResRgb(
                                             ? (invTauSigma2[rgbCh] / af.evScale)
                                             : invTauSigma2[rgbCh];
                                     const float r2 = (diff * diff) * invSig;
-                                    robustW = (frameBaseW * sampleSatW * hlFrameWeight) / (1.0f + r2 * r2);
+                                    float w = (frameBaseW * sampleSatW * hlFrameWeight * brightWeight) / (1.0f + r2 * r2);
+                                    // Single-Channel Clipping Takeover: for a clipped channel, hand it
+                                    // over entirely to the short-exposure frame (keeps sky blue/colour
+                                    // instead of blending the base's clipped channel toward grey).
+                                    if (hasHighlightFrames && refChanClipW[rgbCh] > 0.0f) {
+                                        if (af.isHighlight) {
+                                            w *= refChanClipW[rgbCh]; // boost the -EV short frame
+                                        } else {
+                                            w *= (1.0f - refChanClipW[rgbCh]); // drop the clipped base
+                                        }
+                                    }
+                                    robustW = w;
                                 }
                                 if (robustW < 0.01f) continue;
 

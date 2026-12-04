@@ -3931,6 +3931,38 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             dimensions.add(new VideoQualityHandler.Dimension2D(profile.videoFrameWidth, profile.videoFrameHeight));
         }
         this.video_quality_handler.initialiseVideoQualityFromProfiles(profiles, dimensions);
+
+        // OMT: restrict the offered video resolutions to the standard 720p / 1080p / 2K / 4K.
+        // For each height bucket we keep the entry closest to the 16:9 width, so the option shown
+        // is exactly the resolution that will be recorded when selected.
+        List<String> all_qualities = this.video_quality_handler.getSupportedVideoQuality();
+        if (all_qualities != null && !all_qualities.isEmpty()) {
+            final int[] target_heights = { 720, 1080, 1440, 2160 };
+            List<String> filtered = new ArrayList<>();
+            for (int target_h : target_heights) {
+                String best_quality = null;
+                int expected_w = (target_h * 16) / 9;
+                int best_diff = Integer.MAX_VALUE;
+                for (String quality : all_qualities) {
+                    CamcorderProfile cp = getCamcorderProfile(quality);
+                    if (cp != null && cp.videoFrameHeight == target_h) {
+                        int diff = Math.abs(cp.videoFrameWidth - expected_w);
+                        if (diff < best_diff) {
+                            best_diff = diff;
+                            best_quality = quality;
+                        }
+                    }
+                }
+                if (best_quality != null) {
+                    filtered.add(best_quality);
+                }
+                if (MyDebug.LOG)
+                    Log.d(TAG, "restricted video quality for height " + target_h + ": " + best_quality);
+            }
+            if (!filtered.isEmpty()) {
+                this.video_quality_handler.setSupportedVideoQuality(filtered);
+            }
+        }
     }
 
     /**
@@ -6676,6 +6708,12 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             String pref_video_log = android.preference.PreferenceManager
                     .getDefaultSharedPreferences(getContext())
                     .getString(net.sourceforge.opencamera.PreferenceKeys.VideoLogPreferenceKey, "off");
+            // Guard: a 10-bit HDR/HLG stream must never be pushed through the 8-bit GPU Log shader,
+            // otherwise the log curve is applied on top of the HAL's HDR transfer and the result is
+            // washed-out/broken. Force the standard HAL pipeline in that case.
+            if (!"off".equals(pref_dynamic_range)) {
+                pref_video_log = "off";
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     && ProMediaCodecVideoRecorder.shouldUseFor(using_android_l, video_high_speed,
                             has_capture_rate_factor, profile, pref_dynamic_range, pref_video_log)) {
@@ -6798,10 +6836,10 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 cameraSurface.setVideoRecorder(local_video_recorder);
 
                 local_video_recorder.setOrientationHint(getImageVideoRotation());
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                        && persistent_video_surface != null && persistent_video_surface.isValid()) {
-                    local_video_recorder.setInputSurface(persistent_video_surface);
-                }
+                // NOTE: MediaRecorder creates its own input surface. Do NOT call
+                // setInputSurface(persistent_video_surface) here: after that, MediaRecorder
+                // .getSurface() throws IllegalStateException "failed to get surface", which crashed
+                // on record start. The persistent surface is only for the ProMediaCodec GPU path.
                 if (MyDebug.LOG)
                     Log.d(TAG, "about to prepare video recorder");
 

@@ -966,7 +966,12 @@ public class ImageSaver extends Thread {
 
                     // Save into Open Camera's configured storage (SAF / MediaStore / File)
                     StorageUtils storageUtils = main_activity.getStorageUtils();
-                    String suffix = (suffixCount > 0) ? ("_ULTRA_" + suffixCount) : "_ULTRA";
+                    // Always _ULTRA (and "_HDR" when HDR) without a mid-name counter; StorageUtils
+                    // already guarantees filename uniqueness on same-second collisions.
+                    String suffix = "_ULTRA";
+                    if (naturalHdr) {
+                        suffix += "_HDR"; // mark HDR captures so they're easy to tell apart
+                    }
                     Uri saveUri = null;
                     File picFile = null;
                     if (storageUtils.isUsingSAF()) {

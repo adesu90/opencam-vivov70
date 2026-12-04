@@ -174,8 +174,9 @@ void main() {
 
     float totalLogBoost = 0.0;
     if (u.effectiveShadowLiftEv > 0.0) {
+        // Toe anchor: don't lift the deepest blacks (avoids grey "fog" in dark rooms).
         float shadowMask = (1.0 - smoothstep01(0.02, 0.26, lum))
-                         * smoothstep01(0.0005, 0.010, lum);
+                         * smoothstep01(0.003, 0.050, lum);
         totalLogBoost += u.effectiveShadowLiftEv * shadowMask;
     }
     float logL = logLuma[stripIdx];
@@ -398,6 +399,24 @@ void main() {
             b = mix(b, curLumN, pull);
             r *= (1.0 + 0.010 * neutMask);
             b *= (1.0 - 0.014 * neutMask);
+        }
+    }
+
+    // Near-white magenta/purple cleanup (Bayer green-clip fringe on white plastic).
+    // If a bright pixel has both R and B above G, pull it toward luminance. Warm (B<G) or cyan
+    // (R<G) highlights are untouched. Runs after the film profile (neutralises A6000 Vivid pink).
+    if (u.colorProfile != COLOR_PROFILE_MONOCHROME) {
+        float maxC = max(r, max(g, b));
+        float rbMin = min(r, b);
+        float magEx = rbMin - g;
+        if (maxC > 0.40 && magEx > 0.0) {
+            float brightMask = smoothstep01(0.40, 0.80, maxC);
+            float magMask = smoothstep01(0.0, 0.06, magEx);
+            float desat = 0.92 * brightMask * magMask;
+            float y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            r = mix(r, y, desat);
+            g = mix(g, y, desat);
+            b = mix(b, y, desat);
         }
     }
 

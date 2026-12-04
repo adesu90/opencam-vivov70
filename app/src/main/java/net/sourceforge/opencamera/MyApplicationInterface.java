@@ -735,6 +735,11 @@ public class MyApplicationInterface extends BasicApplicationInterface {
             // not supported for camera extensions
             return false;
         }
+        // Face detection is enabled natively in Photo mode (setting removed from Settings UI).
+        // We still allow the stored preference in video mode, where the feature is often unused.
+        if (main_activity.getPreview() == null || !main_activity.getPreview().isVideo()) {
+            return true;
+        }
         return sharedPreferences.getBoolean(PreferenceKeys.FaceDetectionPreferenceKey, false);
     }
 
@@ -1463,8 +1468,8 @@ public class MyApplicationInterface extends BasicApplicationInterface {
     }
 
     public boolean getAutoStabilisePref() {
-        boolean auto_stabilise = sharedPreferences.getBoolean(PreferenceKeys.AutoStabilisePreferenceKey, false);
-        return auto_stabilise && main_activity.supportsAutoStabilise();
+        // Auto level removed: feature disabled so photos are never gyro-rotated/cropped.
+        return false;
     }
 
     /**

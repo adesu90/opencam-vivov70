@@ -1462,22 +1462,7 @@ public class DrawPreview {
                 }
             }
 
-            if( is_face_detection_pref && preview.supportsFaceDetection() ) {
-                icon_dest.set(location_x2, location_y, location_x2 + icon_size, location_y + icon_size);
-                p.setStyle(Paint.Style.FILL);
-                p.setColor(Color.BLACK);
-                p.setAlpha(64);
-                canvas.drawRect(icon_dest, p);
-                p.setAlpha(255);
-                canvas.drawBitmap(face_detection_bitmap, null, icon_dest, p);
-
-                if( device_ui_rotation == 180 ) {
-                    location_x2 -= icon_size + flash_padding;
-                }
-                else {
-                    location_x2 += icon_size + flash_padding;
-                }
-            }
+            // Face detection icon removed from the preview (detection itself stays active for AF).
 
             if( auto_stabilise_pref && preview.hasLevelAngleStable() ) { // auto-level is supported for photos taken in video mode
                 icon_dest.set(location_x2, location_y, location_x2 + icon_size, location_y + icon_size);
@@ -3010,19 +2995,7 @@ public class DrawPreview {
 
         doFocusAnimation(canvas, time_ms);
 
-        CameraController.Face [] faces_detected = preview.getFacesDetected();
-        if( faces_detected != null ) {
-            p.setColor(Color.rgb(255, 235, 59)); // Yellow 500
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(stroke_width);
-            for(CameraController.Face face : faces_detected) {
-                // Android doc recommends filtering out faces with score less than 50 (same for both Camera and Camera2 APIs)
-                if( face.score >= 50 ) {
-                    canvas.drawRect(face.temp, p);
-                }
-            }
-            p.setStyle(Paint.Style.FILL); // reset
-        }
+        // Face-detection boxes removed from the preview (detection stays active for autofocus).
 
         if( enable_gyro_target_spot && camera_controller != null ) {
             GyroSensor gyroSensor = main_activity.getApplicationInterface().getGyroSensor();

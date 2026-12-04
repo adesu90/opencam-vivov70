@@ -470,14 +470,20 @@ public class MainUI {
         if (!popup_container_only) {
             top_icon = main_activity.findViewById(R.id.settings);
 
-            // Keep preview container permanently anchored at top-center in both Portrait and Landscape
-            // so rotating the phone never shifts or jumps the viewfinder box.
+            // Anchor preview to the top-left in Landscape and top-center in Portrait so the
+            // viewfinder box never drifts toward the middle of the screen when the phone is rotated.
             View previewContainer = main_activity.findViewById(R.id.preview);
             if (previewContainer != null) {
                 RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) previewContainer.getLayoutParams();
                 clearRelativeRules(lp);
+                if (is_rev_land) {
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_RIGHT, RelativeLayout.TRUE);
+                } else if (!is_portrait) {
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_LEFT, RelativeLayout.TRUE);
+                } else {
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                }
                 lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
-                lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
                 lp.setMargins(0, 0, 0, 0);
                 previewContainer.setLayoutParams(lp);
             }
@@ -3625,10 +3631,8 @@ public class MainUI {
     }
 
     public boolean showAutoLevelIcon() {
-        if (!main_activity.supportsAutoStabilise())
-            return false;
-        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
-        return sharedPreferences.getBoolean(PreferenceKeys.ShowAutoLevelPreferenceKey, false);
+        // Auto level icon removed from preview.
+        return false;
     }
 
     public boolean showCycleFlashIcon() {
@@ -3642,14 +3646,8 @@ public class MainUI {
     }
 
     public boolean showFaceDetectionIcon() {
-        if (!main_activity.getPreview().supportsFaceDetection())
-            return false;
-        if (main_activity.getApplicationInterface().isCameraExtensionPref()) {
-            // not supported for camera extensions
-            return false;
-        }
-        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
-        return sharedPreferences.getBoolean(PreferenceKeys.ShowFaceDetectionPreferenceKey, false);
+        // Face detection icon removed from preview (detection itself stays natively active in Photo mode).
+        return false;
     }
 
     public void setImmersiveMode(final boolean immersive_mode) {
@@ -5450,30 +5448,7 @@ public class MainUI {
                         }
                         return true;
                     case "volume_auto_stabilise":
-                        if (main_activity.supportsAutoStabilise()) {
-                            boolean auto_stabilise = sharedPreferences
-                                    .getBoolean(PreferenceKeys.AutoStabilisePreferenceKey, false);
-                            auto_stabilise = !auto_stabilise;
-                            SharedPreferences.Editor editor = sharedPreferences.edit();
-                            editor.putBoolean(PreferenceKeys.AutoStabilisePreferenceKey, auto_stabilise);
-                            editor.apply();
-                            String message = main_activity.getResources().getString(R.string.preference_auto_stabilise)
-                                    + ": " + main_activity.getResources()
-                                            .getString(auto_stabilise ? R.string.on : R.string.off);
-                            main_activity.getPreview().showToast(main_activity.getChangedAutoStabiliseToastBoxer(),
-                                    message, true);
-                            main_activity.getApplicationInterface().getDrawPreview().updateSettings(); // because we
-                                                                                                       // cache the
-                                                                                                       // auto-stabilise
-                                                                                                       // setting
-                            this.destroyPopup(); // need to recreate popup in order to update the auto-level checkbox
-                        } else if (!main_activity.deviceSupportsAutoStabilise()) {
-                            // n.b., need to check deviceSupportsAutoStabilise() - if we're in e.g. Panorama
-                            // mode, we shouldn't display a toast (as then supportsAutoStabilise() returns
-                            // false even if auto-level is supported on the device)
-                            main_activity.getPreview().showToast(main_activity.getChangedAutoStabiliseToastBoxer(),
-                                    R.string.auto_stabilise_not_supported);
-                        }
+                        // Auto level feature removed.
                         return true;
                     case "volume_really_nothing":
                         // do nothing, but still return true so we don't change volume either

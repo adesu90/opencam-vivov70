@@ -9566,12 +9566,29 @@ public class CameraController2 extends CameraController {
                     Log.d(TAG, "n_burst: " + n_burst);
 
                 if (is_ultra_raw_burst && ultraHasDualExposure && n_burst >= 8) {
-                    // Build atomic Dual-Exposure RAW burst: (n_burst - nHl) base 0 EV + nHl highlight frames
+                    // Build atomic multi-exposure RAW burst:
+                    //   nBase 0 EV frames + nBr +EV bright shadow frames (Natural HDR only)
+                    //   + nHl -EV highlight-protection frames
                     boolean naturalHdr = android.preference.PreferenceManager.getDefaultSharedPreferences(context)
                             .getBoolean(net.sourceforge.opencamera.PreferenceKeys.UltraDetailHdrPreferenceKey, false);
                     final int nHl = naturalHdr ? Math.min(4, Math.max(3, n_burst / 3)) : ((n_burst >= 12) ? 3 : 2);
-                    final int nBase = n_burst - nHl;
-                    final long hlDiv = naturalHdr ? 6L : 4L; // -2.6 EV in Natural HDR vs -2.0 EV standard
+                    // +EV bright shadow frames disabled: they caused localized purple spots in bright
+                    // sky (green clips first on the +EV frame) that Auto mode does not show. Base + -EV
+                    // fusion (same exposure set as Auto) keeps colours clean.
+                    int nBr = 0;
+                    long brightExpNs = 0L;
+                    final int nBase = n_burst - nHl - nBr;
+                    long hlDiv = naturalHdr ? 6L : 4L; // -2.6 EV in Natural HDR vs -2.0 EV standard
+                    if (naturalHdr) {
+                        // Adaptive bracket depth for extreme backlight (bright morning sky): a very
+                        // short base exposure means lots of near-saturated sky pixels, so deepen the
+                        // short-exposure frame to -3 EV so the blue channel never touches clipping.
+                        if (ultraBaseExpNs > 0L && ultraBaseExpNs <= 8_000_000L) { // <= ~1/125s
+                            hlDiv = 8L; // -3.0 EV
+                        } else if (ultraBaseExpNs <= 16_000_000L) { // <= ~1/60s
+                            hlDiv = 7L; // -2.8 EV
+                        }
+                    }
                     final long hlExpNs = Math.max(ultraMinExpNs, ultraBaseExpNs / hlDiv);
                     ultra_detail_planned_exp_ns = new long[n_burst];
                     ultra_detail_planned_iso = new int[n_burst];
@@ -9583,12 +9600,29 @@ public class CameraController2 extends CameraController {
                     stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
                     CaptureRequest baseReq = stillBuilder.build();
                     request = baseReq;
+                    int idx = 0;
                     for (int i = 0; i < nBase; i++) {
                         ultra_custom_requests.add(baseReq);
-                        ultra_detail_planned_exp_ns[i] = ultraBaseExpNs;
-                        ultra_detail_planned_iso[i] = ultraBaseIso;
+                        ultra_detail_planned_exp_ns[idx] = ultraBaseExpNs;
+                        ultra_detail_planned_iso[idx] = ultraBaseIso;
+                        idx++;
                     }
 
+                    // +EV bright shadow frames
+                    if (nBr > 0) {
+                        stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, brightExpNs);
+                        stillBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, ultraBaseIso);
+                        stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
+                        CaptureRequest brReq = stillBuilder.build();
+                        for (int i = 0; i < nBr; i++) {
+                            ultra_custom_requests.add(brReq);
+                            ultra_detail_planned_exp_ns[idx] = brightExpNs;
+                            ultra_detail_planned_iso[idx] = ultraBaseIso;
+                            idx++;
+                        }
+                    }
+
+                    // -EV highlight-protection frames (last one finalizes the burst)
                     stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, hlExpNs);
                     stillBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, ultraBaseIso);
                     stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
@@ -9598,8 +9632,9 @@ public class CameraController2 extends CameraController {
                     last_request = hlLastReq;
                     for (int i = 0; i < nHl; i++) {
                         ultra_custom_requests.add(i == nHl - 1 ? hlLastReq : hlReq);
-                        ultra_detail_planned_exp_ns[nBase + i] = hlExpNs;
-                        ultra_detail_planned_iso[nBase + i] = ultraBaseIso;
+                        ultra_detail_planned_exp_ns[idx] = hlExpNs;
+                        ultra_detail_planned_iso[idx] = ultraBaseIso;
+                        idx++;
                     }
                 } else {
                     if (is_ultra_raw_burst) {

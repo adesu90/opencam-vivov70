@@ -463,8 +463,12 @@ int selectSharpestReferenceFrame(
 
         if (outScores) (*outScores)[i] = score;
 
-        const bool isHighlightBracket = hasBaseFrame && frameEvScales && (*frameEvScales)[i] >= 1.35f;
-        if (!isHighlightBracket && score > bestScore) {
+        // Never pick a bracket frame (darker -EV highlight or brighter +EV shadow frame) as the
+        // reference anchor; the reference must be a base 0 EV exposure.
+        const float frameEv = (hasBaseFrame && frameEvScales && i < frameEvScales->size())
+                ? (*frameEvScales)[i] : 1.0f;
+        const bool isBracketFrame = hasBaseFrame && (frameEv >= 1.35f || frameEv <= 0.85f);
+        if (!isBracketFrame && score > bestScore) {
             bestScore = score;
             bestIdx = static_cast<int>(i);
         }

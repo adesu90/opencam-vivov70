@@ -130,6 +130,17 @@ public class VideoQualityHandler {
         return this.video_quality;
     }
 
+    /** Replaces the supported video quality list (e.g. after restricting to the standard
+     *  720p / 1080p / 2K / 4K buckets). Kept package-private so only Preview prunes the list.
+     */
+    void setSupportedVideoQuality(List<String> video_quality) {
+        if( MyDebug.LOG )
+            Log.d(TAG, "setSupportedVideoQuality: " + video_quality.size());
+        this.video_quality = video_quality;
+        // the index will be recomputed by setupCameraParameters() after this
+        this.current_video_quality = -1;
+    }
+
     int getCurrentVideoQualityIndex() {
         if( MyDebug.LOG )
             Log.d(TAG, "getCurrentVideoQualityIndex");
