@@ -1261,9 +1261,10 @@ public class MainUI {
             return;
         }
         boolean isVideo = main_activity.getPreview().isVideo();
-        if (isVideo) {
-            oneui_pro_mode = false;
-        }
+        // PRO mode was folded into the iOS control drawer (ISO / S / Focus): the tab is gone
+        oneui_pro_mode = false;
+        if (proTab != null)
+            proTab.setVisibility(View.GONE);
         boolean isPro = (!isVideo && oneui_pro_mode);
         boolean isPhotoAuto = (!isVideo && !isPro);
         int modeIndex = isVideo ? 1 : (isPro ? 2 : 0);
@@ -1292,7 +1293,7 @@ public class MainUI {
         }
         View modeBar = main_activity.findViewById(R.id.oneui_mode_bar);
         if (modeBar != null) {
-            int n = proTab != null ? 3 : 2;
+            int n = (proTab != null && proTab.getVisibility() == View.VISIBLE) ? 3 : 2;
             float tabW = main_activity.getResources().getDimension(R.dimen.oneui_mode_tab_width);
             float shift = ((n - 1) / 2f - activeIndex) * tabW;
             if (modeBar.getWidth() == 0 || Math.abs(modeBar.getTranslationX() - shift) < 1f) {
@@ -4831,6 +4832,56 @@ public class MainUI {
             main_activity.updateForSettings(true, "");
         }
         setupExposureUI();
+    }
+
+    /**
+     * Manual exposure from the iOS drawer. iso / exposureTimeNs of -1 keep the current (or metered)
+     * value. Switching from auto needs a camera reconfigure; once manual, values apply live.
+     */
+    public void applyManualExposure(int iso, long exposureTimeNs) {
+        Preview preview = main_activity.getPreview();
+        if (preview == null || preview.getCameraController() == null || !preview.supportsISORange())
+            return;
+        CameraController cc = preview.getCameraController();
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        boolean wasAuto = prefs.getString(PreferenceKeys.ISOPreferenceKey, CameraController.ISO_DEFAULT)
+                .equals(CameraController.ISO_DEFAULT);
+        if (wasAuto) {
+            int newIso = iso > 0 ? iso : (cc.captureResultHasIso() ? cc.captureResultIso() : 200);
+            newIso = Math.max(preview.getMinimumISO(), Math.min(preview.getMaximumISO(), newIso));
+            long newTime = exposureTimeNs > 0 ? exposureTimeNs
+                    : (cc.captureResultHasExposureTime() ? cc.captureResultExposureTime() : 1000000000L / 60);
+            prefs.edit().putString(PreferenceKeys.ISOPreferenceKey, String.valueOf(newIso))
+                    .putLong(PreferenceKeys.ExposureTimePreferenceKey, newTime).apply();
+            main_activity.updateForSettings(true, "");
+        } else {
+            if (iso > 0) {
+                int v = Math.max(preview.getMinimumISO(), Math.min(preview.getMaximumISO(), iso));
+                if (cc.setISO(v))
+                    main_activity.getApplicationInterface().setISOPref(String.valueOf(v));
+            }
+            if (exposureTimeNs > 0 && preview.supportsExposureTime()) {
+                long v = Math.max(preview.getMinimumExposureTime(), Math.min(preview.getMaximumExposureTime(), exposureTimeNs));
+                if (cc.setExposureTime(v))
+                    main_activity.getApplicationInterface().setExposureTimePref(v);
+            }
+        }
+        updateManualExposureValueLabels();
+    }
+
+    /** AF (continuous) or MF (shows the manual focus slider) from the iOS drawer. */
+    public void setManualFocusMode(boolean manual) {
+        Preview preview = main_activity.getPreview();
+        if (preview == null)
+            return;
+        if (manual) {
+            List<String> supported = preview.getSupportedFocusValues();
+            if (supported != null && supported.contains("focus_mode_manual2"))
+                preview.updateFocus("focus_mode_manual2", false, false);
+        } else {
+            ensureFastAutoFocus(preview, preview.isVideo());
+        }
+        syncFocusSliderPosition();
     }
 
     /** Resets Manual ISO & Shutter Speed back to Auto Exposure. */

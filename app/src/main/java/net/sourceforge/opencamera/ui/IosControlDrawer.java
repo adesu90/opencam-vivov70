@@ -108,11 +108,18 @@ public class IosControlDrawer extends FrameLayout {
     private void showIconRow(boolean animate) {
         removeAllViews();
         detailRow = null;
+        HorizontalScrollView scroll = new HorizontalScrollView(getContext());
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setFillViewport(true);
+        scroll.setClipChildren(false);
+        scroll.setOverScrollMode(OVER_SCROLL_NEVER);
         iconRow = new LinearLayout(getContext());
         iconRow.setOrientation(LinearLayout.HORIZONTAL);
         iconRow.setGravity(Gravity.CENTER);
         iconRow.setClipChildren(false);
-        addView(iconRow, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), Gravity.CENTER));
+        iconRow.setPadding(dp(6), 0, dp(6), 0);
+        scroll.addView(iconRow, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(52)));
+        addView(scroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), Gravity.CENTER));
 
         addIcon(iconRow, iconImage(R.drawable.ic_timer_white_48dp, dp(9)), timerActive(), v -> showTimer());
         addIcon(iconRow, iconImage(R.drawable.ev_icon, dp(9)), exposureActive(), v -> showExposure());
@@ -121,6 +128,14 @@ public class IosControlDrawer extends FrameLayout {
                 R.drawable.ic_hdr_on_white_48dp, PreferenceKeys.UltraDetailHdrPreferenceKey, "HDR"));
         addIcon(iconRow, iconImage(R.drawable.ic_ios_grid, dp(11)), gridOn(), v -> showGrid());
         addIcon(iconRow, iconText("RAW"), dngOn(), v -> showToggle(0, PreferenceKeys.UltraDetailSaveDngPreferenceKey, "RAW"));
+        Preview pv = main_activity.getPreview();
+        if (pv != null && pv.supportsISORange()) {
+            addIcon(iconRow, iconText(manualIso() ? isoLabel(currentIso()) : "ISO"), manualIso(), v -> showIso());
+            if (pv.supportsExposureTime())
+                addIcon(iconRow, iconText(manualIso() ? shutterLabel(currentShutter()) : "S"), manualIso(), v -> showShutter());
+        }
+        if (supportsManualFocus())
+            addIcon(iconRow, iconText(manualFocus() ? "MF" : "AF"), manualFocus(), v -> showFocus());
         if (animate)
             fadeIn(iconRow);
     }
@@ -131,7 +146,9 @@ public class IosControlDrawer extends FrameLayout {
         detailRow = new LinearLayout(getContext());
         detailRow.setOrientation(LinearLayout.HORIZONTAL);
         detailRow.setGravity(Gravity.CENTER_VERTICAL);
-        detailRow.setClipChildren(false);
+        // clip children: the scrolling options must stop at the leading button (in hardware rendering
+        // a child's own bounds clip comes from its parent's clipChildren)
+        detailRow.setClipChildren(true);
         detailRow.setPadding(dp(6), 0, dp(6), 0);
         addView(detailRow, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), Gravity.CENTER));
 
@@ -189,7 +206,7 @@ public class IosControlDrawer extends FrameLayout {
     private TextView iconText(String text) {
         TextView t = new TextView(getContext());
         t.setText(text);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, text.length() > 4 ? 9f : 10.5f);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setLetterSpacing(0.04f);
         t.setGravity(Gravity.CENTER);
@@ -265,6 +282,126 @@ public class IosControlDrawer extends FrameLayout {
         showDetail(iconImage(R.drawable.ev_icon, dp(9)), ruler);
     }
 
+    // ------------------------------------------------------------------ manual ISO / shutter / focus
+
+    private static final int[] ISO_STEPS = {50, 100, 200, 400, 800, 1600, 3200, 6400};
+    private static final long[] SHUTTER_STEPS = { // nanoseconds
+            1000000000L / 4000, 1000000000L / 2000, 1000000000L / 1000, 1000000000L / 500, 1000000000L / 250,
+            1000000000L / 125, 1000000000L / 60, 1000000000L / 30, 1000000000L / 15, 1000000000L / 8,
+            1000000000L / 4, 1000000000L / 2, 1000000000L};
+
+    private boolean manualIso() {
+        return !net.sourceforge.opencamera.cameracontroller.CameraController.ISO_DEFAULT.equals(
+                prefs.getString(PreferenceKeys.ISOPreferenceKey, net.sourceforge.opencamera.cameracontroller.CameraController.ISO_DEFAULT));
+    }
+
+    private int currentIso() {
+        try {
+            return Integer.parseInt(prefs.getString(PreferenceKeys.ISOPreferenceKey, "0"));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private long currentShutter() {
+        return prefs.getLong(PreferenceKeys.ExposureTimePreferenceKey,
+                net.sourceforge.opencamera.cameracontroller.CameraController.EXPOSURE_TIME_DEFAULT);
+    }
+
+    private static String isoLabel(int iso) {
+        return iso > 0 ? String.valueOf(iso) : "ISO";
+    }
+
+    private static String shutterLabel(long ns) {
+        if (ns <= 0)
+            return "S";
+        double sec = ns / 1e9;
+        if (sec >= 0.95)
+            return Math.round(sec) + "s";
+        return "1/" + Math.round(1.0 / sec);
+    }
+
+    private boolean supportsManualFocus() {
+        Preview p = main_activity.getPreview();
+        java.util.List<String> f = p != null ? p.getSupportedFocusValues() : null;
+        return f != null && f.contains("focus_mode_manual2");
+    }
+
+    private boolean manualFocus() {
+        Preview p = main_activity.getPreview();
+        return p != null && "focus_mode_manual2".equals(p.getCurrentFocusValue());
+    }
+
+    private void showIso() {
+        Preview p = main_activity.getPreview();
+        java.util.List<String> labels = new java.util.ArrayList<>();
+        java.util.List<String> values = new java.util.ArrayList<>();
+        labels.add("Auto");
+        values.add("auto");
+        for (int iso : ISO_STEPS) {
+            if (iso >= p.getMinimumISO() && iso <= p.getMaximumISO()) {
+                labels.add(String.valueOf(iso));
+                values.add(String.valueOf(iso));
+            }
+        }
+        String cur = manualIso() ? nearest(values, String.valueOf(currentIso())) : "auto";
+        showDetail(iconText("ISO"), chips(labels.toArray(new String[0]), values.toArray(new String[0]), cur, value -> {
+            if ("auto".equals(value))
+                main_activity.getMainUI().setAutoExposureMode();
+            else
+                main_activity.getMainUI().applyManualExposure(Integer.parseInt(value), -1);
+        }));
+    }
+
+    private void showShutter() {
+        Preview p = main_activity.getPreview();
+        java.util.List<String> labels = new java.util.ArrayList<>();
+        java.util.List<String> values = new java.util.ArrayList<>();
+        labels.add("Auto");
+        values.add("auto");
+        for (long ns : SHUTTER_STEPS) {
+            if (ns >= p.getMinimumExposureTime() && ns <= p.getMaximumExposureTime()) {
+                labels.add(shutterLabel(ns));
+                values.add(String.valueOf(ns));
+            }
+        }
+        String cur = manualIso() ? nearest(values, String.valueOf(currentShutter())) : "auto";
+        showDetail(iconText("S"), chips(labels.toArray(new String[0]), values.toArray(new String[0]), cur, value -> {
+            if ("auto".equals(value))
+                main_activity.getMainUI().setAutoExposureMode();
+            else
+                main_activity.getMainUI().applyManualExposure(-1, Long.parseLong(value));
+        }));
+    }
+
+    private void showFocus() {
+        String cur = manualFocus() ? "mf" : "af";
+        showDetail(iconText(manualFocus() ? "MF" : "AF"), chips(new String[]{"Auto", "Manual"}, new String[]{"af", "mf"}, cur, value ->
+                main_activity.getMainUI().setManualFocusMode("mf".equals(value))));
+    }
+
+    /** The value in values (numeric strings, first may be "auto") closest to target. */
+    private static String nearest(java.util.List<String> values, String target) {
+        double t;
+        try {
+            t = Double.parseDouble(target);
+        } catch (NumberFormatException e) {
+            return values.get(0);
+        }
+        String best = values.get(0);
+        double bestD = Double.MAX_VALUE;
+        for (String v : values) {
+            if ("auto".equals(v))
+                continue;
+            double d = Math.abs(Math.log(Double.parseDouble(v)) - Math.log(Math.max(1e-9, t)));
+            if (d < bestD) {
+                bestD = d;
+                best = v;
+            }
+        }
+        return best;
+    }
+
     private interface ValueListener {
         void onValue(String value);
     }
@@ -274,7 +411,9 @@ public class IosControlDrawer extends FrameLayout {
         HorizontalScrollView scroll = new HorizontalScrollView(getContext());
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setFillViewport(true);
-        scroll.setClipChildren(false);
+        scroll.setClipChildren(true); // chips must not slide under the leading button
+        scroll.setFadingEdgeLength(dp(18));
+        scroll.setHorizontalFadingEdgeEnabled(true);
         final LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER);
@@ -302,6 +441,16 @@ public class IosControlDrawer extends FrameLayout {
             });
         }
         styleChips(views, values, current);
+        // bring the selected value into the middle of the row
+        int sel = -1;
+        for (int i = 0; i < values.length; i++)
+            if (values[i].equals(current))
+                sel = i;
+        if (sel > 0) {
+            final View target = views[sel];
+            scroll.post(() -> scroll.scrollTo(Math.max(0,
+                    target.getLeft() + target.getWidth() / 2 - scroll.getWidth() / 2), 0));
+        }
         return scroll;
     }
 
