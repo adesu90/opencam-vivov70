@@ -1266,6 +1266,14 @@ public class MainUI {
         }
         boolean isPro = (!isVideo && oneui_pro_mode);
         boolean isPhotoAuto = (!isVideo && !isPro);
+        int modeIndex = isVideo ? 1 : (isPro ? 2 : 0);
+        if (modeIndex != ios_last_mode_index) {
+            if (ios_last_mode_index != -1 && main_activity.getApplicationInterface().getDrawPreview().isIosAeAfLocked()) {
+                ios_focus_before_lock = null; // the new mode sets its own focus
+                setIosAeAfLock(false, 0, 0);
+            }
+            ios_last_mode_index = modeIndex;
+        }
         // iOS camera mode strip: plain text, active mode in yellow and slid to the centre over the shutter
         final int activeColor = Color.rgb(255, 214, 10);
         final int inactiveColor = Color.argb(225, 255, 255, 255);
@@ -1328,6 +1336,52 @@ public class MainUI {
             tab.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
             tab.performClick();
         }
+    }
+
+    /** True if (rawX, rawY) is on the zoom pill / EV / 4-dot row at the bottom of the viewfinder. */
+    public boolean touchOnBottomControls(float rawX, float rawY) {
+        VivoZoomDialView dial = main_activity.findViewById(R.id.vivo_zoom_dial);
+        if (dial == null || dial.getVisibility() != View.VISIBLE)
+            return false;
+        int[] loc = new int[2];
+        dial.getLocationOnScreen(loc);
+        float rowTop = loc[1] + dial.getHeight() - dp(64); // collapsed pill band sits at the bottom of the dial view
+        return rawY >= rowTop && rawY <= loc[1] + dial.getHeight();
+    }
+
+    private String ios_focus_before_lock;
+    private int ios_last_mode_index = -1;
+
+    /** iOS AE/AF LOCK: lock exposure and hold focus at the pressed point; false restores auto. */
+    public void setIosAeAfLock(boolean lock, float viewX, float viewY) {
+        Preview preview = main_activity.getPreview();
+        DrawPreview drawPreview = main_activity.getApplicationInterface().getDrawPreview();
+        if (preview == null || preview.getCameraController() == null)
+            return;
+        if (lock) {
+            if (!preview.isExposureLocked())
+                preview.toggleExposureLock();
+            List<String> supported = preview.getSupportedFocusValues();
+            String cur = preview.getCurrentFocusValue();
+            if (supported != null && supported.contains("focus_mode_auto") && cur != null
+                    && cur.startsWith("focus_mode_continuous")) {
+                ios_focus_before_lock = cur;
+                preview.updateFocus("focus_mode_auto", true, false);
+            }
+            drawPreview.onIosTap(viewX, viewY);
+            drawPreview.setIosAeAfLocked(true);
+        } else {
+            if (preview.isExposureLocked())
+                preview.toggleExposureLock();
+            if (ios_focus_before_lock != null) {
+                List<String> supported = preview.getSupportedFocusValues();
+                if (supported != null && supported.contains(ios_focus_before_lock))
+                    preview.updateFocus(ios_focus_before_lock, true, false);
+                ios_focus_before_lock = null;
+            }
+            drawPreview.setIosAeAfLocked(false);
+        }
+        updateExposureLockIcon();
     }
 
     /** True if (rawX, rawY) lands on an open control that handles its own horizontal drags. */

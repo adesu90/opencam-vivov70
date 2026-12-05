@@ -929,7 +929,9 @@ public class DrawPreview {
 
         switch( preference_grid_pref ) {
             case "preference_grid_3x3":
-                p.setColor(Color.WHITE);
+                // iOS-style hairline grid
+                p.setColor(Color.argb(140, 255, 255, 255));
+                p.setStrokeWidth(Math.max(1f, 0.7f * scale_dp));
                 canvas.drawLine(canvas.getWidth() / 3.0f, 0.0f, canvas.getWidth() / 3.0f, canvas.getHeight() - 1.0f, p);
                 canvas.drawLine(2.0f * canvas.getWidth() / 3.0f, 0.0f, 2.0f * canvas.getWidth() / 3.0f, canvas.getHeight() - 1.0f, p);
                 canvas.drawLine(0.0f, canvas.getHeight() / 3.0f, canvas.getWidth() - 1.0f, canvas.getHeight() / 3.0f, p);
@@ -2663,70 +2665,162 @@ public class DrawPreview {
 					Log.d(TAG, "dt: " + dt);
 					Log.d(TAG, "radius: " + radius);
 				}*/
-                p.setColor(Color.WHITE);
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(stroke_width);
-                canvas.drawCircle(pos_x, pos_y, radius, p);
-                p.setStyle(Paint.Style.FILL); // reset
+                if( !iosBoxVisible(time_ms) && !ios_ae_af_locked ) {
+                    // continuous refocus: brief iOS box in the centre, fading out
+                    float a = frac < 0.7f ? 1f : (1f - (frac - 0.7f) / 0.3f);
+                    drawIosFocusSquare(canvas, pos_x, pos_y, 30 * scale_dp * (1f + 0.12f * (1f - frac)), a * 0.85f, false);
+                }
             }
             else {
                 clearContinuousFocusMove();
             }
         }
 
-        if( preview.isFocusWaiting() || preview.isFocusRecentSuccess() || preview.isFocusRecentFailure() ) {
-            long time_since_focus_started = preview.timeSinceStartedAutoFocus();
-            float min_radius = (40 * scale_dp + 0.5f); // convert dps to pixels
-            float max_radius = (45 * scale_dp + 0.5f); // convert dps to pixels
-            float radius = min_radius;
-            if( time_since_focus_started > 0 ) {
-                final long length = 500;
-                float frac = ((float)time_since_focus_started) / (float)length;
-                if( frac > 1.0f )
-                    frac = 1.0f;
-                if( frac < 0.5f ) {
-                    float alpha = frac*2.0f;
-                    radius = (1.0f-alpha) * min_radius + alpha * max_radius;
-                }
-                else {
-                    float alpha = (frac-0.5f)*2.0f;
-                    radius = (1.0f-alpha) * max_radius + alpha * min_radius;
-                }
-            }
-            int size = (int)radius;
-
-            if( preview.isFocusRecentSuccess() )
-                p.setColor(Color.rgb(20, 231, 21)); // Green A400
-            else if( preview.isFocusRecentFailure() )
-                p.setColor(Color.rgb(244, 67, 54)); // Red 500
-            else
-                p.setColor(Color.WHITE);
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(stroke_width);
-            int pos_x;
-            int pos_y;
-            if( preview.hasFocusArea() ) {
-                Pair<Integer, Integer> focus_pos = preview.getFocusPos();
-                pos_x = focus_pos.first;
-                pos_y = focus_pos.second;
-            }
-            else {
-                pos_x = canvas.getWidth() / 2;
-                pos_y = canvas.getHeight() / 2;
-            }
-            float frac = 0.5f;
-            // horizontal strokes
-            canvas.drawLine(pos_x - size, pos_y - size, pos_x - frac*size, pos_y - size, p);
-            canvas.drawLine(pos_x + frac*size, pos_y - size, pos_x + size, pos_y - size, p);
-            canvas.drawLine(pos_x - size, pos_y + size, pos_x - frac*size, pos_y + size, p);
-            canvas.drawLine(pos_x + frac*size, pos_y + size, pos_x + size, pos_y + size, p);
-            // vertical strokes
-            canvas.drawLine(pos_x - size, pos_y - size, pos_x - size, pos_y - frac*size, p);
-            canvas.drawLine(pos_x - size, pos_y + frac*size, pos_x - size, pos_y + size, p);
-            canvas.drawLine(pos_x + size, pos_y - size, pos_x + size, pos_y - frac*size, p);
-            canvas.drawLine(pos_x + size, pos_y + frac*size, pos_x + size, pos_y + size, p);
-            p.setStyle(Paint.Style.FILL); // reset
+        if( iosBoxVisible(time_ms) || ios_ae_af_locked ) {
+            drawIosFocusBox(canvas, time_ms);
         }
+        if( ios_ae_af_locked ) {
+            drawIosLockBanner(canvas);
+        }
+    }
+
+    // ---------------------------------------------------------------- iOS focus / exposure indicator
+
+    private static final int IOS_YELLOW = Color.rgb(255, 214, 10);
+    public static final float IOS_SUN_TRAVEL_DP = 60f;
+    private long ios_box_start = -1;
+    private float ios_box_x, ios_box_y;
+    private boolean ios_exposure_dragging;
+    private boolean ios_ae_af_locked;
+    private final Paint ios_paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF ios_rect = new RectF();
+
+    /** Shows the iOS focus box at (x, y) in preview-view coordinates (tap to focus). */
+    public void onIosTap(float x, float y) {
+        ios_box_x = x;
+        ios_box_y = y;
+        ios_box_start = System.currentTimeMillis();
+    }
+
+    /** Keeps the box fully visible (e.g. while the exposure sun is dragged). */
+    public void setIosExposureDragging(boolean dragging) {
+        ios_exposure_dragging = dragging;
+        if( ios_box_start != -1 )
+            ios_box_start = System.currentTimeMillis();
+    }
+
+    public void setIosAeAfLocked(boolean locked) {
+        ios_ae_af_locked = locked;
+    }
+
+    public boolean isIosAeAfLocked() {
+        return ios_ae_af_locked;
+    }
+
+    private boolean iosBoxVisible(long now) {
+        return ios_box_start != -1 && (ios_exposure_dragging || now - ios_box_start < 2700);
+    }
+
+    /** True if a visible focus box (or its sun) is within radius of (x, y) in view coordinates. */
+    public boolean isNearIosBox(float x, float y, float radius) {
+        long now = System.currentTimeMillis();
+        if( !iosBoxVisible(now) && !ios_ae_af_locked )
+            return false;
+        float dx = x - ios_box_x, dy = y - ios_box_y;
+        return dx * dx + dy * dy <= radius * radius;
+    }
+
+    private void drawIosFocusBox(Canvas canvas, long now) {
+        long t = ios_box_start == -1 ? 10000 : now - ios_box_start;
+        // pop in from 1.45x, settle quickly
+        float scale = 1f;
+        if( t < 260 ) {
+            float f = t / 260f;
+            f = 1f - (1f - f) * (1f - f);
+            scale = 1.45f - 0.45f * f;
+        }
+        float alpha = 1f;
+        if( !ios_exposure_dragging && !ios_ae_af_locked ) {
+            if( t > 2000 )
+                alpha = Math.max(0f, 1f - (t - 2000) / 700f);
+        }
+        else if( ios_ae_af_locked && !ios_exposure_dragging && t > 2000 ) {
+            alpha = 0.55f; // locked: stays, slightly dimmed
+        }
+        float half = 36 * scale_dp * scale;
+        drawIosFocusSquare(canvas, ios_box_x, ios_box_y, half, alpha, true);
+
+        // exposure "sun" beside the box
+        Preview preview = main_activity.getPreview();
+        int exp = preview.getCameraController() != null ? preview.getCurrentExposure() : 0;
+        int range = Math.max(1, Math.max(preview.getMaximumExposure(), -preview.getMinimumExposure()));
+        float travel = IOS_SUN_TRAVEL_DP * scale_dp;
+        float sunX = ios_box_x + half + 15 * scale_dp;
+        if( sunX > canvas.getWidth() - 14 * scale_dp )
+            sunX = ios_box_x - half - 15 * scale_dp;
+        float sunY = ios_box_y - (exp / (float) range) * travel;
+        int a = (int) (255 * alpha);
+        ios_paint.setColor(IOS_YELLOW);
+        if( ios_exposure_dragging || exp != 0 ) {
+            ios_paint.setStyle(Paint.Style.STROKE);
+            ios_paint.setStrokeWidth(Math.max(1f, scale_dp));
+            ios_paint.setAlpha((int) (a * (ios_exposure_dragging ? 0.9f : 0.5f)));
+            float gap = 11 * scale_dp;
+            float top = ios_box_y - travel - 8 * scale_dp, bottom = ios_box_y + travel + 8 * scale_dp;
+            if( sunY - gap > top )
+                canvas.drawLine(sunX, top, sunX, sunY - gap, ios_paint);
+            if( sunY + gap < bottom )
+                canvas.drawLine(sunX, sunY + gap, sunX, bottom, ios_paint);
+        }
+        ios_paint.setAlpha(a);
+        ios_paint.setStyle(Paint.Style.FILL);
+        canvas.drawCircle(sunX, sunY, 4.2f * scale_dp, ios_paint);
+        ios_paint.setStyle(Paint.Style.STROKE);
+        ios_paint.setStrokeWidth(Math.max(1f, 1.3f * scale_dp));
+        ios_paint.setStrokeCap(Paint.Cap.ROUND);
+        for( int i = 0; i < 8; i++ ) {
+            double ang = Math.PI * i / 4.0;
+            float r0 = 6.6f * scale_dp, r1 = 8.8f * scale_dp;
+            canvas.drawLine(sunX + (float) Math.cos(ang) * r0, sunY + (float) Math.sin(ang) * r0,
+                    sunX + (float) Math.cos(ang) * r1, sunY + (float) Math.sin(ang) * r1, ios_paint);
+        }
+        ios_paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** iOS focus square: thin yellow outline with short ticks at the middle of each side. */
+    private void drawIosFocusSquare(Canvas canvas, float cx, float cy, float half, float alpha, boolean yellow) {
+        ios_paint.setColor(yellow ? IOS_YELLOW : Color.WHITE);
+        ios_paint.setAlpha((int) (255 * Math.max(0f, Math.min(1f, alpha))));
+        ios_paint.setStyle(Paint.Style.STROKE);
+        ios_paint.setStrokeWidth(Math.max(1f, 1.15f * scale_dp));
+        ios_paint.setStrokeCap(Paint.Cap.BUTT);
+        ios_rect.set(cx - half, cy - half, cx + half, cy + half);
+        canvas.drawRect(ios_rect, ios_paint);
+        float tick = 5 * scale_dp;
+        canvas.drawLine(cx, cy - half, cx, cy - half + tick, ios_paint);
+        canvas.drawLine(cx, cy + half, cx, cy + half - tick, ios_paint);
+        canvas.drawLine(cx - half, cy, cx - half + tick, cy, ios_paint);
+        canvas.drawLine(cx + half, cy, cx + half - tick, cy, ios_paint);
+        ios_paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** Yellow "AE/AF LOCK" badge at the top of the viewfinder. */
+    private void drawIosLockBanner(Canvas canvas) {
+        String text = "AE/AF LOCK";
+        ios_paint.setTextSize(11.5f * scale_dp);
+        ios_paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        ios_paint.setTextAlign(Paint.Align.CENTER);
+        float tw = ios_paint.measureText(text);
+        float padX = 7 * scale_dp, h = 21 * scale_dp;
+        float cx = canvas.getWidth() / 2f, top = 14 * scale_dp;
+        ios_rect.set(cx - tw / 2f - padX, top, cx + tw / 2f + padX, top + h);
+        ios_paint.setStyle(Paint.Style.FILL);
+        ios_paint.setColor(IOS_YELLOW);
+        canvas.drawRoundRect(ios_rect, 4 * scale_dp, 4 * scale_dp, ios_paint);
+        ios_paint.setColor(Color.BLACK);
+        float base = ios_rect.centerY() - (ios_paint.ascent() + ios_paint.descent()) / 2f;
+        canvas.drawText(text, cx, base, ios_paint);
+        ios_paint.setTextAlign(Paint.Align.LEFT);
     }
 
     public void setCoverPreview(boolean cover_preview) {

@@ -710,6 +710,11 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         takePhotoButton.setOnLongClickListener(new View.OnLongClickListener() {
             @Override
             public boolean onLongClick(View v) {
+                if (mainUI.iosPhotoChromeActive() && !preview.isTakingPhotoOrOnTimer()) {
+                    // iOS QuickTake: hold the shutter in Photo mode to record video
+                    startQuickTake(v);
+                    return true;
+                }
                 if (!allowLongPress()) {
                     // return false, so a regular click will still be triggered when the user
                     // releases the touch
@@ -730,6 +735,10 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             @SuppressLint("ClickableViewAccessibility")
             @Override
             public boolean onTouch(View view, MotionEvent motionEvent) {
+                if (motionEvent.getActionMasked() == MotionEvent.ACTION_DOWN)
+                    shutterDownRawX = motionEvent.getRawX();
+                if (quickTakeState != QT_IDLE && quickTakeTouch(motionEvent))
+                    return true;
                 if (motionEvent.getAction() == MotionEvent.ACTION_UP) {
                     if (MyDebug.LOG)
                         Log.d(TAG, "takePhotoButton ACTION_UP");
@@ -1730,6 +1739,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             }
             return true;
         }
+        if (handleIosFocusGesture(ev))
+            return true;
         trackIosDrawerSwipe(ev);
         return super.dispatchTouchEvent(ev);
     }
@@ -1783,6 +1794,251 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                 break;
         }
     }
+
+    // ---------------------------------------------------------------- iOS focus gestures
+
+    private final android.os.Handler iosHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean iosFocusDown;         // gesture started inside the viewfinder
+    private boolean iosExposureCandidate; // started on / near the focus box
+    private boolean iosExposureDragging;
+    private boolean iosLongPressFired;
+    private float iosDownRawX, iosDownRawY, iosDownViewX, iosDownViewY;
+    private int iosDragStartExposure;
+    private final Runnable iosLongPress = new Runnable() {
+        @Override
+        public void run() {
+            if (!iosFocusDown || iosExposureDragging || preview == null || preview.isVideoRecording())
+                return;
+            iosLongPressFired = true;
+            View v = preview.getView();
+            if (v != null)
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            mainUI.setIosAeAfLock(true, iosDownViewX, iosDownViewY);
+        }
+    };
+
+    /**
+     * Tap: iOS focus box. Long press: AE/AF LOCK. Vertical drag on / near the box: exposure (sun).
+     * Returns true when the event is consumed (exposure drag).
+     */
+    private boolean handleIosFocusGesture(MotionEvent ev) {
+        if (mainUI == null || preview == null)
+            return false;
+        DrawPreview dp = applicationInterface != null ? applicationInterface.getDrawPreview() : null;
+        View pv = preview.getView();
+        if (dp == null || pv == null)
+            return false;
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: {
+                iosFocusDown = false;
+                iosExposureCandidate = false;
+                iosExposureDragging = false;
+                iosLongPressFired = false;
+                iosHandler.removeCallbacks(iosLongPress);
+                int[] loc = new int[2];
+                pv.getLocationOnScreen(loc);
+                float x = ev.getRawX(), y = ev.getRawY();
+                View container = findViewById(R.id.preview);
+                int visibleBottom = loc[1] + Math.min(pv.getHeight(), Math.round(pv.getWidth() * 4f / 3f));
+                if (container != null && pv.getHeight() > container.getHeight())
+                    visibleBottom = Math.min(visibleBottom, loc[1] + container.getHeight());
+                if (x < loc[0] || x > loc[0] + pv.getWidth() || y < loc[1] || y > visibleBottom
+                        || mainUI.touchOnInteractiveOverlay(x, y) || mainUI.touchOnBottomControls(x, y))
+                    return false;
+                iosFocusDown = true;
+                iosDownRawX = x;
+                iosDownRawY = y;
+                iosDownViewX = x - loc[0];
+                iosDownViewY = y - loc[1];
+                iosExposureCandidate = preview.supportsExposures() && !preview.isVideoRecording()
+                        && dp.isNearIosBox(iosDownViewX, iosDownViewY, dpToPx(95));
+                iosDragStartExposure = preview.getCurrentExposure();
+                iosHandler.postDelayed(iosLongPress, 550);
+                return false;
+            }
+            case MotionEvent.ACTION_POINTER_DOWN:
+                iosHandler.removeCallbacks(iosLongPress);
+                iosFocusDown = false;
+                iosExposureCandidate = false;
+                return iosExposureDragging;
+            case MotionEvent.ACTION_MOVE: {
+                if (!iosFocusDown)
+                    return iosExposureDragging;
+                float dx = ev.getRawX() - iosDownRawX, dy = ev.getRawY() - iosDownRawY;
+                if (Math.abs(dx) > dpToPx(10) || Math.abs(dy) > dpToPx(10))
+                    iosHandler.removeCallbacks(iosLongPress);
+                if (!iosExposureDragging && iosExposureCandidate && Math.abs(dy) > dpToPx(8) && Math.abs(dy) > Math.abs(dx)) {
+                    iosExposureDragging = true;
+                    iosSwipeTracking = false; // not a drawer swipe
+                    dp.setIosExposureDragging(true);
+                    MotionEvent cancel = MotionEvent.obtain(ev);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(cancel);
+                    cancel.recycle();
+                }
+                if (iosExposureDragging) {
+                    // the sun travels DrawPreview.IOS_SUN_TRAVEL_DP for the full range, so map 1:1 to the finger
+                    int range = Math.max(1, Math.max(preview.getMaximumExposure(), -preview.getMinimumExposure()));
+                    float pxPerStep = dpToPx(DrawPreview.IOS_SUN_TRAVEL_DP) / (float) range;
+                    int steps = Math.round(-dy / pxPerStep);
+                    int v = Math.max(preview.getMinimumExposure(), Math.min(preview.getMaximumExposure(), iosDragStartExposure + steps));
+                    if (v != preview.getCurrentExposure() && preview.getCameraController() != null
+                            && preview.getCameraController().setExposureCompensation(v)) {
+                        applicationInterface.setExposureCompensationPref(v);
+                        pv.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                    }
+                    dp.setIosExposureDragging(true);
+                    return true;
+                }
+                return false;
+            }
+            case MotionEvent.ACTION_UP: {
+                iosHandler.removeCallbacks(iosLongPress);
+                boolean wasDragging = iosExposureDragging;
+                iosExposureDragging = false;
+                if (wasDragging) {
+                    dp.setIosExposureDragging(false);
+                    iosFocusDown = false;
+                    return true;
+                }
+                if (iosFocusDown && !iosLongPressFired) {
+                    float dx = ev.getRawX() - iosDownRawX, dy = ev.getRawY() - iosDownRawY;
+                    if (Math.abs(dx) < dpToPx(12) && Math.abs(dy) < dpToPx(12)) {
+                        // plain tap: unlock AE/AF if locked, then show the focus box where tapped
+                        if (dp.isIosAeAfLocked())
+                            mainUI.setIosAeAfLock(false, 0, 0);
+                        dp.onIosTap(iosDownViewX, iosDownViewY);
+                    }
+                }
+                iosFocusDown = false;
+                return false;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                iosHandler.removeCallbacks(iosLongPress);
+                if (iosExposureDragging)
+                    dp.setIosExposureDragging(false);
+                iosExposureDragging = false;
+                iosFocusDown = false;
+                return false;
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------- iOS QuickTake
+
+    private static final int QT_IDLE = 0, QT_STARTING = 1, QT_RECORDING = 2, QT_RETURNING = 3;
+    private int quickTakeState = QT_IDLE;
+    private boolean quickTakeLocked, quickTakeReleased, quickTakeSeenRecording;
+    private float quickTakeDownX;
+    private float shutterDownRawX = Float.NaN;
+    private long quickTakeStartTime;
+
+    private void startQuickTake(View shutter) {
+        if (preview == null || preview.isVideo() || preview.isVideoRecording())
+            return;
+        quickTakeState = QT_STARTING;
+        quickTakeLocked = false;
+        quickTakeReleased = false;
+        quickTakeSeenRecording = false;
+        quickTakeDownX = shutterDownRawX;
+        quickTakeStartTime = System.currentTimeMillis();
+        shutter.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        mainUI.setIosDrawerOpen(false);
+        mainUI.showTopNotification("QuickTake \u2022 slide \u2192 to lock", 1600);
+        View videoTab = findViewById(R.id.oneui_mode_video);
+        if (videoTab != null)
+            videoTab.performClick(); // switch to video (camera restarts)
+        else
+            clickedSwitchVideo(shutter);
+        iosHandler.removeCallbacks(quickTakeTick);
+        iosHandler.postDelayed(quickTakeTick, 120);
+    }
+
+    /** Shutter touches while QuickTake is active: slide right to lock, release to stop. */
+    private boolean quickTakeTouch(MotionEvent ev) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                return false; // a fresh tap (e.g. stop while locked) is a normal shutter press
+            case MotionEvent.ACTION_MOVE:
+                if (quickTakeReleased || quickTakeLocked)
+                    return false;
+                if (Float.isNaN(quickTakeDownX))
+                    quickTakeDownX = ev.getRawX();
+                if (ev.getRawX() - quickTakeDownX > dpToPx(60)) {
+                    quickTakeLocked = true;
+                    View v = findViewById(R.id.take_photo);
+                    if (v != null)
+                        v.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
+                    mainUI.showTopNotification("QuickTake locked \u2022 tap to stop", 1600);
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if (quickTakeReleased)
+                    return false;
+                quickTakeReleased = true;
+                takePhotoButtonLongClickCancelled();
+                View shutterView = findViewById(R.id.take_photo);
+                if (shutterView != null) {
+                    shutterView.setPressed(false); // we consume the release, so clear the pressed look
+                    shutterView.cancelLongPress();
+                }
+                if (!quickTakeLocked && quickTakeState == QT_RECORDING && preview.isVideoRecording()) {
+                    takePicture(false); // stop recording
+                    quickTakeState = QT_RETURNING;
+                }
+                return true; // never let this release take a photo
+        }
+        return false;
+    }
+
+    private final Runnable quickTakeTick = new Runnable() {
+        @Override
+        public void run() {
+            if (preview == null) {
+                quickTakeState = QT_IDLE;
+                return;
+            }
+            boolean ready = preview.getCameraController() != null && !preview.isPreviewStarting();
+            switch (quickTakeState) {
+                case QT_STARTING:
+                    if (quickTakeReleased && !quickTakeLocked) {
+                        quickTakeState = QT_RETURNING; // let go before recording began
+                    } else if (preview.isVideo() && ready) {
+                        takePicture(false); // start recording
+                        quickTakeState = QT_RECORDING;
+                    } else if (System.currentTimeMillis() - quickTakeStartTime > 6000) {
+                        quickTakeState = QT_RETURNING;
+                    }
+                    break;
+                case QT_RECORDING:
+                    if (preview.isVideoRecording()) {
+                        quickTakeSeenRecording = true;
+                        if (quickTakeReleased && !quickTakeLocked) {
+                            takePicture(false); // released while recording was still starting
+                            quickTakeState = QT_RETURNING;
+                        }
+                    } else if (quickTakeSeenRecording) {
+                        quickTakeState = QT_RETURNING; // stopped (tap while locked, or max duration)
+                    } else if (System.currentTimeMillis() - quickTakeStartTime > 8000) {
+                        quickTakeState = QT_RETURNING; // recording never started
+                    }
+                    break;
+                case QT_RETURNING:
+                    if (!preview.isVideoRecording() && ready) {
+                        View photoTab = findViewById(R.id.oneui_mode_photo);
+                        if (photoTab != null)
+                            photoTab.performClick();
+                        quickTakeState = QT_IDLE;
+                    }
+                    break;
+                default:
+                    return;
+            }
+            if (quickTakeState != QT_IDLE)
+                iosHandler.postDelayed(this, 150);
+        }
+    };
 
     private int dpToPx(float dp) {
         return Math.round(dp * getResources().getDisplayMetrics().density);
