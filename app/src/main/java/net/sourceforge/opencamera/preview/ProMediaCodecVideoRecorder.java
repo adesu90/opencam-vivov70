@@ -748,6 +748,18 @@ public class ProMediaCodecVideoRecorder {
                     }
                 } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     MediaFormat outFormat = videoCodec.getOutputFormat();
+                    // Many hardware encoders ignore KEY_COLOR_STANDARD and write no/601 VUI, so the
+                    // container colour tags can end up inconsistent (BT.601 matrix on a BT.709
+                    // encode -> colour shift in players). Force a complete, correct colour
+                    // description onto the muxer track format so the MP4 'colr' box is right.
+                    final boolean hdrOut = "hdr10".equals(dynamicRange) || "hlg10".equals(dynamicRange);
+                    outFormat.setInteger(MediaFormat.KEY_COLOR_STANDARD,
+                            hdrOut ? MediaFormat.COLOR_STANDARD_BT2020 : MediaFormat.COLOR_STANDARD_BT709);
+                    outFormat.setInteger(MediaFormat.KEY_COLOR_TRANSFER,
+                            "hdr10".equals(dynamicRange) ? MediaFormat.COLOR_TRANSFER_ST2084
+                            : ("hlg10".equals(dynamicRange) ? MediaFormat.COLOR_TRANSFER_HLG
+                            : MediaFormat.COLOR_TRANSFER_SDR_VIDEO));
+                    outFormat.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
                     if (MyDebug.LOG) {
                         Log.d(TAG, "Video output format changed: " + outFormat);
                     }

@@ -805,15 +805,9 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public String getVideoBitratePref() {
-        String value = sharedPreferences.getString(PreferenceKeys.VideoBitratePreferenceKey, "default");
-        // Cap at 100 Mbps; clamp any previously-saved 150/200 Mbps values back to default.
-        try {
-            if (!value.equals("default") && Long.parseLong(value) > 100_000_000L) {
-                return "default";
-            }
-        } catch (NumberFormatException ignored) {
-        }
-        return value;
+        // Bitrate setting removed. Fixed target of 100 Mbps; the encoder's safe-cap (72% of the
+        // hardware max) still keeps the actual bitrate from exceeding limits.
+        return "100000000";
     }
 
     @Override

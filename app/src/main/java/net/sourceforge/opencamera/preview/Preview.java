@@ -9605,7 +9605,8 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         if (want_preview_bitmap && use_preview_bitmap_small) {
             if (MyDebug.LOG)
                 Log.d(TAG, "create preview_bitmap");
-            final int downscale = 4;
+            // Smaller downscale = finer zebra stripes / focus peaking (less blocky when scaled up).
+            final int downscale = 2;
             int bitmap_width = textureview_w / downscale;
             int bitmap_height = textureview_h / downscale;
             int rotation = getDisplayRotationDegrees(false);
@@ -10069,10 +10070,8 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                     JavaImageProcessing.applyFunction(function, preview_bitmap, focus_peaking_bitmap_buffer_temp, 0, 0,
                             preview_bitmap.getWidth(), preview_bitmap.getHeight());
 
-                    JavaImageFunctions.FocusPeakingFilteredApplyFunction function_filtered = new JavaImageFunctions.FocusPeakingFilteredApplyFunction(
-                            focus_peaking_bitmap_buffer_temp);
-                    JavaImageProcessing.applyFunction(function_filtered, focus_peaking_bitmap_buffer_temp,
-                            focus_peaking_bitmap_buffer, 0, 0, preview_bitmap.getWidth(), preview_bitmap.getHeight());
+                    // Skip the dilation ("filtered") pass so the peaking lines stay thin (1 px at the
+                    // preview-bitmap resolution) and don't cover the subject itself.
 
                     // See comments above for zebra stripes
                     int rotation_degrees = preview.getDisplayRotationDegrees(false);
@@ -10081,8 +10080,8 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                                 + (System.currentTimeMillis() - debug_time));
                     Matrix matrix = new Matrix();
                     matrix.postRotate(-rotation_degrees);
-                    result.new_focus_peaking_bitmap = Bitmap.createBitmap(focus_peaking_bitmap_buffer, 0, 0,
-                            focus_peaking_bitmap_buffer.getWidth(), focus_peaking_bitmap_buffer.getHeight(), matrix,
+                    result.new_focus_peaking_bitmap = Bitmap.createBitmap(focus_peaking_bitmap_buffer_temp, 0, 0,
+                            focus_peaking_bitmap_buffer_temp.getWidth(), focus_peaking_bitmap_buffer_temp.getHeight(), matrix,
                             false);
                     if (MyDebug.LOG)
                         Log.d(TAG, "time after creating new_focus_peaking_bitmap: "

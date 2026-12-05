@@ -1696,6 +1696,38 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         }
     }
 
+    // true while swallowing the gesture whose touch-down closed the zoom dial
+    private boolean swallowGestureAfterDialClose = false;
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            swallowGestureAfterDialClose = false;
+            net.sourceforge.opencamera.ui.VivoZoomDialView dial = findViewById(R.id.vivo_zoom_dial);
+            if (dial != null && dial.collapseIfTouchOutside(ev.getRawX(), ev.getRawY())) {
+                // A tap on the viewfinder only closes the dial (no focus/zoom side effects);
+                // a tap on a button outside the viewfinder still goes through.
+                View pv = findViewById(R.id.preview);
+                if (pv != null) {
+                    int[] loc = new int[2];
+                    pv.getLocationOnScreen(loc);
+                    float x = ev.getRawX(), y = ev.getRawY();
+                    if (x >= loc[0] && x <= loc[0] + pv.getWidth() && y >= loc[1] && y <= loc[1] + pv.getHeight()) {
+                        swallowGestureAfterDialClose = true;
+                    }
+                }
+            }
+        }
+        if (swallowGestureAfterDialClose) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                swallowGestureAfterDialClose = false;
+            }
+            return true;
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (MyDebug.LOG)
             Log.d(TAG, "onKeyDown: " + keyCode);
@@ -3674,10 +3706,10 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         }
         SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
         boolean active = !"0".equals(sharedPreferences.getString(PreferenceKeys.TimerPreferenceKey, "0"));
-        timerButton.setBackgroundResource(active
-                ? R.drawable.oneui_circle_button_active_bg
-                : R.drawable.oneui_circle_button_bg);
-        timerButton.setAlpha(active ? 1.0f : 0.75f);
+        timerButton.setBackground(null);
+        ((android.widget.ImageButton) timerButton).setColorFilter(androidx.core.content.ContextCompat.getColor(this,
+                active ? R.color.oneui_accent_amber : R.color.oneui_text_primary));
+        timerButton.setAlpha(active ? 1.0f : 0.85f);
     }
 
     private final PreferencesListener preferencesListener = new PreferencesListener();
@@ -7641,6 +7673,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                     String cur_focus = preview.getCurrentFocusValue();
                     if (cur_focus == null || !cur_focus.equals("focus_mode_manual2")) {
                         preview.updateFocus("focus_mode_manual2", false, false);
+                        // Refresh so focus peaking (auto-enabled in manual focus) turns on immediately.
+                        applicationInterface.getDrawPreview().updateSettings();
                     }
                 }
                 has_saved_zoom = false;

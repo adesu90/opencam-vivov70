@@ -125,6 +125,12 @@ public class MainUI {
     private float oneui_pending_zoom_ratio = -1f;
     private float oneui_selected_effective_zoom = 1.0f;
     private float oneui_current_lens_base_ratio = 1.0f;
+    // Vivo/ZEISS zoom dial: physical-lens ids for preset mapping + one-time listener set
+    private int oneui_ultra_cam_id = -1;
+    private int oneui_main_cam_id = -1;
+    private int oneui_tele_cam_id = -1;
+    private float oneui_tele_base_ratio = 3.0f;
+    private boolean vivo_dial_listener_set = false;
     private int oneui_cached_camera_id = -1;
     private int oneui_cached_zoom_max = -1;
     private float oneui_cached_min_zoom_ratio = -1f;
@@ -484,7 +490,8 @@ public class MainUI {
                     lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
                 }
                 lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
-                lp.setMargins(0, 0, 0, 0);
+                // Drop the viewfinder below the top icon row so HDR/flash/timer/settings sit outside it.
+                lp.setMargins(0, top_inset + dp(44), 0, 0);
                 previewContainer.setLayoutParams(lp);
             }
 
@@ -521,8 +528,8 @@ public class MainUI {
             if (settingsBtn != null) {
                 RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) settingsBtn.getLayoutParams();
                 clearRelativeRules(lp);
-                lp.width = dp(44);
-                lp.height = dp(44);
+                lp.width = dp(39);
+                lp.height = dp(39);
                 lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
                 lp.addRule(top_right_edge, RelativeLayout.TRUE);
                 lp.setMargins(is_rev_land ? side_nav_inset : 0, top_inset, is_rev_land ? 0 : side_nav_inset, 0);
@@ -539,11 +546,11 @@ public class MainUI {
             if (timerBtn != null) {
                 RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) timerBtn.getLayoutParams();
                 clearRelativeRules(lp);
-                lp.width = dp(44);
-                lp.height = dp(44);
+                lp.width = dp(39);
+                lp.height = dp(39);
                 lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
                 lp.addRule(top_inward_from_right, R.id.settings);
-                lp.setMargins(is_rev_land ? dp(8) : 0, top_inset, is_rev_land ? 0 : dp(8), 0);
+                lp.setMargins(is_rev_land ? dp(4) : 0, top_inset, is_rev_land ? 0 : dp(4), 0);
                 timerBtn.setLayoutParams(lp);
                 setViewRotation(timerBtn, ui_rotation);
             }
@@ -552,11 +559,11 @@ public class MainUI {
             if (flashBtn != null) {
                 RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) flashBtn.getLayoutParams();
                 clearRelativeRules(lp);
-                lp.width = dp(44);
-                lp.height = dp(44);
+                lp.width = dp(39);
+                lp.height = dp(39);
                 lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
                 lp.addRule(top_inward_from_right, R.id.oneui_timer);
-                lp.setMargins(is_rev_land ? dp(8) : 0, top_inset, is_rev_land ? 0 : dp(8), 0);
+                lp.setMargins(is_rev_land ? dp(4) : 0, top_inset, is_rev_land ? 0 : dp(4), 0);
                 flashBtn.setLayoutParams(lp);
                 setViewRotation(flashBtn, ui_rotation);
             }
@@ -565,11 +572,11 @@ public class MainUI {
             if (hdrTopBtn != null) {
                 RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) hdrTopBtn.getLayoutParams();
                 clearRelativeRules(lp);
-                lp.width = dp(44);
-                lp.height = dp(44);
+                lp.width = dp(39);
+                lp.height = dp(39);
                 lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
                 lp.addRule(top_inward_from_right, R.id.oneui_flash);
-                lp.setMargins(is_rev_land ? dp(8) : 0, top_inset, is_rev_land ? 0 : dp(8), 0);
+                lp.setMargins(is_rev_land ? dp(4) : 0, top_inset, is_rev_land ? 0 : dp(4), 0);
                 hdrTopBtn.setLayoutParams(lp);
                 setViewRotation(hdrTopBtn, ui_rotation);
             }
@@ -695,21 +702,11 @@ public class MainUI {
             }
 
             if (is_portrait) {
-                // Bottom Mode Bar: PHOTO | VIDEO
-                if (modeBar != null) {
-                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) modeBar.getLayoutParams();
-                    clearRelativeRules(lp);
-                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
-                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
-                    lp.setMargins(0, 0, 0, bottom_inset);
-                    modeBar.setLayoutParams(lp);
-                    setViewRotation(modeBar, ui_rotation);
-                }
-
-                // Primary Shutter centered directly above Mode Bar
-                int shutter_bottom = bottom_inset + dp(38) + dp(8);
+                // Shutter sits at the very bottom; the mode bar (PHOTO|VIDEO|PRO) sits just above it.
+                int shutter_bottom = bottom_inset + dp(6);
                 int side_btn_bottom = shutter_bottom + dp(18);
                 int side_btn_gap = dp(34);
+                int mode_bar_gap = dp(6);
 
                 if (takePhoto != null) {
                     RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) takePhoto.getLayoutParams();
@@ -721,6 +718,7 @@ public class MainUI {
                     setViewRotation(takePhoto, ui_rotation);
                 }
 
+                // Mode bar + 4-dot options are positioned later, centred between preview and shutter.
                 if (gallery != null) {
                     RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) gallery.getLayoutParams();
                     clearRelativeRules(lp);
@@ -793,20 +791,11 @@ public class MainUI {
                     setViewRotation(switchMultiCam, ui_rotation);
                 }
 
-                // Context row directly above shutter (Exposure left | Zoom Pill center | 4-dot Quick Drawer right)
-                int context_bottom = shutter_bottom + dp(84) + dp(10);
+                // Context row sits above the mode bar (which is above the shutter).
+                int context_bottom = shutter_bottom + dp(84) + mode_bar_gap + dp(38) + dp(10);
 
-                if (exposureBtn != null) {
-                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) exposureBtn.getLayoutParams();
-                    clearRelativeRules(lp);
-                    lp.width = dp(44);
-                    lp.height = dp(44);
-                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
-                    lp.addRule(RelativeLayout.ALIGN_PARENT_LEFT, RelativeLayout.TRUE);
-                    lp.setMargins(side_margin, 0, 0, context_bottom);
-                    exposureBtn.setLayoutParams(lp);
-                    setViewRotation(exposureBtn, ui_rotation);
-                }
+                // EV / zoom dial / 4-dot row: positioned by applyBottomControlRow() via
+                // layoutModeRowBetweenPreviewAndShutter() below.
 
                 if (zoomPill != null) {
                     RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) zoomPill.getLayoutParams();
@@ -821,17 +810,8 @@ public class MainUI {
                     setViewRotation(zoomPill, ui_rotation);
                 }
 
-                if (quickToggle != null) {
-                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) quickToggle.getLayoutParams();
-                    clearRelativeRules(lp);
-                    lp.width = dp(44);
-                    lp.height = dp(44);
-                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
-                    lp.addRule(RelativeLayout.ALIGN_PARENT_RIGHT, RelativeLayout.TRUE);
-                    lp.setMargins(0, 0, side_margin, context_bottom);
-                    quickToggle.setLayoutParams(lp);
-                    setViewRotation(quickToggle, ui_rotation);
-                }
+                // Photo/Video/Pro row + 4-dot options, vertically centred between preview and shutter.
+                layoutModeRowBetweenPreviewAndShutter(modeBar, quickToggle, side_margin, context_bottom, ui_rotation);
 
                 if (quickDrawer != null) {
                     RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) quickDrawer.getLayoutParams();
@@ -856,15 +836,7 @@ public class MainUI {
                 }
 
                 if (focusSeek != null) {
-                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) focusSeek.getLayoutParams();
-                    clearRelativeRules(lp);
-                    lp.width = dp(240);
-                    lp.height = dp(36);
-                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
-                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
-                    lp.setMargins(0, 0, 0, context_bottom + dp(90));
-                    focusSeek.setLayoutParams(lp);
-                    focusSeek.setRotation(0.0f);
+                    placeManualFocusSeekbarVertical(focusSeek);
                 }
 
                 if (focusTargetSeek != null) {
@@ -1000,11 +972,24 @@ public class MainUI {
                     setViewRotation(zoomPill, ui_rotation);
                 }
 
+                VivoZoomDialView vdial = main_activity.findViewById(R.id.vivo_zoom_dial);
+                if (vdial != null) {
+                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) vdial.getLayoutParams();
+                    clearRelativeRules(lp);
+                    lp.width = RelativeLayout.LayoutParams.MATCH_PARENT;
+                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
+                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+                    lp.setMargins(dp(60), 0, dp(60), land_context_bottom);
+                    vdial.setLayoutParams(lp);
+                    setViewRotation(vdial, ui_rotation);
+                }
+
                 if (exposureBtn != null) {
                     RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) exposureBtn.getLayoutParams();
                     clearRelativeRules(lp);
-                    lp.width = dp(44);
-                    lp.height = dp(44);
+                    lp.width = dp(34);
+                    lp.height = dp(34);
+                    exposureBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
                     lp.addRule(rail_inward, R.id.take_photo);
                     lp.addRule(RelativeLayout.ALIGN_TOP, R.id.take_photo);
                     lp.setMargins(is_rev_land ? dp(14) : 0, dp(0), is_rev_land ? 0 : dp(14), 0);
@@ -1046,15 +1031,7 @@ public class MainUI {
                 }
 
                 if (focusSeek != null) {
-                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) focusSeek.getLayoutParams();
-                    clearRelativeRules(lp);
-                    lp.width = dp(260);
-                    lp.height = dp(34);
-                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
-                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
-                    lp.setMargins(0, 0, 0, land_context_bottom + dp(84));
-                    focusSeek.setLayoutParams(lp);
-                    focusSeek.setRotation(0.0f);
+                    placeManualFocusSeekbarVertical(focusSeek);
                 }
 
                 if (focusTargetSeek != null) {
@@ -1252,11 +1229,10 @@ public class MainUI {
         boolean enabled = prefs.getBoolean(PreferenceKeys.UltraDetailHdrPreferenceKey, false);
         if (enabled) {
             hdrBtn.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_accent_amber));
-            hdrBtn.setBackgroundResource(R.drawable.oneui_circle_button_active_bg);
         } else {
             hdrBtn.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_text_primary));
-            hdrBtn.setBackgroundResource(R.drawable.oneui_circle_button_bg);
         }
+        hdrBtn.setBackground(null);
     }
 
     /** Updates the top One UI status pill with active camera quality/FPS/HDR strictly from existing state. */
@@ -1492,9 +1468,7 @@ public class MainUI {
         View popover = main_activity.findViewById(R.id.oneui_flash_popover);
         boolean popoverOpen = popover != null && popover.getVisibility() == View.VISIBLE;
         boolean flashActive = current != null && !current.equals("flash_off");
-        flashBtn.setBackgroundResource((popoverOpen || flashActive)
-                ? R.drawable.oneui_circle_button_active_bg
-                : R.drawable.oneui_circle_button_bg);
+        flashBtn.setBackground(null);
         int tint = (popoverOpen || flashActive)
                 ? ContextCompat.getColor(main_activity, R.color.oneui_accent_amber)
                 : ContextCompat.getColor(main_activity, R.color.oneui_text_primary);
@@ -1531,14 +1505,12 @@ public class MainUI {
             final String fv = supported.get(i);
             final boolean selected = fv.equals(current);
             ImageButton item = new ImageButton(main_activity);
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(46), dp(46));
-            if (i > 0) ilp.leftMargin = dp(6);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(39), dp(39));
+            if (i > 0) ilp.leftMargin = dp(4);
             item.setLayoutParams(ilp);
-            item.setBackgroundResource(selected
-                    ? R.drawable.oneui_popup_option_selected
-                    : R.drawable.oneui_popup_option_normal);
+            item.setBackground(null);
             item.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-            item.setPadding(dp(10), dp(10), dp(10), dp(10));
+            item.setPadding(dp(9), dp(9), dp(9), dp(9));
             item.setImageResource(resolveFlashIconRes(fv));
             item.setColorFilter(selected ? activeColor : normalColor);
             String desc = fv;
@@ -1782,6 +1754,7 @@ public class MainUI {
         if (preview == null || !showZoom || inImmersiveMode()
                 || !(show_gui_photo && show_gui_video)) {
             scroll.setVisibility(View.GONE);
+            configureVivoDial(false);
             return;
         }
         if (preview.getCameraController() == null) {
@@ -1812,7 +1785,8 @@ public class MainUI {
         }
 
         if (backCamIds.size() >= 2) {
-            scroll.setVisibility(View.VISIBLE);
+            scroll.setVisibility(View.GONE); // replaced by VivoZoomDialView
+            configureVivoDial(true);
             View switchMultiCam = main_activity.findViewById(R.id.switch_multi_camera);
             if (switchMultiCam != null) {
                 switchMultiCam.setVisibility(View.GONE);
@@ -1846,6 +1820,12 @@ public class MainUI {
             } else {
                 oneui_current_lens_base_ratio = 1.0f;
             }
+            // Remember physical lens ids for the Vivo/ZEISS zoom dial preset mapping.
+            oneui_ultra_cam_id = ultraCamId;
+            oneui_main_cam_id = mainCamId;
+            oneui_tele_cam_id = teleCamId;
+            oneui_tele_base_ratio = teleBaseRatio;
+            setVivoDialRange(ultraCamId >= 0 ? 0.6f : 1.0f, teleCamId >= 0 ? VIVO_MAX_ZOOM : 10.0f);
 
             if (!oneui_optical_lens_mode || oneui_zoom_chips.isEmpty()) {
                 oneui_optical_lens_mode = true;
@@ -1950,6 +1930,7 @@ public class MainUI {
                     updateZoomPresetSelection(curEff);
                 }
             }
+            syncVivoDialCurrent();
             return;
         }
 
@@ -1962,7 +1943,10 @@ public class MainUI {
         int maxZoom = preview.getMaxZoom();
         float minRatio = preview.getMinZoomRatio();
         float maxRatio = preview.getMaxZoomRatio();
-        scroll.setVisibility(View.VISIBLE);
+        scroll.setVisibility(View.GONE); // replaced by VivoZoomDialView
+        oneui_ultra_cam_id = -1;
+        oneui_main_cam_id = -1;
+        oneui_tele_cam_id = -1;
         oneui_current_lens_base_ratio = 1.0f;
         if (oneui_optical_lens_mode || oneui_cached_camera_id != curCamId || maxZoom != oneui_cached_zoom_max
                 || Math.abs(minRatio - oneui_cached_min_zoom_ratio) > 0.01f
@@ -2014,7 +1998,168 @@ public class MainUI {
                 oneui_zoom_chip_indices.add(zoomIndex);
             }
         }
+        configureVivoDial(true);
+        setVivoDialRange(minRatio, maxRatio);
+        syncVivoDialCurrent();
         updateZoomPresetSelection();
+    }
+
+    private void configureVivoDial(boolean visible) {
+        final VivoZoomDialView dial = main_activity.findViewById(R.id.vivo_zoom_dial);
+        if (dial == null) return;
+        if (!vivo_dial_listener_set) {
+            vivo_dial_listener_set = true;
+            dial.setListener(new VivoZoomDialView.Listener() {
+                @Override
+                public void onPreset(float effRatio) {
+                    vivoZoomPreset(effRatio);
+                }
+
+                @Override
+                public void onDrag(float effRatio) {
+                    vivoZoomDrag(effRatio);
+                }
+
+                @Override
+                public void onExpandedChanged(boolean expanded) {
+                    // EV and the 4-dot button sit on the same row as the dial: hide them while it is open.
+                    for (int id : new int[]{R.id.exposure, R.id.oneui_quick_drawer_toggle}) {
+                        View v = main_activity.findViewById(id);
+                        if (v == null) continue;
+                        v.animate().cancel();
+                        v.animate().alpha(expanded ? 0f : 1f).setDuration(180).start();
+                        v.setEnabled(!expanded);
+                    }
+                }
+            });
+            dial.setPresets(new float[]{0.6f, 1.0f, 2.0f, 3.0f, 5.0f, 10.0f, 20.0f, 50.0f},
+                    new String[]{"15", "23", "46", "73", "", "243", "", ""});
+            dial.setPillPresets(new float[]{0.6f, 1.0f, 3.0f, 5.0f});
+            dial.setZoomBounds(0.6f, VIVO_MAX_ZOOM);
+        }
+        dial.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (visible) syncVivoDialCurrent();
+    }
+
+    private static final float VIVO_MAX_ZOOM = 50.0f;
+
+    private void setVivoDialRange(float min, float max) {
+        final VivoZoomDialView dial = main_activity.findViewById(R.id.vivo_zoom_dial);
+        if (dial != null) dial.setZoomBounds(min, max);
+    }
+
+    /** Physical lens for an effective zoom: [0]=camera id, [1]=its base optical ratio. */
+    private float[] vivoLensFor(float effRatio) {
+        if (effRatio < 0.98f && oneui_ultra_cam_id >= 0) {
+            return new float[]{oneui_ultra_cam_id, 0.6f};
+        }
+        if (oneui_tele_cam_id >= 0 && effRatio >= oneui_tele_base_ratio - 0.02f) {
+            return new float[]{oneui_tele_cam_id, oneui_tele_base_ratio};
+        }
+        return new float[]{oneui_main_cam_id, 1.0f};
+    }
+
+    private void syncVivoDialCurrent() {
+        final VivoZoomDialView dial = main_activity.findViewById(R.id.vivo_zoom_dial);
+        if (dial != null) dial.setCurrentRatio(getEffectiveZoomRatio());
+    }
+
+    /** Vivo/ZEISS dial preset selection (mirrors the legacy chip tap incl. physical lens switch). */
+    private void vivoZoomPreset(float effRatio) {
+        Preview preview = main_activity.getPreview();
+        if (preview == null || preview.getCameraController() == null || preview.isOpeningCamera()) {
+            return;
+        }
+        oneui_selected_effective_zoom = effRatio;
+        if (oneui_optical_lens_mode) {
+            float[] lens = vivoLensFor(effRatio);
+            int targetCamId = (int) lens[0];
+            float baseOptical = lens[1];
+            if (targetCamId < 0) return;
+            final float sensorZoom = Math.max(1.0f, effRatio / baseOptical);
+            if (preview.getCameraId() == targetCamId) {
+                float extraScale = 1.0f;
+                if (preview.supportsZoom() && preview.getMaxZoom() > 0) {
+                    float hwMax = preview.getMaxZoomRatio();
+                    float hwTarget = Math.min(hwMax, sensorZoom);
+                    int idx = findClosestZoomIndex(preview, preview.getMaxZoom(), hwTarget);
+                    animateZoomToIndex(preview, idx);
+                    if (sensorZoom > hwMax * 1.05f) {
+                        extraScale = Math.min(2.5f, sensorZoom / hwMax);
+                    }
+                }
+                applyExtraPreviewZoomScale(preview, extraScale);
+                updateZoomPresetSelection(effRatio);
+            } else if (preview.canSwitchCamera()) {
+                cancelSmoothZoomAnimator();
+                main_activity.closePopup();
+                boolean zoomingIn = (effRatio > oneui_current_lens_base_ratio);
+                startLensSwitchTransition(preview, zoomingIn);
+                applyExtraPreviewZoomScale(preview, 1.0f);
+                oneui_pending_zoom_cam_id = targetCamId;
+                oneui_pending_zoom_ratio = sensorZoom;
+                updateZoomPresetSelection(effRatio);
+                main_activity.userSwitchToOpticalLens(targetCamId);
+            }
+        } else if (preview.supportsZoom() && preview.getMaxZoom() > 0) {
+            int idx = findClosestZoomIndex(preview, preview.getMaxZoom(), effRatio);
+            animateZoomToIndex(preview, idx);
+            updateZoomPresetSelection(effRatio);
+        }
+    }
+
+    /**
+     * Continuous zoom from dragging the dial over the full 0.6x..50x range. The physical lens follows
+     * the zoom value: ultra-wide below 1x, main from 1x, telephoto from its base ratio (3x); beyond the
+     * telephoto's hardware maximum the preview is additionally scaled (as for the 50x preset).
+     */
+    private void vivoZoomDrag(float effRatio) {
+        Preview preview = main_activity.getPreview();
+        if (preview == null || preview.getCameraController() == null) {
+            return;
+        }
+        oneui_selected_effective_zoom = effRatio;
+        if (!oneui_optical_lens_mode) {
+            if (!preview.supportsZoom()) return;
+            int idx = findClosestZoomIndex(preview, preview.getMaxZoom(), effRatio);
+            preview.zoomTo(idx, false, false);
+            return;
+        }
+        float[] lens = vivoLensFor(effRatio);
+        int targetCamId = (int) lens[0];
+        float base = lens[1];
+        if (targetCamId < 0) return;
+        float sensorZoom = Math.max(1.0f, effRatio / base);
+
+        boolean switching = oneui_pending_zoom_cam_id >= 0 || preview.isOpeningCamera();
+        if (preview.getCameraId() != targetCamId) {
+            if (switching) {
+                // A lens switch is already in flight: just retarget the zoom it will apply on open.
+                if (oneui_pending_zoom_cam_id == targetCamId) {
+                    oneui_pending_zoom_ratio = sensorZoom;
+                }
+                return;
+            }
+            if (!preview.canSwitchCamera()) return;
+            cancelSmoothZoomAnimator();
+            main_activity.closePopup();
+            boolean zoomingIn = (effRatio > oneui_current_lens_base_ratio);
+            startLensSwitchTransition(preview, zoomingIn);
+            applyExtraPreviewZoomScale(preview, 1.0f);
+            oneui_pending_zoom_cam_id = targetCamId;
+            oneui_pending_zoom_ratio = sensorZoom;
+            main_activity.userSwitchToOpticalLens(targetCamId);
+            return;
+        }
+        if (switching || !preview.supportsZoom() || preview.getMaxZoom() <= 0) {
+            return;
+        }
+        cancelSmoothZoomAnimator();
+        float hwMax = preview.getMaxZoomRatio();
+        int idx = findClosestZoomIndex(preview, preview.getMaxZoom(), Math.min(hwMax, sensorZoom));
+        preview.zoomTo(idx, false, false);
+        float extraScale = (sensorZoom > hwMax * 1.02f) ? Math.min(2.5f, sensorZoom / hwMax) : 1.0f;
+        applyExtraPreviewZoomScale(preview, extraScale);
     }
 
     private ValueAnimator oneui_zoom_animator = null;
@@ -2169,6 +2314,8 @@ public class MainUI {
     }
 
     private void updateZoomPresetSelection(float curRatio) {
+        final VivoZoomDialView dial = main_activity.findViewById(R.id.vivo_zoom_dial);
+        if (dial != null) dial.setCurrentRatio(curRatio);
         if (oneui_zoom_chips.isEmpty()) {
             return;
         }
@@ -2260,11 +2407,10 @@ public class MainUI {
         toggle.setVisibility(View.VISIBLE);
         if (popupIsOpen()) {
             toggle.setImageResource(R.drawable.oneui_ic_close);
-            toggle.setBackgroundResource(R.drawable.oneui_circle_button_active_bg);
         } else {
             toggle.setImageResource(R.drawable.oneui_ic_quick_dots);
-            toggle.setBackgroundResource(R.drawable.oneui_circle_button_bg);
         }
+        toggle.setBackground(null); // borderless, like the EV icon
     }
 
     private void syncZoomSliderVisibility() {
@@ -2276,40 +2422,202 @@ public class MainUI {
         syncFocusSliderPosition();
     }
 
-    /** Keeps focus_seekbar cleanly stacked above sliders_container / quick_drawer with zero overlap. */
+    /** Manual focus slider lives vertically on the right edge (up/down), clear of the zoom dial. */
     public void syncFocusSliderPosition() {
         View focusSeek = main_activity.findViewById(R.id.focus_seekbar);
         if (focusSeek == null) {
             return;
         }
-        View slidersContainer = main_activity.findViewById(R.id.sliders_container);
-        View quickDrawer = main_activity.findViewById(R.id.oneui_quick_drawer);
-        boolean slidersOpen = slidersContainer != null && slidersContainer.getVisibility() == View.VISIBLE;
-        boolean drawerOpen = quickDrawer != null && quickDrawer.getVisibility() == View.VISIBLE;
+        placeManualFocusSeekbarVertical(focusSeek);
+    }
 
+    private void placeManualFocusSeekbarVertical(View focusSeek) {
         RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) focusSeek.getLayoutParams();
         clearRelativeRules(lp);
-        MainActivity.SystemOrientation sysOrient = main_activity.getSystemOrientation();
-        boolean isPortrait = (sysOrient == MainActivity.SystemOrientation.PORTRAIT);
-        lp.width = dp(isPortrait ? 240 : 260);
-        lp.height = dp(36);
-        lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
-        if (slidersOpen) {
-            lp.addRule(RelativeLayout.ABOVE, R.id.sliders_container);
-            lp.setMargins(0, 0, 0, dp(8));
-        } else if (drawerOpen) {
-            lp.addRule(RelativeLayout.ABOVE, R.id.oneui_quick_drawer);
-            lp.setMargins(0, 0, 0, dp(8));
-        } else {
-            int bottomInset = Math.max(main_activity.getNavigationGap(), dp(8));
-            int baseBottom = isPortrait
-                    ? (bottomInset + dp(10) + dp(40) + dp(10) + dp(84) + dp(10) + dp(oneui_zoom_slider_expanded ? 90 : 52))
-                    : (Math.max(main_activity.getNavigationGapLandscape(), dp(6)) + dp(8) + dp(34) + dp(8) + dp(oneui_zoom_slider_expanded ? 84 : 46));
-            lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
-            lp.setMargins(0, 0, 0, baseBottom);
-        }
+        lp.width = dp(240);
+        lp.height = dp(38);
+        lp.addRule(RelativeLayout.ALIGN_PARENT_RIGHT, RelativeLayout.TRUE);
+        lp.addRule(RelativeLayout.CENTER_VERTICAL, RelativeLayout.TRUE);
+        lp.setMargins(0, 0, 0, 0);
         focusSeek.setLayoutParams(lp);
-        focusSeek.setRotation(0.0f);
+        // Rotate 90° so the horizontal SeekBar becomes a vertical (up/down) slider, then nudge it
+        // to hug the right edge.
+        focusSeek.setRotation(90.0f);
+        focusSeek.setTranslationX(dp(97));
+        // Center vertically on the preview area (between its top and bottom), not the whole screen.
+        int dy = 0;
+        View preview = main_activity.findViewById(R.id.preview);
+        View parent = (View) focusSeek.getParent();
+        if (preview != null && parent != null) {
+            int pTop = preview.getTop();
+            int pBottom = preview.getBottom();
+            int parentH = parent.getHeight();
+            if (pBottom > pTop && parentH > 0) {
+                dy = (pTop + pBottom) / 2 - parentH / 2;
+            }
+        }
+        focusSeek.setTranslationY(dy);
+    }
+
+    private boolean mode_row_retry_pending = false;
+
+    /**
+     * Centres the Photo/Video/Pro mode bar vertically in the gap between the preview's bottom edge
+     * and the shutter's top edge, and keeps the 4-dot options button on the right at the same level.
+     */
+    private void layoutModeRowBetweenPreviewAndShutter(View modeBar, View quickToggle,
+            int sideMargin, int fallbackContextBottom, int ui_rotation) {
+        if (modeBar == null) {
+            return;
+        }
+        bottom_row_ui_rotation = ui_rotation;
+        View preview = main_activity.findViewById(R.id.preview);
+        View shutter = main_activity.findViewById(R.id.take_photo);
+        View parent = (View) modeBar.getParent();
+        int pb = preview != null ? preview.getBottom() : 0;
+        int st = shutter != null ? shutter.getTop() : 0;
+        int pH = parent != null ? parent.getHeight() : 0;
+        boolean measured = preview != null && shutter != null && parent != null
+                && pb > 0 && st > 0 && pH > 0;
+        if (!measured) {
+            // Fallback until measured: stack above the shutter, then retry once laid out.
+            applyModeBarAboveShutter(modeBar, ui_rotation);
+            applyBottomControlRow(false, ui_rotation);
+            if (parent != null && !mode_row_retry_pending) {
+                mode_row_retry_pending = true;
+                parent.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        mode_row_retry_pending = false;
+                        layoutModeRowBetweenPreviewAndShutter(modeBar, quickToggle,
+                                sideMargin, fallbackContextBottom, ui_rotation);
+                    }
+                });
+            }
+            return;
+        }
+        mode_row_retry_pending = false;
+        int mbH = modeBar.getHeight() > 0 ? modeBar.getHeight() : dp(38);
+        if (st - pb >= mbH + dp(8)) {
+            // Photo (4:3): mode bar centred in the gap between the preview and the shutter, the
+            // EV / zoom / 4-dot row rests on the preview's bottom edge.
+            int centerY = (pb + st) / 2;
+            RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) modeBar.getLayoutParams();
+            clearRelativeRules(lp);
+            lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+            lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+            lp.setMargins(0, Math.max(0, centerY - mbH / 2), 0, 0);
+            modeBar.setLayoutParams(lp);
+            setViewRotation(modeBar, ui_rotation);
+            applyBottomControlRow(false, ui_rotation);
+        } else {
+            // Video (16:9) / tall previews reach into the shutter area: stack shutter row ->
+            // mode bar -> EV / zoom / 4-dot row so nothing overlaps.
+            applyModeBarAboveShutter(modeBar, ui_rotation);
+            applyBottomControlRow(true, ui_rotation);
+        }
+        ensurePreviewBottomListener();
+    }
+
+    private int bottom_row_ui_rotation = 0;
+    private boolean bottom_row_above_mode_bar = false;
+    private boolean preview_bottom_listener_set = false;
+
+    private void applyModeBarAboveShutter(View modeBar, int ui_rotation) {
+        RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) modeBar.getLayoutParams();
+        clearRelativeRules(lp);
+        lp.addRule(RelativeLayout.ABOVE, R.id.take_photo);
+        lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+        lp.setMargins(0, 0, 0, dp(10));
+        modeBar.setLayoutParams(lp);
+        setViewRotation(modeBar, ui_rotation);
+    }
+
+    /**
+     * Places EV (left), the zoom dial (centre) and the 4-dot button (right) on one row: either on the
+     * preview's bottom edge, or directly above the Photo/Video/Pro bar when the preview is too tall.
+     * The 34dp side icons are centred on the 58dp collapsed zoom band (centre 29dp above its bottom).
+     */
+    private void applyBottomControlRow(boolean aboveModeBar, int ui_rotation) {
+        bottom_row_above_mode_bar = aboveModeBar;
+        int rowBottom = aboveModeBar ? dp(2) : 0; // bottom of the zoom band
+        int iconBottom = rowBottom + dp(12);
+        View exposureBtn = main_activity.findViewById(R.id.exposure);
+        View quickToggle = main_activity.findViewById(R.id.oneui_quick_drawer_toggle);
+        VivoZoomDialView dial = main_activity.findViewById(R.id.vivo_zoom_dial);
+        View preview = main_activity.findViewById(R.id.preview);
+        if (exposureBtn != null) {
+            RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) exposureBtn.getLayoutParams();
+            clearRelativeRules(lp);
+            lp.width = dp(34);
+            lp.height = dp(34);
+            anchorRowBottom(lp, aboveModeBar);
+            lp.addRule(RelativeLayout.ALIGN_LEFT, R.id.preview);
+            lp.setMargins(dp(12), 0, 0, iconBottom);
+            exposureBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+            exposureBtn.setLayoutParams(lp);
+            setViewRotation(exposureBtn, ui_rotation);
+        }
+        if (quickToggle != null) {
+            RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) quickToggle.getLayoutParams();
+            clearRelativeRules(lp);
+            lp.width = dp(34);
+            lp.height = dp(34);
+            anchorRowBottom(lp, aboveModeBar);
+            lp.addRule(RelativeLayout.ALIGN_RIGHT, R.id.preview);
+            lp.setMargins(0, 0, dp(12), iconBottom);
+            quickToggle.setPadding(dp(5), dp(5), dp(5), dp(5));
+            quickToggle.setLayoutParams(lp);
+            setViewRotation(quickToggle, ui_rotation);
+        }
+        if (dial != null) {
+            RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) dial.getLayoutParams();
+            clearRelativeRules(lp);
+            int pw = preview != null ? preview.getWidth() : 0;
+            lp.width = pw > 0 ? pw : RelativeLayout.LayoutParams.MATCH_PARENT;
+            lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+            anchorRowBottom(lp, aboveModeBar);
+            lp.setMargins(0, 0, 0, rowBottom);
+            dial.setLayoutParams(lp);
+            setViewRotation(dial, ui_rotation);
+        }
+    }
+
+    private void anchorRowBottom(RelativeLayout.LayoutParams lp, boolean aboveModeBar) {
+        if (aboveModeBar) {
+            lp.addRule(RelativeLayout.ABOVE, R.id.oneui_mode_bar);
+        } else {
+            lp.addRule(RelativeLayout.ALIGN_BOTTOM, R.id.preview);
+        }
+    }
+
+    /** Re-evaluates the bottom row when the preview's height changes (e.g. Photo 4:3 <-> Video 16:9). */
+    private void ensurePreviewBottomListener() {
+        if (preview_bottom_listener_set) return;
+        final View preview = main_activity.findViewById(R.id.preview);
+        if (preview == null) return;
+        preview_bottom_listener_set = true;
+        preview.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (b == ob && (r - l) == (or - ol)) return;
+                v.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        View modeBar = main_activity.findViewById(R.id.oneui_mode_bar);
+                        View shutter = main_activity.findViewById(R.id.take_photo);
+                        if (modeBar == null || shutter == null) return;
+                        if (main_activity.getSystemOrientation() != MainActivity.SystemOrientation.PORTRAIT) return;
+                        int mbH = modeBar.getHeight() > 0 ? modeBar.getHeight() : dp(38);
+                        boolean above = shutter.getTop() - preview.getBottom() < mbH + dp(8);
+                        if (above == bottom_row_above_mode_bar) return;
+                        View quickToggle = main_activity.findViewById(R.id.oneui_quick_drawer_toggle);
+                        layoutModeRowBetweenPreviewAndShutter(modeBar, quickToggle, dp(16), 0,
+                                bottom_row_ui_rotation);
+                    }
+                });
+            }
+        });
     }
 
     /** Formats exposure time (ns) into clean mirrorless shutter notation (e.g. 1/1000s, 1/60s, 0.5s, 2.0s). */
@@ -2352,11 +2660,10 @@ public class MainUI {
         btn.setImageResource(isProMode ? R.drawable.iso_icon : R.drawable.ev_icon);
         if (active) {
             btn.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_accent_amber));
-            btn.setBackgroundResource(R.drawable.oneui_circle_button_active_bg);
         } else {
             btn.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_text_primary));
-            btn.setBackgroundResource(R.drawable.oneui_circle_button_bg);
         }
+        btn.setBackground(null);
     }
 
     private final List<TextView> shutterPresetChips = new ArrayList<>();
@@ -3316,7 +3623,8 @@ public class MainUI {
     void setFocusSeekbarsRotation() {
         View focusSeek = main_activity.findViewById(R.id.focus_seekbar);
         if (focusSeek != null) {
-            focusSeek.setRotation(0.0f);
+            // Manual focus stays vertical on the right edge, centered on the preview.
+            placeManualFocusSeekbarVertical(focusSeek);
         }
         View focusTargetSeek = main_activity.findViewById(R.id.focus_bracketing_target_seekbar);
         if (focusTargetSeek != null) {
@@ -4685,7 +4993,8 @@ public class MainUI {
         final boolean isProMode = (oneui_pro_mode && !preview.isVideo());
         View iso_container_view = main_activity.findViewById(R.id.iso_container);
         if (iso_container_view != null) {
-            iso_container_view.setVisibility((isProMode && supported_isos != null) ? View.VISIBLE : View.GONE);
+            // ISO is now controlled via the ISO slider only (numeric preset chips removed).
+            iso_container_view.setVisibility(View.GONE);
         }
 
         View exposure_seek_bar = main_activity.findViewById(R.id.exposure_container);
@@ -4705,7 +5014,9 @@ public class MainUI {
                     exposure_time_seek_bar.setVisibility(View.VISIBLE);
                     if (shutter_val != null) shutter_val.setVisibility(View.VISIBLE);
                     if (shutter_icon != null) shutter_icon.setVisibility(View.VISIBLE);
-                    populateShutterPresetChips();
+                    // Shutter speed uses only the slider now (numeric preset chips removed).
+                    View shutterScroll = main_activity.findViewById(R.id.shutter_presets_scroll);
+                    if (shutterScroll != null) shutterScroll.setVisibility(View.GONE);
                 } else {
                     exposure_time_seek_bar.setVisibility(View.GONE);
                     if (shutter_val != null) shutter_val.setVisibility(View.GONE);
@@ -4950,7 +5261,8 @@ public class MainUI {
         if (oneui_optical_lens_mode) {
             float eff = oneui_current_lens_base_ratio * rawZoom;
             // If user selected 50x or 100x on 3x Telephoto (beyond hardware 10x = 30x), report selected target
-            if (oneui_selected_effective_zoom > eff * 1.15f && rawZoom >= 9.5f) {
+            float hwMax = preview.supportsZoom() ? preview.getMaxZoomRatio() : 1.0f;
+            if (oneui_selected_effective_zoom > eff * 1.02f && rawZoom >= hwMax * 0.98f) {
                 return oneui_selected_effective_zoom;
             }
             return eff;

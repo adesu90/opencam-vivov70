@@ -2835,10 +2835,14 @@ public class JavaImageFunctions {
                         int value_r = ( 8*pixel4r - pixel0r - pixel1r - pixel2r - pixel3r - pixel5r - pixel6r - pixel7r - pixel8r );
                         int value_g = ( 8*pixel4g - pixel0g - pixel1g - pixel2g - pixel3g - pixel5g - pixel6g - pixel7g - pixel8g );
                         int value_b = ( 8*pixel4b - pixel0b - pixel1b - pixel2b - pixel3b - pixel5b - pixel6b - pixel7b - pixel8b );
-                        strength = value_r*value_r + value_g*value_g + value_b*value_b;
+                        // Use the luminance Laplacian and a high threshold so only SHARP (in-focus)
+                        // edges pass — soft/defocused edges (low-frequency) are rejected. This makes
+                        // peaking light up mainly the subject that is actually in focus.
+                        int value_lum = (30 * value_r + 59 * value_g + 11 * value_b) / 100;
+                        strength = value_lum * value_lum;
                     }
 
-                    if( strength > 256*256 ) {
+                    if( strength > 330*330 ) {
                         pixels_out[c] = (255 << 24) | (255 << 16) | (255 << 8) | 255;
                     }
                     else {

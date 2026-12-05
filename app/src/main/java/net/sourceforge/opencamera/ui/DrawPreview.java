@@ -790,7 +790,14 @@ public class DrawPreview {
         String zebra_stripes_color_background_value = sharedPreferences.getString(PreferenceKeys.ZebraStripesBackgroundColorPreferenceKey, "#ffffffff");
         zebra_stripes_color_background = Color.parseColor(zebra_stripes_color_background_value);
 
-        want_focus_peaking = applicationInterface.getFocusPeakingPref();
+        // Focus peaking is also enabled automatically while manual focus is active, so the in-focus
+        // edges are highlighted to help the user pull focus accurately.
+        boolean manual_focus_active = false;
+        if (main_activity != null && main_activity.getPreview() != null) {
+            String cur_focus_value = main_activity.getPreview().getCurrentFocusValue();
+            manual_focus_active = cur_focus_value != null && cur_focus_value.equals("focus_mode_manual2");
+        }
+        want_focus_peaking = applicationInterface.getFocusPeakingPref() || manual_focus_active;
         String focus_peaking_color = sharedPreferences.getString(PreferenceKeys.FocusPeakingColorPreferenceKey, "#ffffff");
         focus_peaking_color_pref = Color.parseColor(focus_peaking_color);
 
@@ -2136,54 +2143,7 @@ public class DrawPreview {
                 }
             }
 
-            if( preview.supportsZoom() && show_zoom_pref && preview.isPreviewStarted() ) {
-                // Show true effective zoom (accounts for .6x / 1x / 3x / 10..100x lenses)
-                float raw_zoom_ratio = preview.getZoomRatio();
-                float zoom_ratio = (main_activity.getMainUI() != null)
-                        ? main_activity.getMainUI().getEffectiveZoomRatio()
-                        : raw_zoom_ratio;
-                if( raw_zoom_ratio < 1.0f - 1.0e-5f || raw_zoom_ratio > 1.1f - 1.0e-5f ) {
-                    // Convert the dps to pixels, based on density scale
-                    p.setTextSize(14 * scale_font + 0.5f); // convert dps to pixels
-                    p.setTextAlign(Paint.Align.CENTER);
-                    int zoom_text_y = text_base_y - text_y;
-                    if (!MainActivity.lock_to_landscape && preview.getView() != null) {
-                        int[] prevLoc = new int[2];
-                        preview.getView().getLocationOnScreen(prevLoc);
-                        int minControlTop = Integer.MAX_VALUE;
-                        int[] checkIds = new int[] {
-                                R.id.oneui_zoom_pill_scroll,
-                                R.id.oneui_zoom_pill,
-                                R.id.oneui_quick_drawer,
-                                R.id.zoom_seekbar,
-                                R.id.focus_seekbar,
-                                R.id.sliders_container
-                        };
-                        int[] vLoc = new int[2];
-                        for (int id : checkIds) {
-                            View v = main_activity.findViewById(id);
-                            if (v != null && v.getVisibility() == View.VISIBLE && v.getHeight() > 0) {
-                                v.getLocationOnScreen(vLoc);
-                                int relTop = vLoc[1] - prevLoc[1];
-                                if (relTop > 0 && relTop < minControlTop) {
-                                    minControlTop = relTop;
-                                }
-                            }
-                        }
-                        if (minControlTop < Integer.MAX_VALUE) {
-                            int safeY = minControlTop - (int) (14 * scale_dp + 0.5f);
-                            if (safeY < zoom_text_y) {
-                                zoom_text_y = safeY;
-                            }
-                        }
-                    }
-                    String zoomText = (zoom_ratio >= 9.95f)
-                            ? String.valueOf(Math.round(zoom_ratio))
-                            : String.format(java.util.Locale.US, "%.1f", zoom_ratio);
-                    applicationInterface.drawTextWithBackground(canvas, p, getContext().getResources().getString(R.string.zoom) + ": " + zoomText + "x", Color.WHITE, Color.BLACK, canvas.getWidth() / 2, zoom_text_y, MyApplicationInterface.Alignment.ALIGNMENT_BOTTOM, ybounds_text, MyApplicationInterface.Shadow.SHADOW_OUTLINE);
-                }
-            }
-
+            // "Zoom: n x" overlay removed: the zoom dial already shows the current zoom.
         }
         else if( camera_controller == null ) {
 			/*if( MyDebug.LOG ) {

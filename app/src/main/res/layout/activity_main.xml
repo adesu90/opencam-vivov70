@@ -115,24 +115,24 @@
 
     <ImageButton
         android:id="@+id/settings"
-        android:layout_width="@dimen/oneui_context_button_size"
-        android:layout_height="@dimen/oneui_context_button_size"
-        android:background="@drawable/oneui_circle_button_bg"
+        android:layout_width="39dp"
+        android:layout_height="39dp"
+        android:background="@null"
         android:contentDescription="@string/action_settings"
         android:onClick="clickedSettings"
-        android:padding="10dp"
+        android:padding="9dp"
         android:scaleType="fitCenter"
         android:stateListAnimator="@animator/button_animation"
         app:srcCompat="@drawable/settings" />
 
     <ImageButton
         android:id="@+id/oneui_timer"
-        android:layout_width="@dimen/oneui_context_button_size"
-        android:layout_height="@dimen/oneui_context_button_size"
-        android:background="@drawable/oneui_circle_button_bg"
+        android:layout_width="39dp"
+        android:layout_height="39dp"
+        android:background="@null"
         android:contentDescription="@string/preference_timer"
         android:onClick="clickedTimer"
-        android:padding="10dp"
+        android:padding="9dp"
         android:scaleType="fitCenter"
         android:stateListAnimator="@animator/button_animation"
         app:srcCompat="@drawable/ic_timer_white_48dp" />
@@ -140,9 +140,9 @@
     <!-- Natural HDR toggle button (shown exclusively in PHOTO Auto mode) -->
     <ImageButton
         android:id="@+id/oneui_hdr"
-        android:layout_width="@dimen/oneui_context_button_size"
-        android:layout_height="@dimen/oneui_context_button_size"
-        android:background="@drawable/oneui_circle_button_bg"
+        android:layout_width="39dp"
+        android:layout_height="39dp"
+        android:background="@null"
         android:contentDescription="HDR"
         android:padding="8dp"
         android:scaleType="fitCenter"
@@ -152,11 +152,12 @@
 
     <ImageButton
         android:id="@+id/oneui_flash"
-        android:layout_width="@dimen/oneui_context_button_size"
-        android:layout_height="@dimen/oneui_context_button_size"
-        android:background="@drawable/oneui_circle_button_bg"
+        android:layout_width="39dp"
+        android:layout_height="39dp"
+        android:background="@null"
         android:contentDescription="@string/flash_mode"
-        android:padding="10dp"
+        android:onClick="clickedFlash"
+        android:padding="9dp"
         android:scaleType="fitCenter"
         android:stateListAnimator="@animator/button_animation"
         app:srcCompat="@drawable/flash_off" />
@@ -459,15 +460,15 @@
         android:splitTrack="false"
         android:thumb="@drawable/oneui_seekbar_thumb" />
 
-    <!-- Pro ISO / Shutter / EV / WB toggle button (left side of context row, symmetrical with 4-dot button) -->
+    <!-- Pro ISO / Shutter / EV / WB toggle button (inside preview, bottom-left) -->
     <ImageButton
         android:id="@+id/exposure"
-        android:layout_width="@dimen/oneui_context_button_size"
-        android:layout_height="@dimen/oneui_context_button_size"
-        android:background="@drawable/oneui_circle_button_bg"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:background="@null"
         android:contentDescription="@string/iso"
         android:onClick="clickedExposure"
-        android:padding="9dp"
+        android:padding="8dp"
         android:scaleType="fitCenter"
         android:stateListAnimator="@animator/button_animation"
         android:visibility="visible"
@@ -496,12 +497,21 @@
             android:orientation="horizontal" />
     </HorizontalScrollView>
 
+    <!-- Vivo/ZEISS-style zoom control: pill bar that morphs into a semi-circular arc dial -->
+    <net.sourceforge.opencamera.ui.VivoZoomDialView
+        android:id="@+id/vivo_zoom_dial"
+        android:layout_width="match_parent"
+        android:layout_height="184dp"
+        android:layout_alignParentBottom="true"
+        android:layout_centerHorizontal="true"
+        android:visibility="gone" />
+
     <!-- Samsung One UI 4-dot Quick Controls Drawer Entry Button (right side of context row) -->
     <ImageButton
         android:id="@+id/oneui_quick_drawer_toggle"
         android:layout_width="@dimen/oneui_context_button_size"
         android:layout_height="@dimen/oneui_context_button_size"
-        android:background="@drawable/oneui_circle_button_bg"
+        android:background="@null"
         android:contentDescription="@string/action_popup"
         android:padding="10dp"
         android:scaleType="fitCenter"
@@ -625,18 +635,17 @@
         android:layout_height="@dimen/oneui_mode_bar_height"
         android:gravity="center"
         android:orientation="horizontal"
-        android:paddingLeft="4dp"
-        android:paddingRight="4dp">
+        android:paddingLeft="0dp"
+        android:paddingRight="0dp">
 
         <TextView
             android:id="@+id/oneui_mode_photo"
-            android:layout_width="wrap_content"
+            android:layout_width="@dimen/oneui_mode_tab_width"
             android:layout_height="32dp"
-            android:layout_marginEnd="4dp"
             android:gravity="center"
             android:letterSpacing="0.08"
-            android:paddingLeft="16dp"
-            android:paddingRight="16dp"
+            android:paddingLeft="4dp"
+            android:paddingRight="4dp"
             android:text="@string/photo"
             android:textAllCaps="true"
             android:textColor="@color/oneui_text_secondary"
@@ -645,14 +654,12 @@
 
         <TextView
             android:id="@+id/oneui_mode_video"
-            android:layout_width="wrap_content"
+            android:layout_width="@dimen/oneui_mode_tab_width"
             android:layout_height="32dp"
-            android:layout_marginStart="4dp"
-            android:layout_marginEnd="4dp"
             android:gravity="center"
             android:letterSpacing="0.08"
-            android:paddingLeft="16dp"
-            android:paddingRight="16dp"
+            android:paddingLeft="4dp"
+            android:paddingRight="4dp"
             android:text="@string/video"
             android:textAllCaps="true"
             android:textColor="@color/oneui_text_secondary"
@@ -661,13 +668,12 @@
 
         <TextView
             android:id="@+id/oneui_mode_pro"
-            android:layout_width="wrap_content"
+            android:layout_width="@dimen/oneui_mode_tab_width"
             android:layout_height="32dp"
-            android:layout_marginStart="4dp"
             android:gravity="center"
             android:letterSpacing="0.08"
-            android:paddingLeft="16dp"
-            android:paddingRight="16dp"
+            android:paddingLeft="4dp"
+            android:paddingRight="4dp"
             android:text="PRO"
             android:textAllCaps="true"
             android:textColor="@color/oneui_text_secondary"

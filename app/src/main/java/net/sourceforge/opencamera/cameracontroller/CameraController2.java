@@ -1411,15 +1411,18 @@ public class CameraController2 extends CameraController {
             }
             if (supports_optical_stabilization) {
                 if (video_stabilization) {
-                    // Camera2 spec: disable OIS when EIS/video stabilization is active so HAL coordinates stabilization cleanly.
+                    // Keep OIS ON together with EIS/video stabilization (best-effort). Many modern
+                    // HALs coordinate both; if the HAL doesn't support the combo it will ignore this.
                     if (default_optical_stabilization == null) {
-                        // save the default optical_stabilization
                         default_optical_stabilization = builder.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE);
                         if (MyDebug.LOG)
                             Log.d(TAG, "default_optical_stabilization: " + default_optical_stabilization);
                     }
-                    builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+                    Integer current_ois = builder.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE);
+                    if (current_ois == null || current_ois != CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) {
+                        builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+                    }
                 } else {
                     int desired_ois = (default_optical_stabilization != null)
                             ? default_optical_stabilization
