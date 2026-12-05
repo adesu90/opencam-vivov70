@@ -219,10 +219,7 @@ public class MainUI {
                     }
                     updateOneUiModeBar();
                     destroyPopup();
-                    if (preview.getCameraController() != null && !preview.isPreviewStarting()
-                            && main_activity.supportsExposureButton()) {
-                        openManualIsoShutterUI();
-                    }
+                    openProPanelWhenReady(0);
                 }
             });
         }
@@ -650,6 +647,7 @@ public class MainUI {
                 hdrTopBtn.setLayoutParams(lp);
                 setViewRotation(hdrTopBtn, ui_rotation);
             }
+            layoutIosChevron(top_inset);
 
             View flashPopover = main_activity.findViewById(R.id.oneui_flash_popover);
             if (flashPopover != null) {
@@ -1268,24 +1266,90 @@ public class MainUI {
         }
         boolean isPro = (!isVideo && oneui_pro_mode);
         boolean isPhotoAuto = (!isVideo && !isPro);
-        int activeColor = ContextCompat.getColor(main_activity, R.color.oneui_accent_amber);
-        int inactiveColor = ContextCompat.getColor(main_activity, R.color.oneui_text_secondary);
-
-        photoTab.setTextColor(isPhotoAuto ? activeColor : inactiveColor);
-        photoTab.setBackgroundResource(isPhotoAuto ? R.drawable.oneui_mode_pill_active : 0);
-        photoTab.setTypeface(null, isPhotoAuto ? Typeface.BOLD : Typeface.NORMAL);
-
-        videoTab.setTextColor(isVideo ? activeColor : inactiveColor);
-        videoTab.setBackgroundResource(isVideo ? R.drawable.oneui_mode_pill_active : 0);
-        videoTab.setTypeface(null, isVideo ? Typeface.BOLD : Typeface.NORMAL);
-
-        if (proTab != null) {
-            proTab.setTextColor(isPro ? activeColor : inactiveColor);
-            proTab.setBackgroundResource(isPro ? R.drawable.oneui_mode_pill_active : 0);
-            proTab.setTypeface(null, isPro ? Typeface.BOLD : Typeface.NORMAL);
+        // iOS camera mode strip: plain text, active mode in yellow and slid to the centre over the shutter
+        final int activeColor = Color.rgb(255, 214, 10);
+        final int inactiveColor = Color.argb(225, 255, 255, 255);
+        Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+        TextView[] tabs = {photoTab, videoTab, proTab};
+        boolean[] act = {isPhotoAuto, isVideo, isPro};
+        int activeIndex = 0;
+        for (int i = 0; i < tabs.length; i++) {
+            if (tabs[i] == null)
+                continue;
+            tabs[i].setBackground(null);
+            tabs[i].setTypeface(medium);
+            tabs[i].setTextColor(act[i] ? activeColor : inactiveColor);
+            if (act[i])
+                activeIndex = i;
+        }
+        View modeBar = main_activity.findViewById(R.id.oneui_mode_bar);
+        if (modeBar != null) {
+            int n = proTab != null ? 3 : 2;
+            float tabW = main_activity.getResources().getDimension(R.dimen.oneui_mode_tab_width);
+            float shift = ((n - 1) / 2f - activeIndex) * tabW;
+            if (modeBar.getWidth() == 0 || Math.abs(modeBar.getTranslationX() - shift) < 1f) {
+                modeBar.animate().cancel();
+                modeBar.setTranslationX(shift);
+            } else {
+                modeBar.animate().translationX(shift).setDuration(300)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.8f)).start();
+            }
         }
         updateExposureButtonStyle();
         updateOneUiHdrButton();
+    }
+
+    /** Opens the PRO ISO / shutter panel, retrying while the camera restarts (e.g. coming from Video). */
+    private void openProPanelWhenReady(final int attempt) {
+        Preview preview = main_activity.getPreview();
+        if (preview == null || !oneui_pro_mode || preview.isVideo())
+            return;
+        if (preview.getCameraController() != null && !preview.isPreviewStarting()
+                && main_activity.supportsExposureButton()) {
+            if (!isExposureUIOpen())
+                openManualIsoShutterUI();
+        } else if (attempt < 12) {
+            main_activity.getWindow().getDecorView().postDelayed(() -> openProPanelWhenReady(attempt + 1), 250);
+        }
+    }
+
+    /** Swipe on the viewfinder: direction +1 = next mode to the right (PHOTO -> VIDEO -> PRO). */
+    public void switchModeBySwipe(int direction) {
+        Preview preview = main_activity.getPreview();
+        if (preview == null || preview.isVideoRecording())
+            return;
+        int cur = preview.isVideo() ? 1 : (oneui_pro_mode ? 2 : 0);
+        int[] ids = {R.id.oneui_mode_photo, R.id.oneui_mode_video, R.id.oneui_mode_pro};
+        int next = cur + direction;
+        if (next < 0 || next >= ids.length)
+            return;
+        View tab = main_activity.findViewById(ids[next]);
+        if (tab != null && tab.getVisibility() == View.VISIBLE) {
+            tab.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+            tab.performClick();
+        }
+    }
+
+    /** True if (rawX, rawY) lands on an open control that handles its own horizontal drags. */
+    public boolean touchOnInteractiveOverlay(float rawX, float rawY) {
+        int[] ids = {R.id.sliders_container, R.id.popup_container, R.id.focus_seekbar};
+        for (int id : ids) {
+            View v = main_activity.findViewById(id);
+            if (hitVisible(v, rawX, rawY))
+                return true;
+        }
+        VivoZoomDialView dial = main_activity.findViewById(R.id.vivo_zoom_dial);
+        if (dial != null && dial.isExpanded() && hitVisible(dial, rawX, rawY))
+            return true;
+        return hitVisible(ios_drawer, rawX, rawY);
+    }
+
+    private static boolean hitVisible(View v, float x, float y) {
+        if (v == null || v.getVisibility() != View.VISIBLE || v.getAlpha() < 0.05f)
+            return false;
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        return x >= loc[0] && x <= loc[0] + v.getWidth() * v.getScaleX() && y >= loc[1] && y <= loc[1] + v.getHeight() * v.getScaleY();
     }
 
     /** Shows Natural HDR button strictly in PHOTO Auto mode (hidden in VIDEO & PRO). */
@@ -1296,7 +1360,10 @@ public class MainUI {
         boolean showHdr = (preview != null && !preview.isVideo() && !oneui_pro_mode
                 && !inImmersiveMode() && show_gui_photo);
         hdrBtn.setVisibility(showHdr ? View.VISIBLE : View.GONE);
-        if (!showHdr) return;
+        if (!showHdr) {
+            applyIosPhotoChrome();
+            return;
+        }
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
         boolean enabled = prefs.getBoolean(PreferenceKeys.UltraDetailHdrPreferenceKey, false);
         if (enabled) {
@@ -1305,6 +1372,7 @@ public class MainUI {
             hdrBtn.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_text_primary));
         }
         hdrBtn.setBackground(null);
+        applyIosPhotoChrome();
     }
 
     /** Updates the top One UI status pill with active camera quality/FPS/HDR strictly from existing state. */
@@ -2472,8 +2540,9 @@ public class MainUI {
         }
         oneui_quick_drawer_open = false;
 
-        if (inImmersiveMode() || !show_gui_photo) {
+        if (inImmersiveMode() || !show_gui_photo || iosPhotoChromeActive()) {
             toggle.setVisibility(View.GONE);
+            applyIosPhotoChrome();
             return;
         }
         toggle.setVisibility(View.VISIBLE);
@@ -2482,7 +2551,7 @@ public class MainUI {
         } else {
             toggle.setImageResource(R.drawable.oneui_ic_quick_dots);
         }
-        toggle.setBackground(null); // borderless, like the EV icon
+        LiquidGlass.applyCircle(toggle);
     }
 
     private void syncZoomSliderVisibility() {
@@ -2621,6 +2690,7 @@ public class MainUI {
      */
     private void applyBottomControlRow(boolean aboveModeBar, int ui_rotation) {
         bottom_row_above_mode_bar = aboveModeBar;
+        applyLiquidGlass();
         int rowBottom = aboveModeBar ? bottom_row_offset_px : 0; // bottom of the zoom band
         int iconBottom = rowBottom + dp(12);
         View exposureBtn = main_activity.findViewById(R.id.exposure);
@@ -2647,7 +2717,7 @@ public class MainUI {
             anchorRowBottom(lp, aboveModeBar);
             lp.addRule(RelativeLayout.ALIGN_RIGHT, R.id.preview);
             lp.setMargins(0, 0, dp(12), iconBottom);
-            quickToggle.setPadding(dp(5), dp(5), dp(5), dp(5));
+            quickToggle.setPadding(dp(8), dp(8), dp(8), dp(8));
             quickToggle.setLayoutParams(lp);
             setViewRotation(quickToggle, ui_rotation);
         }
@@ -2667,6 +2737,19 @@ public class MainUI {
             sliders.setTranslationX(0.0f);
             sliders.setTranslationY(0.0f);
         }
+        IosControlDrawer drawer = ensureIosDrawer();
+        if (drawer != null) {
+            RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) drawer.getLayoutParams();
+            clearRelativeRules(lp);
+            int pw = preview != null ? preview.getWidth() : 0;
+            lp.width = pw > 0 ? pw : RelativeLayout.LayoutParams.MATCH_PARENT;
+            lp.height = dp(52);
+            anchorRowBottom(lp, aboveModeBar);
+            lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+            lp.setMargins(0, 0, 0, rowBottom + dp(58) + dp(2));
+            drawer.setLayoutParams(lp);
+        }
+        applyIosPhotoChrome();
         if (dial != null) {
             RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) dial.getLayoutParams();
             clearRelativeRules(lp);
@@ -2678,6 +2761,141 @@ public class MainUI {
             dial.setLayoutParams(lp);
             setViewRotation(dial, ui_rotation);
         }
+    }
+
+    // ---------------------------------------------------------------- iOS 26 Photo chrome
+
+    private IosControlDrawer ios_drawer;
+    private ImageButton ios_chevron;
+
+    /** True in plain Photo mode (not Video / PRO), where the iOS control drawer replaces EV & 4-dot. */
+    public boolean iosPhotoChromeActive() {
+        Preview preview = main_activity.getPreview();
+        return preview != null && !preview.isVideo() && !oneui_pro_mode && show_gui_photo && !inImmersiveMode();
+    }
+
+    private IosControlDrawer ensureIosDrawer() {
+        if (ios_drawer == null) {
+            View anchor = main_activity.findViewById(R.id.exposure);
+            if (anchor == null || !(anchor.getParent() instanceof RelativeLayout))
+                return null;
+            RelativeLayout parent = (RelativeLayout) anchor.getParent();
+            ios_drawer = new IosControlDrawer(main_activity);
+            ios_drawer.setElevation(dp(2));
+            parent.addView(ios_drawer, new RelativeLayout.LayoutParams(RelativeLayout.LayoutParams.MATCH_PARENT, dp(52)));
+        }
+        return ios_drawer;
+    }
+
+    private ImageButton ensureIosChevron() {
+        if (ios_chevron == null) {
+            View anchor = main_activity.findViewById(R.id.settings);
+            if (anchor == null || !(anchor.getParent() instanceof RelativeLayout))
+                return null;
+            RelativeLayout parent = (RelativeLayout) anchor.getParent();
+            ios_chevron = new ImageButton(main_activity);
+            ios_chevron.setImageResource(R.drawable.ic_ios_chevron_up);
+            ios_chevron.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            ios_chevron.setPadding(dp(14), dp(6), dp(14), dp(6));
+            ios_chevron.setContentDescription("Camera controls");
+            LiquidGlass.apply(ios_chevron, -1f);
+            ios_chevron.setOnClickListener(v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                toggleIosDrawer();
+            });
+            parent.addView(ios_chevron, new RelativeLayout.LayoutParams(dp(50), dp(28)));
+        }
+        return ios_chevron;
+    }
+
+    public void toggleIosDrawer() {
+        IosControlDrawer d = ensureIosDrawer();
+        if (d != null && iosPhotoChromeActive())
+            d.toggle();
+    }
+
+    public void setIosDrawerOpen(boolean open) {
+        IosControlDrawer d = ensureIosDrawer();
+        if (d != null && (iosPhotoChromeActive() || !open))
+            d.setOpen(open);
+    }
+
+    public boolean isIosDrawerOpen() {
+        return ios_drawer != null && ios_drawer.isOpen();
+    }
+
+    /** Called by the drawer: flip the chevron (up = closed, down = open). */
+    public void onIosDrawerOpenChanged(boolean open) {
+        if (ios_chevron != null)
+            ios_chevron.animate().rotation(open ? 180f : 0f).setDuration(240).start();
+        if (open) {
+            if (isExposureUIOpen())
+                closeExposureUI();
+            if (popupIsOpen())
+                closePopup();
+        }
+    }
+
+    /** Photo mode: hide EV, 4-dot, top HDR & timer (they live in the drawer); show the chevron. */
+    private void applyIosPhotoChrome() {
+        boolean photo = iosPhotoChromeActive();
+        Preview pv = main_activity.getPreview();
+        boolean photoMode = pv != null && !pv.isVideo() && !oneui_pro_mode;
+        ImageButton chevron = ensureIosChevron();
+        if (chevron != null)
+            chevron.setVisibility(photo ? View.VISIBLE : View.GONE);
+        // leaving Photo mode closes the drawer; merely hiding the GUI (e.g. while capturing) keeps it
+        if (!photoMode && ios_drawer != null && ios_drawer.isOpen()) {
+            ios_drawer.closeNow();
+            if (ios_chevron != null)
+                ios_chevron.setRotation(0f);
+        }
+        View timer = main_activity.findViewById(R.id.oneui_timer);
+        if (!photo) {
+            if (timer != null && !photoMode && show_gui_photo && !inImmersiveMode())
+                timer.setVisibility(View.VISIBLE);
+            return;
+        }
+        int[] hidden = {R.id.exposure, R.id.oneui_quick_drawer_toggle, R.id.oneui_hdr, R.id.oneui_timer};
+        for (int id : hidden) {
+            View v = main_activity.findViewById(id);
+            if (v != null)
+                v.setVisibility(View.GONE);
+        }
+    }
+
+    /** Lays out the chevron in the middle of the top bar. */
+    private void layoutIosChevron(int topInset) {
+        ImageButton chevron = ensureIosChevron();
+        if (chevron == null)
+            return;
+        RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) chevron.getLayoutParams();
+        clearRelativeRules(lp);
+        lp.width = dp(50);
+        lp.height = dp(28);
+        lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+        lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+        lp.setMargins(0, topInset + dp(5.5f), 0, 0);
+        chevron.setLayoutParams(lp);
+    }
+
+    /** iOS 26 "Liquid Glass" look for the camera's round buttons and the gallery thumbnail. */
+    private void applyLiquidGlass() {
+        int[] circles = {R.id.exposure, R.id.oneui_quick_drawer_toggle, R.id.switch_camera, R.id.pause_video,
+                R.id.cancel_panorama, R.id.switch_multi_camera, R.id.take_photo_when_video_recording};
+        for (int id : circles) {
+            View v = main_activity.findViewById(id);
+            if (v != null)
+                LiquidGlass.applyCircle(v);
+        }
+        View gallery = main_activity.findViewById(R.id.gallery);
+        if (gallery != null) {
+            LiquidGlass.apply(gallery, dp(11));
+            LiquidGlass.clipToShape(gallery, dp(11));
+        }
+        View shutter = main_activity.findViewById(R.id.take_photo);
+        if (shutter != null && shutter.getStateListAnimator() == null)
+            LiquidGlass.attachBounce(shutter);
     }
 
     /** Width of the PRO / exposure panel: preview width minus 12dp on each side. */
@@ -2754,7 +2972,8 @@ public class MainUI {
         boolean canShow = preview != null && main_activity.supportsExposureButton()
                 && !inImmersiveMode() && show_gui_photo;
         btn.setVisibility(canShow ? View.VISIBLE : View.GONE);
-        if (!canShow) {
+        if (!canShow || iosPhotoChromeActive()) {
+            applyIosPhotoChrome();
             return;
         }
         boolean manualActive = preview != null && preview.getCameraController() != null
@@ -4322,6 +4541,7 @@ public class MainUI {
                     remoteConnectedIcon.setVisibility(View.GONE);
                 }
                 popupButton.setVisibility(View.GONE); // moved to bottom-right 4-dot button (oneui_quick_drawer_toggle)
+                applyIosPhotoChrome();
 
                 if (show_gui_photo && show_gui_video) {
                     layoutUI(); // needed for "top" UIPlacement, to auto-arrange the buttons
@@ -4968,7 +5188,7 @@ public class MainUI {
         boolean isProModeBtn = (oneui_pro_mode && preview != null && !preview.isVideo());
         view.setImageResource(isProModeBtn ? R.drawable.iso_icon : R.drawable.ev_icon);
         view.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_accent_amber));
-        view.setBackground(null);
+        LiquidGlass.applyCircle(view);
         View sliders_container = main_activity.findViewById(R.id.sliders_container);
         sliders_container.setVisibility(View.VISIBLE);
         updateProFocusToggleUI();
@@ -5269,7 +5489,7 @@ public class MainUI {
         ImageButton image_button = main_activity.findViewById(R.id.exposure);
         image_button.setImageResource(R.drawable.ic_exposure_white_48dp);
         image_button.clearColorFilter();
-        image_button.setBackgroundResource(R.drawable.oneui_circle_button_bg);
+        LiquidGlass.applyCircle(image_button);
 
         clearRemoteControlForExposureUI(); // must be called before we actually close the exposure panel
         View view = main_activity.findViewById(R.id.sliders_container);

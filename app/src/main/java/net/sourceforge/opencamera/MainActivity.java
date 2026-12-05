@@ -1730,7 +1730,62 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             }
             return true;
         }
+        trackIosDrawerSwipe(ev);
         return super.dispatchTouchEvent(ev);
+    }
+
+    private float iosSwipeDownX, iosSwipeDownY;
+    private boolean iosSwipeTracking;
+
+    /**
+     * Viewfinder swipes (iOS camera): left / right switches mode; in Photo mode, up opens the control
+     * drawer and down closes it. Ignores pinches and drags that start on sliders / panels.
+     */
+    private void trackIosDrawerSwipe(MotionEvent ev) {
+        if (mainUI == null || preview == null)
+            return;
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: {
+                iosSwipeTracking = false;
+                View pv = findViewById(R.id.preview);
+                if (pv == null || preview.isVideoRecording())
+                    return;
+                int[] loc = new int[2];
+                pv.getLocationOnScreen(loc);
+                float x = ev.getRawX(), y = ev.getRawY();
+                // only gestures that start in the viewfinder, above the zoom row at its bottom
+                if (x >= loc[0] && x <= loc[0] + pv.getWidth() && y >= loc[1]
+                        && y <= loc[1] + Math.min(pv.getHeight(), Math.round(pv.getWidth() * 4f / 3f)) - dpToPx(64)
+                        && !mainUI.touchOnInteractiveOverlay(x, y)) {
+                    iosSwipeTracking = true;
+                    iosSwipeDownX = x;
+                    iosSwipeDownY = y;
+                }
+                break;
+            }
+            case MotionEvent.ACTION_POINTER_DOWN:
+                iosSwipeTracking = false; // pinch zoom
+                break;
+            case MotionEvent.ACTION_UP:
+                if (iosSwipeTracking && ev.getEventTime() - ev.getDownTime() < 700) {
+                    float dx = ev.getRawX() - iosSwipeDownX, dy = ev.getRawY() - iosSwipeDownY;
+                    if (Math.abs(dx) > dpToPx(70) && Math.abs(dx) > 1.5f * Math.abs(dy)) {
+                        mainUI.switchModeBySwipe(dx < 0 ? 1 : -1);
+                    } else if (mainUI.iosPhotoChromeActive() && Math.abs(dy) > dpToPx(60)
+                            && Math.abs(dy) > 1.5f * Math.abs(dx)) {
+                        mainUI.setIosDrawerOpen(dy < 0);
+                    }
+                }
+                iosSwipeTracking = false;
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                iosSwipeTracking = false;
+                break;
+        }
+    }
+
+    private int dpToPx(float dp) {
+        return Math.round(dp * getResources().getDisplayMetrics().density);
     }
 
     public boolean onKeyDown(int keyCode, KeyEvent event) {
@@ -5836,7 +5891,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             update_gallery_future.cancel(true);
         }
         ImageButton galleryButton = this.findViewById(R.id.gallery);
-        int thumbPad = Math.round(2 * getResources().getDisplayMetrics().density);
+        int thumbPad = 0; // thumbnail fills the rounded (clipped) glass square
         galleryButton.setScaleType(ImageButton.ScaleType.CENTER_CROP);
         galleryButton.setPadding(thumbPad, thumbPad, thumbPad, thumbPad);
         galleryButton.setImageBitmap(thumbnail);

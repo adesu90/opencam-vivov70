@@ -96,6 +96,9 @@ public class VivoZoomDialView extends View {
 
     // paints
     private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private LiquidGlass.Painter pillGlass;
+    private LiquidGlass.Painter bubbleGlass;
+    private final RectF bubbleRect = new RectF();
     private final Paint facePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bandPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint edgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -130,6 +133,11 @@ public class VivoZoomDialView extends View {
     private void init() {
         Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
         pillPaint.setColor(Color.argb(255, 40, 40, 42));
+        float density = getResources().getDisplayMetrics().density;
+        pillGlass = new LiquidGlass.Painter(density);
+        bubbleGlass = new LiquidGlass.Painter(density);
+        bubbleGlass.highlight = 1f; // the active zoom bubble is a brighter, raised glass drop
+        bubbleGlass.glint = -0.2f;
         facePaint.setStyle(Paint.Style.FILL);
         facePaint.setColor(Color.rgb(28, 28, 30));
         bandPaint.setStyle(Paint.Style.STROKE);
@@ -439,8 +447,7 @@ public class VivoZoomDialView extends View {
         if (n == 0) return;
         pillGeometry(w, n, tmpRect);
         float pillH = tmpRect.height();
-        pillPaint.setAlpha((int) (255 * a * 0.42f));
-        canvas.drawRoundRect(tmpRect, pillH / 2f, pillH / 2f, pillPaint);
+        pillGlass.draw(canvas, tmpRect, pillH / 2f, a);
 
         float inner = tmpRect.width() - 2 * dp(PILL_PAD_DP);
         float slot = inner / n;
@@ -456,8 +463,9 @@ public class VivoZoomDialView extends View {
             canvas.save();
             canvas.rotate(labelRotation, cx, cy);
             if (i == active) {
-                circlePaint.setAlpha((int) (255 * a * 0.92f));
-                canvas.drawCircle(cx, cy, pillH / 2f - dp(2), circlePaint);
+                float br = pillH / 2f - dp(2.5f);
+                bubbleRect.set(cx - br, cy - br, cx + br, cy + br);
+                bubbleGlass.draw(canvas, bubbleRect, br, a);
                 goldPaint.setAlpha((int) (255 * a));
                 String label = ratioLabel(currentRatio) + "x";
                 float tw = goldPaint.measureText(label);
