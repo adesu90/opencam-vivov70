@@ -2950,6 +2950,12 @@ public class MainUI {
         View shutter = main_activity.findViewById(R.id.take_photo);
         if (shutter != null && shutter.getStateListAnimator() == null)
             LiquidGlass.attachBounce(shutter);
+        // iOS: the viewfinder has softly rounded corners (TextureView, so clipping is cheap)
+        for (int id : new int[]{R.id.preview, R.id.oneui_lens_transition_cover}) {
+            View v = main_activity.findViewById(id);
+            if (v != null && !v.getClipToOutline())
+                LiquidGlass.clipToShape(v, dp(14));
+        }
     }
 
     /** Width of the PRO / exposure panel: preview width minus 12dp on each side. */

@@ -737,6 +737,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             public boolean onTouch(View view, MotionEvent motionEvent) {
                 if (motionEvent.getActionMasked() == MotionEvent.ACTION_DOWN)
                     shutterDownRawX = motionEvent.getRawX();
+                if (burstTouch(view, motionEvent))
+                    return true;
                 if (quickTakeState != QT_IDLE && quickTakeTouch(motionEvent))
                     return true;
                 if (motionEvent.getAction() == MotionEvent.ACTION_UP) {
@@ -987,7 +989,13 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
      * preference
      * PreferenceKeys.MultiCamButtonPreferenceKey is enabled.
      */
+    private static final boolean MULTI_CAM_BUTTON_DISABLED = true;
+
     public boolean showSwitchMultiCamIcon() {
+        // Lenses are switched with the zoom pill / dial; the legacy multi-camera button is never
+        // shown (it used to flash next to the flip button for a moment on every lens switch).
+        if (MULTI_CAM_BUTTON_DISABLED)
+            return false;
         if (preview.hasPhysicalCameras()) {
             SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
             if (sharedPreferences.getBoolean(PreferenceKeys.MultiCamButtonPreferenceKey, true))
@@ -1923,6 +1931,121 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         }
         return false;
     }
+
+    // ---------------------------------------------------------------- iOS burst (slide shutter left)
+
+    private static final int BURST_IDLE = 0, BURST_PREPARING = 1, BURST_RUNNING = 2, BURST_RESTORING = 3;
+    private int burstState = BURST_IDLE;
+    private boolean burstReleased;
+    private String burstSavedPhotoMode;
+    private long burstStartTime;
+
+    /** Shutter touches for burst: slide left (before QuickTake kicks in) starts it, release stops it. */
+    private boolean burstTouch(View shutter, MotionEvent ev) {
+        int action = ev.getActionMasked();
+        if (burstState == BURST_IDLE) {
+            if (action == MotionEvent.ACTION_MOVE && quickTakeState == QT_IDLE && !Float.isNaN(shutterDownRawX)
+                    && shutterDownRawX - ev.getRawX() > dpToPx(50) && mainUI.iosPhotoChromeActive()
+                    && !preview.isTakingPhotoOrOnTimer() && supportsFastBurst()) {
+                shutter.cancelLongPress(); // not QuickTake
+                startBurst(shutter);
+                return true;
+            }
+            return false;
+        }
+        if (action == MotionEvent.ACTION_DOWN)
+            return false;
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (!burstReleased) {
+                burstReleased = true;
+                shutter.setPressed(false);
+                takePhotoButtonLongClickCancelled(); // stops the continuous burst
+                if (burstState == BURST_RUNNING) {
+                    burstState = BURST_RESTORING;
+                    burstStartTime = System.currentTimeMillis();
+                }
+            }
+            return true;
+        }
+        return true; // swallow moves while bursting
+    }
+
+    private void startBurst(View shutter) {
+        SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(this);
+        burstSavedPhotoMode = sp.getString(PreferenceKeys.PhotoModePreferenceKey, "preference_photo_mode_std");
+        burstReleased = false;
+        burstStartTime = System.currentTimeMillis();
+        shutter.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        mainUI.setIosDrawerOpen(false);
+        if ("preference_photo_mode_std".equals(burstSavedPhotoMode)) {
+            burstSavedPhotoMode = null;
+            burstState = BURST_PREPARING;
+        } else {
+            // fast burst needs the Standard photo mode: switch temporarily (camera reconfigures)
+            sp.edit().putString(PreferenceKeys.PhotoModePreferenceKey, "preference_photo_mode_std").apply();
+            burstState = BURST_PREPARING;
+            updateForSettings(true, "", false, false);
+        }
+        mainUI.showTopNotification("Burst", 1200);
+        iosHandler.removeCallbacks(burstTick);
+        iosHandler.postDelayed(burstTick, 150);
+    }
+
+    private final Runnable burstTick = new Runnable() {
+        @Override
+        public void run() {
+            if (preview == null) {
+                burstState = BURST_IDLE;
+                return;
+            }
+            boolean ready = preview.getCameraController() != null && !preview.isPreviewStarting();
+            switch (burstState) {
+                case BURST_PREPARING:
+                    if (burstReleased) {
+                        burstState = BURST_RESTORING;
+                    } else if (ready && applicationInterface.getPhotoMode() == MyApplicationInterface.PhotoMode.Standard) {
+                        CameraController.Size size = preview.getCurrentPictureSize();
+                        if (size != null && size.supports_burst) {
+                            takePicturePressed(false, true); // continuous fast burst while held
+                            burstState = BURST_RUNNING;
+                        } else {
+                            mainUI.showTopNotification("Burst not supported at this resolution", 1600);
+                            burstState = BURST_RESTORING;
+                        }
+                    } else if (System.currentTimeMillis() - burstStartTime > 5000) {
+                        burstState = BURST_RESTORING;
+                    }
+                    break;
+                case BURST_RUNNING:
+                    if (burstReleased)
+                        burstState = BURST_RESTORING;
+                    break;
+                case BURST_RESTORING:
+                    if (ready && !preview.isTakingPhotoOrOnTimer()
+                            && (preview.getCameraController() == null || !preview.getCameraController().isContinuousBurstInProgress())) {
+                        if (burstSavedPhotoMode != null) {
+                            PreferenceManager.getDefaultSharedPreferences(MainActivity.this).edit()
+                                    .putString(PreferenceKeys.PhotoModePreferenceKey, burstSavedPhotoMode).apply();
+                            burstSavedPhotoMode = null;
+                            updateForSettings(true, "", false, false);
+                        }
+                        burstState = BURST_IDLE;
+                    } else if (System.currentTimeMillis() - burstStartTime > 15000 && burstSavedPhotoMode != null) {
+                        // safety net: never leave the app stuck in Standard mode
+                        PreferenceManager.getDefaultSharedPreferences(MainActivity.this).edit()
+                                .putString(PreferenceKeys.PhotoModePreferenceKey, burstSavedPhotoMode).apply();
+                        burstSavedPhotoMode = null;
+                        updateForSettings(true, "", false, false);
+                        burstState = BURST_IDLE;
+                    }
+                    break;
+                default:
+                    return;
+            }
+            if (burstState != BURST_IDLE)
+                iosHandler.postDelayed(this, 120);
+        }
+    };
 
     // ---------------------------------------------------------------- iOS QuickTake
 
@@ -3597,6 +3720,14 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             if (MyDebug.LOG)
                 Log.d(TAG, "already opening camera in background thread");
             return;
+        }
+        if (view != null) {
+            // iOS: the flip icon turns over when switching front / back
+            view.animate().cancel();
+            view.setRotationY(0f);
+            view.animate().rotationY(180f).setDuration(380)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                    .withEndAction(() -> view.setRotationY(0f)).start();
         }
         this.closePopup();
         if (this.preview.canSwitchCamera()) {
@@ -6150,8 +6281,17 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         int thumbPad = 0; // thumbnail fills the rounded (clipped) glass square
         galleryButton.setScaleType(ImageButton.ScaleType.CENTER_CROP);
         galleryButton.setPadding(thumbPad, thumbPad, thumbPad, thumbPad);
+        boolean isNewCapture = gallery_bitmap != null && thumbnail != null && thumbnail != gallery_bitmap;
         galleryButton.setImageBitmap(thumbnail);
         gallery_bitmap = thumbnail;
+        if (isNewCapture) {
+            // iOS: the new thumbnail pops into the gallery square
+            galleryButton.animate().cancel();
+            galleryButton.setScaleX(0.78f);
+            galleryButton.setScaleY(0.78f);
+            galleryButton.animate().scaleX(1f).scaleY(1f).setDuration(420)
+                    .setInterpolator(new android.view.animation.OvershootInterpolator(2.6f)).start();
+        }
     }
 
     /**

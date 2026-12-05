@@ -10,7 +10,7 @@
                 android:color="#FFFFFFFF" />
         </shape>
     </item>
-    <item android:left="8dp" android:top="8dp" android:right="8dp" android:bottom="8dp">
+    <item android:left="7dp" android:top="7dp" android:right="7dp" android:bottom="7dp">
         <shape android:shape="oval">
             <solid android:color="#FFFFFFFF" />
         </shape>
