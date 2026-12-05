@@ -1,19 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- iOS video shutter: white ring, red disc -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- White outer ring with subtle dark backing -->
     <item>
         <shape android:shape="oval">
             <size android:width="72dp" android:height="72dp" />
-            <solid android:color="#33000000" />
-            <stroke
-                android:width="3.5dp"
-                android:color="@color/oneui_text_primary" />
+            <solid android:color="#00000000" />
+            <stroke android:width="4dp" android:color="#FFFFFFFF" />
         </shape>
     </item>
-    <!-- Signature One UI coral-red video record core -->
-    <item android:left="14dp" android:top="14dp" android:right="14dp" android:bottom="14dp">
+    <item android:left="7dp" android:top="7dp" android:right="7dp" android:bottom="7dp">
         <shape android:shape="oval">
-            <solid android:color="@color/oneui_accent_record" />
+            <solid android:color="#FFFF3B30" />
         </shape>
     </item>
 </layer-list>

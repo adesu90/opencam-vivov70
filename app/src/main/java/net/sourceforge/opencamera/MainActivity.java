@@ -1790,7 +1790,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                     float dx = ev.getRawX() - iosSwipeDownX, dy = ev.getRawY() - iosSwipeDownY;
                     if (Math.abs(dx) > dpToPx(70) && Math.abs(dx) > 1.5f * Math.abs(dy)) {
                         mainUI.switchModeBySwipe(dx < 0 ? 1 : -1);
-                    } else if (mainUI.iosPhotoChromeActive() && Math.abs(dy) > dpToPx(60)
+                    } else if (mainUI.iosChromeActive() && Math.abs(dy) > dpToPx(60)
                             && Math.abs(dy) > 1.5f * Math.abs(dx)) {
                         mainUI.setIosDrawerOpen(dy < 0);
                     }

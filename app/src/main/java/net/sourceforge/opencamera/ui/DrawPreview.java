@@ -2019,7 +2019,8 @@ public class DrawPreview {
                     applicationInterface.drawTextWithBackground(canvas, p, getContext().getResources().getString(R.string.screen_lock_message_1), color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
                     pixels_offset_y += text_y;
                 }
-                if( !preview.isVideoRecordingPaused() || ((int)(time_ms / 500)) % 2 == 0 ) { // if video is paused, then flash the video time
+                // the iOS chrome shows its own red timer capsule at the top (MainUI.updateIosRecordingTimer)
+                if( !main_activity.getMainUI().iosRecordingTimerShown() && (!preview.isVideoRecordingPaused() || ((int)(time_ms / 500)) % 2 == 0) ) { // if video is paused, then flash the video time
                     // Samsung One UI 8.5 coral-red recording timer pill (translucent dark pill when paused)
                     boolean paused = preview.isVideoRecordingPaused();
                     int pillBg = paused ? Color.argb(145, 0, 0, 0) : Color.rgb(239, 90, 64); // #EF5A40

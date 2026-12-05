@@ -2744,6 +2744,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
             // ability to switch between auto and manual
             main_activity.getMainUI().setupExposureUI();
         }
+        main_activity.getMainUI().onIosRecordingStateChanged();
         final VideoMethod video_method = this.createOutputVideoMethod();
         boolean dategeo_subtitles = getVideoSubtitlePref(video_method).equals("preference_video_subtitle_yes");
         if (dategeo_subtitles && video_method != ApplicationInterface.VideoMethod.URI) {
@@ -2773,6 +2774,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
         }
         View pauseVideoButton = main_activity.findViewById(R.id.pause_video);
         pauseVideoButton.setVisibility(View.GONE);
+        main_activity.getMainUI().onIosRecordingStateChanged();
         View takePhotoVideoButton = main_activity.findViewById(R.id.take_photo_when_video_recording);
         takePhotoVideoButton.setVisibility(View.GONE);
         main_activity.getMainUI().setPauseVideoContentDescription(); // just to be safe

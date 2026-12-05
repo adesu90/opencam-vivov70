@@ -121,14 +121,29 @@ public class IosControlDrawer extends FrameLayout {
         scroll.addView(iconRow, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(52)));
         addView(scroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), Gravity.CENTER));
 
+        Preview pv = main_activity.getPreview();
+        builtForVideo = pv != null && pv.isVideo();
+        if (main_activity.getMainUI().iosFlashChoices()[1].length > 1) {
+            String fv = pv != null ? pv.getCurrentFlashValue() : null;
+            addIcon(iconRow, iconImage(main_activity.getMainUI().flashIconRes(fv), dp(9)), MainUI.iosFlashLit(fv), v -> showFlash());
+        }
         addIcon(iconRow, iconImage(R.drawable.ic_timer_white_48dp, dp(9)), timerActive(), v -> showTimer());
         addIcon(iconRow, iconImage(R.drawable.ev_icon, dp(9)), exposureActive(), v -> showExposure());
-        addIcon(iconRow, iconImage(R.drawable.ic_ios_styles, dp(10)), false, v -> showStyles());
-        addIcon(iconRow, iconImage(R.drawable.ic_hdr_on_white_48dp, dp(8)), hdrOn(), v -> showToggle(
-                R.drawable.ic_hdr_on_white_48dp, PreferenceKeys.UltraDetailHdrPreferenceKey, "HDR"));
-        addIcon(iconRow, iconImage(R.drawable.ic_ios_grid, dp(11)), gridOn(), v -> showGrid());
-        addIcon(iconRow, iconText("RAW"), dngOn(), v -> showToggle(0, PreferenceKeys.UltraDetailSaveDngPreferenceKey, "RAW"));
-        Preview pv = main_activity.getPreview();
+        if (builtForVideo) {
+            if (pv.supportsVideoStabilization())
+                addIcon(iconRow, iconImage(R.drawable.ic_ios_stabilization, dp(9)), stabilizationOn(), v -> showStabilization());
+            addIcon(iconRow, iconImage(audioOn() ? R.drawable.ic_mic_white_48dp : R.drawable.ic_mic_off_white_48dp, dp(10)),
+                    !audioOn(), v -> showAudio());
+            addIcon(iconRow, iconText("LOG"), logOn(), v -> showLog());
+            addIcon(iconRow, iconText(formatLabel()), !"preference_video_output_format_default".equals(videoFormat()), v -> showFormat());
+            addIcon(iconRow, iconImage(R.drawable.ic_ios_grid, dp(11)), gridOn(), v -> showGrid());
+        } else {
+            addIcon(iconRow, iconImage(R.drawable.ic_ios_styles, dp(10)), false, v -> showStyles());
+            addIcon(iconRow, iconImage(R.drawable.ic_hdr_on_white_48dp, dp(8)), hdrOn(), v -> showToggle(
+                    R.drawable.ic_hdr_on_white_48dp, PreferenceKeys.UltraDetailHdrPreferenceKey, "HDR"));
+            addIcon(iconRow, iconImage(R.drawable.ic_ios_grid, dp(11)), gridOn(), v -> showGrid());
+            addIcon(iconRow, iconText("RAW"), dngOn(), v -> showToggle(0, PreferenceKeys.UltraDetailSaveDngPreferenceKey, "RAW"));
+        }
         if (pv != null && pv.supportsISORange()) {
             addIcon(iconRow, iconText(manualIso() ? isoLabel(currentIso()) : "ISO"), manualIso(), v -> showIso());
             if (pv.supportsExposureTime())
@@ -280,6 +295,96 @@ public class IosControlDrawer extends FrameLayout {
         }
         EvRuler ruler = new EvRuler(getContext(), p);
         showDetail(iconImage(R.drawable.ev_icon, dp(9)), ruler);
+    }
+
+    private void showFlash() {
+        Preview pv = main_activity.getPreview();
+        String fv = pv != null ? pv.getCurrentFlashValue() : null;
+        String[][] c = main_activity.getMainUI().iosFlashChoices();
+        showDetail(iconImage(main_activity.getMainUI().flashIconRes(fv), dp(9)), chips(c[0], c[1], fv == null ? "" : fv,
+                value -> main_activity.getMainUI().setIosFlash(value)));
+    }
+
+    // ------------------------------------------------------------------ video
+
+    private boolean builtForVideo;
+
+    /** True if the drawer's buttons were built for the other capture mode (photo vs video). */
+    public boolean builtFor(boolean video) {
+        return builtForVideo == video;
+    }
+
+    private boolean stabilizationOn() {
+        return prefs.getBoolean(PreferenceKeys.VideoStabilizationPreferenceKey, false);
+    }
+
+    private boolean audioOn() {
+        return prefs.getBoolean(PreferenceKeys.RecordAudioPreferenceKey, true);
+    }
+
+    private boolean logOn() {
+        return "log".equals(prefs.getString(PreferenceKeys.VideoDynamicRangePreferenceKey, "off"));
+    }
+
+    private String videoFormat() {
+        return prefs.getString(PreferenceKeys.VideoFormatPreferenceKey, "preference_video_output_format_default");
+    }
+
+    private String formatLabel() {
+        switch (videoFormat()) {
+            case "preference_video_output_format_mpeg4_hevc":
+                return "HEVC";
+            case "preference_video_output_format_mpeg4_h264":
+                return "H.264";
+            default:
+                return "FMT";
+        }
+    }
+
+    /** Settings that need the camera reconfigured (stabilization, dynamic range). */
+    private void reconfigure() {
+        main_activity.updateForSettings(true, "", false, false);
+    }
+
+    private void showStabilization() {
+        showDetail(iconImage(R.drawable.ic_ios_stabilization, dp(9)), chips(new String[]{"Off", "On"},
+                new String[]{"off", "on"}, stabilizationOn() ? "on" : "off", value -> {
+                    prefs.edit().putBoolean(PreferenceKeys.VideoStabilizationPreferenceKey, "on".equals(value)).apply();
+                    reconfigure();
+                }));
+    }
+
+    private void showAudio() {
+        String cur = audioOn() ? prefs.getString(PreferenceKeys.RecordAudioSourcePreferenceKey, "audio_src_camcorder") : "off";
+        showDetail(iconImage(R.drawable.ic_mic_white_48dp, dp(10)), chips(
+                new String[]{"Off", "Camcorder", "External", "Default", "Raw"},
+                new String[]{"off", "audio_src_camcorder", "audio_src_mic", "audio_src_default", "audio_src_unprocessed"}, cur, value -> {
+                    SharedPreferences.Editor e = prefs.edit();
+                    if ("off".equals(value)) {
+                        e.putBoolean(PreferenceKeys.RecordAudioPreferenceKey, false);
+                    } else {
+                        e.putBoolean(PreferenceKeys.RecordAudioPreferenceKey, true);
+                        e.putString(PreferenceKeys.RecordAudioSourcePreferenceKey, value);
+                    }
+                    e.apply();
+                }));
+    }
+
+    private void showLog() {
+        showDetail(iconText("LOG"), chips(new String[]{"SDR", "10-bit Log"}, new String[]{"off", "log"},
+                logOn() ? "log" : "off", value -> {
+                    prefs.edit().putString(PreferenceKeys.VideoDynamicRangePreferenceKey, value).apply();
+                    reconfigure();
+                }));
+    }
+
+    private void showFormat() {
+        showDetail(iconText(formatLabel()), chips(new String[]{"Auto", "H.264", "HEVC"},
+                new String[]{"preference_video_output_format_default", "preference_video_output_format_mpeg4_h264",
+                        "preference_video_output_format_mpeg4_hevc"}, videoFormat(), value -> {
+                    prefs.edit().putString(PreferenceKeys.VideoFormatPreferenceKey, value).apply();
+                    reconfigure();
+                }));
     }
 
     // ------------------------------------------------------------------ manual ISO / shutter / focus

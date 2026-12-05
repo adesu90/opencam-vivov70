@@ -288,21 +288,16 @@ public class MainUI {
             flashBtn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    toggleOneUiFlashPopover();
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                    cycleIosFlash();
                 }
             });
         }
 
         // One UI top-left Video Size (720p/1080p/2K/4K) & FPS pill popover
         final View statusPill = main_activity.findViewById(R.id.oneui_status_pill);
-        if (statusPill != null) {
-            statusPill.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    toggleOneUiVideoSizePopover();
-                }
-            });
-        }
+        if (statusPill instanceof TextView)
+            setupIosVideoBadge((TextView) statusPill);
 
         main_activity.updateOneUiTimerButton();
     }
@@ -1629,6 +1624,72 @@ public class MainUI {
         return supported;
     }
 
+    // iOS flash: one tap cycles (Photo: Auto -> On -> Off, Video: Off -> Torch); yellow when lit
+
+    private static final String[] IOS_FLASH_PHOTO = {"flash_auto", "flash_on", "flash_off",
+            "flash_frontscreen_auto", "flash_frontscreen_on"};
+    private static final String[] IOS_FLASH_VIDEO = {"flash_off", "flash_torch", "flash_frontscreen_torch"};
+
+    /** {labels, values} of the flash modes offered in the current capture mode, in iOS order. */
+    public String[][] iosFlashChoices() {
+        Preview preview = main_activity.getPreview();
+        List<String> supported = getFilteredFlashValues();
+        List<String> labels = new ArrayList<>(), values = new ArrayList<>();
+        if (preview != null && supported != null) {
+            for (String v : preview.isVideo() ? IOS_FLASH_VIDEO : IOS_FLASH_PHOTO) {
+                if (supported.contains(v) && !values.contains(v)) {
+                    values.add(v);
+                    labels.add(iosFlashLabel(v));
+                }
+            }
+        }
+        return new String[][]{labels.toArray(new String[0]), values.toArray(new String[0])};
+    }
+
+    private static String iosFlashLabel(String v) {
+        if (v.endsWith("auto"))
+            return "Auto";
+        if (v.endsWith("torch"))
+            return "Torch";
+        if (v.endsWith("on"))
+            return "On";
+        return "Off";
+    }
+
+    public static boolean iosFlashLit(String v) {
+        return v != null && (v.endsWith("_on") || v.endsWith("torch"));
+    }
+
+    public void setIosFlash(String value) {
+        Preview p = main_activity.getPreview();
+        if (p == null || value == null)
+            return;
+        p.updateFlash(value);
+        closeOneUiFlashPopover();
+        setPopupIcon();
+        destroyPopup();
+        updateOneUiFlashIcon(); // Preview.updateFlash already shows the "Flash Auto" / "Torch" label
+    }
+
+    private void cycleIosFlash() {
+        Preview p = main_activity.getPreview();
+        if (p == null || p.getCameraController() == null)
+            return;
+        String[] values = iosFlashChoices()[1];
+        if (values.length < 2)
+            return;
+        String cur = p.getCurrentFlashValue();
+        int idx = -1;
+        for (int i = 0; i < values.length; i++)
+            if (values[i].equals(cur))
+                idx = i;
+        setIosFlash(values[(idx + 1) % values.length]);
+    }
+
+    public int flashIconRes(String flashValue) {
+        return resolveFlashIconRes(flashValue);
+    }
+
     private int resolveFlashIconRes(String flashValue) {
         if (flashValue == null) return R.drawable.flash_off;
         String[] values = main_activity.getResources().getStringArray(R.array.flash_values);
@@ -1662,12 +1723,14 @@ public class MainUI {
         flashBtn.setImageResource(resolveFlashIconRes(current));
         View popover = main_activity.findViewById(R.id.oneui_flash_popover);
         boolean popoverOpen = popover != null && popover.getVisibility() == View.VISIBLE;
-        boolean flashActive = current != null && !current.equals("flash_off");
-        flashBtn.setBackground(null);
-        int tint = (popoverOpen || flashActive)
-                ? ContextCompat.getColor(main_activity, R.color.oneui_accent_amber)
-                : ContextCompat.getColor(main_activity, R.color.oneui_text_primary);
-        flashBtn.setColorFilter(tint);
+        if (iosFlashChoices()[1].length < 2) {
+            flashBtn.setVisibility(View.GONE);
+            return;
+        }
+        LiquidGlass.applyCircle(flashBtn);
+        flashBtn.setPadding(dp(9), dp(9), dp(9), dp(9));
+        flashBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        flashBtn.setColorFilter(iosFlashLit(current) ? Color.rgb(255, 214, 10) : Color.WHITE);
     }
 
     /** Toggles the dedicated Flash / Lightning dropdown popover underneath the top-bar Flash button. */
@@ -2595,7 +2658,7 @@ public class MainUI {
         }
         oneui_quick_drawer_open = false;
 
-        if (inImmersiveMode() || !show_gui_photo || iosPhotoChromeActive()) {
+        if (inImmersiveMode() || !show_gui_photo || iosChromeActive()) {
             toggle.setVisibility(View.GONE);
             applyIosPhotoChrome();
             return;
@@ -2829,6 +2892,13 @@ public class MainUI {
         return preview != null && !preview.isVideo() && !oneui_pro_mode && show_gui_photo && !inImmersiveMode();
     }
 
+    /** Photo or Video (not while recording): the chevron + control drawer replace EV, 4-dot & timer. */
+    public boolean iosChromeActive() {
+        Preview preview = main_activity.getPreview();
+        return preview != null && !oneui_pro_mode && show_gui_photo && !inImmersiveMode()
+                && !preview.isVideoRecording();
+    }
+
     private IosControlDrawer ensureIosDrawer() {
         if (ios_drawer == null) {
             View anchor = main_activity.findViewById(R.id.exposure);
@@ -2865,13 +2935,13 @@ public class MainUI {
 
     public void toggleIosDrawer() {
         IosControlDrawer d = ensureIosDrawer();
-        if (d != null && iosPhotoChromeActive())
+        if (d != null && iosChromeActive())
             d.toggle();
     }
 
     public void setIosDrawerOpen(boolean open) {
         IosControlDrawer d = ensureIosDrawer();
-        if (d != null && (iosPhotoChromeActive() || !open))
+        if (d != null && (iosChromeActive() || !open))
             d.setOpen(open);
     }
 
@@ -2893,30 +2963,35 @@ public class MainUI {
 
     /** Photo mode: hide EV, 4-dot, top HDR & timer (they live in the drawer); show the chevron. */
     private void applyIosPhotoChrome() {
-        boolean photo = iosPhotoChromeActive();
+        boolean active = iosChromeActive();
         Preview pv = main_activity.getPreview();
-        boolean photoMode = pv != null && !pv.isVideo() && !oneui_pro_mode;
+        boolean video = pv != null && pv.isVideo();
         ImageButton chevron = ensureIosChevron();
         if (chevron != null)
-            chevron.setVisibility(photo ? View.VISIBLE : View.GONE);
-        // leaving Photo mode closes the drawer; merely hiding the GUI (e.g. while capturing) keeps it
-        if (!photoMode && ios_drawer != null && ios_drawer.isOpen()) {
+            chevron.setVisibility(active ? View.VISIBLE : View.GONE);
+        // switching Photo <-> Video or starting a recording closes the drawer; merely hiding the GUI
+        // (e.g. while a photo is being taken) keeps it
+        boolean recording = pv != null && pv.isVideoRecording();
+        if (ios_drawer != null && ios_drawer.isOpen() && (recording || oneui_pro_mode || !ios_drawer.builtFor(video))) {
             ios_drawer.closeNow();
             if (ios_chevron != null)
                 ios_chevron.setRotation(0f);
         }
-        View timer = main_activity.findViewById(R.id.oneui_timer);
-        if (!photo) {
-            if (timer != null && !photoMode && show_gui_photo && !inImmersiveMode())
-                timer.setVisibility(View.VISIBLE);
+        updateIosRecordingTimer();
+        if (!active && !(recording && !oneui_pro_mode))
             return;
-        }
         int[] hidden = {R.id.exposure, R.id.oneui_quick_drawer_toggle, R.id.oneui_hdr, R.id.oneui_timer};
         for (int id : hidden) {
             View v = main_activity.findViewById(id);
             if (v != null)
                 v.setVisibility(View.GONE);
         }
+    }
+
+    /** Video recording started / stopped: swap the chevron for the red timer and back. */
+    public void onIosRecordingStateChanged() {
+        applyIosPhotoChrome();
+        oneui_top_toast_handler.postDelayed(this::applyIosPhotoChrome, 150);
     }
 
     /** Lays out the chevron in the middle of the top bar. */
@@ -2932,6 +3007,175 @@ public class MainUI {
         lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
         lp.setMargins(0, topInset + dp(5.5f), 0, 0);
         chevron.setLayoutParams(lp);
+    }
+
+    // ---------------------------------------------------------------- iOS video: badge & timer
+
+    private float ios_badge_touch_x = -1f;
+
+    /** iOS: tap the resolution half of the "4K · 30" badge to cycle resolution, the fps half for fps. */
+    private void setupIosVideoBadge(final TextView pill) {
+        LiquidGlass.apply(pill, -1f);
+        pill.setOnTouchListener((v, e) -> {
+            if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN)
+                ios_badge_touch_x = e.getX();
+            return false;
+        });
+        pill.setOnClickListener(v -> {
+            Preview preview = main_activity.getPreview();
+            if (preview == null || preview.getCameraController() == null || !preview.isVideo() || preview.isVideoRecording())
+                return;
+            String text = pill.getText().toString();
+            int sep = text.indexOf(" · ");
+            float split = pill.getPaddingLeft() + (sep > 0 ? pill.getPaint().measureText(text.substring(0, sep + 2)) : pill.getWidth() / 2f);
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+            if (ios_badge_touch_x >= 0 && ios_badge_touch_x > split)
+                cycleIosVideoFps(preview);
+            else
+                cycleIosVideoResolution(preview);
+        });
+    }
+
+    private void cycleIosVideoResolution(Preview preview) {
+        List<String> all = preview.getVideoQualityHander().getSupportedVideoQuality();
+        if (all == null)
+            return;
+        int[] heights = {720, 1080, 1440, 2160};
+        List<String> qualities = new ArrayList<>();
+        List<Integer> qHeights = new ArrayList<>();
+        for (int h : heights) {
+            String best = null;
+            int bestDiff = Integer.MAX_VALUE;
+            for (String q : all) {
+                try {
+                    android.media.CamcorderProfile cp = preview.getCamcorderProfile(q);
+                    if (cp != null && cp.videoFrameHeight == h) {
+                        int diff = Math.abs(cp.videoFrameWidth - h * 16 / 9);
+                        if (diff < bestDiff) {
+                            bestDiff = diff;
+                            best = q;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (best != null) {
+                qualities.add(best);
+                qHeights.add(h);
+            }
+        }
+        if (qualities.size() < 2)
+            return;
+        int curH = 0;
+        try {
+            net.sourceforge.opencamera.preview.VideoProfile prof = preview.getVideoProfile();
+            if (prof != null)
+                curH = prof.videoFrameHeight;
+        } catch (Throwable ignored) {
+        }
+        int idx = qHeights.indexOf(curH);
+        String next = qualities.get((idx + 1) % qualities.size());
+        String key = PreferenceKeys.getVideoQualityPreferenceKey(preview.getCameraId(),
+                main_activity.getApplicationInterface().getCameraIdSPhysicalPref(),
+                main_activity.getApplicationInterface().fpsIsHighSpeed());
+        PreferenceManager.getDefaultSharedPreferences(main_activity).edit().putString(key, next).apply();
+        applyIosVideoFormatChange();
+    }
+
+    private void cycleIosVideoFps(Preview preview) {
+        String[] options = {"24", "30", "60"};
+        List<String> supported = new ArrayList<>();
+        for (String f : options) {
+            List<String> q = preview.getSupportedVideoQuality(f);
+            if (q != null && !q.isEmpty())
+                supported.add(f);
+        }
+        if (supported.size() < 2)
+            return;
+        int cur = 30;
+        try {
+            net.sourceforge.opencamera.preview.VideoProfile prof = preview.getVideoProfile();
+            if (prof != null && prof.videoFrameRate > 0)
+                cur = prof.videoFrameRate;
+        } catch (Throwable ignored) {
+        }
+        int idx = supported.indexOf(String.valueOf(cur));
+        String next = supported.get((idx + 1) % supported.size());
+        String key = PreferenceKeys.getVideoFPSPreferenceKey(preview.getCameraId(),
+                main_activity.getApplicationInterface().getCameraIdSPhysicalPref());
+        PreferenceManager.getDefaultSharedPreferences(main_activity).edit().putString(key, next).apply();
+        applyIosVideoFormatChange();
+    }
+
+    private void applyIosVideoFormatChange() {
+        main_activity.updateForSettings(true, "", false, false);
+        final View pill = main_activity.findViewById(R.id.oneui_status_pill);
+        if (pill != null) {
+            pill.postDelayed(this::updateOneUiStatusPill, 350);
+            pill.postDelayed(this::updateOneUiStatusPill, 900);
+        }
+    }
+
+    private TextView ios_rec_timer;
+    private final Runnable ios_rec_tick = new Runnable() {
+        @Override
+        public void run() {
+            updateIosRecordingTimer();
+        }
+    };
+
+    public boolean iosRecordingTimerShown() {
+        return ios_rec_timer != null && ios_rec_timer.getVisibility() == View.VISIBLE;
+    }
+
+    /** iOS: red "00:00:12" capsule at the top centre while recording (replaces the chevron). */
+    public void updateIosRecordingTimer() {
+        Preview preview = main_activity.getPreview();
+        boolean recording = preview != null && preview.isVideoRecording();
+        if (ios_rec_timer == null) {
+            if (!recording)
+                return;
+            View anchor = main_activity.findViewById(R.id.settings);
+            if (anchor == null || !(anchor.getParent() instanceof RelativeLayout))
+                return;
+            ios_rec_timer = new TextView(main_activity);
+            ios_rec_timer.setTextColor(Color.WHITE);
+            ios_rec_timer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            ios_rec_timer.setFontFeatureSettings("tnum");
+            ios_rec_timer.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            ios_rec_timer.setGravity(Gravity.CENTER);
+            ios_rec_timer.setPadding(dp(10), 0, dp(10), 0);
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setCornerRadius(dp(6));
+            ios_rec_timer.setBackground(bg);
+            ((RelativeLayout) anchor.getParent()).addView(ios_rec_timer);
+        }
+        oneui_top_toast_handler.removeCallbacks(ios_rec_tick);
+        if (!recording) {
+            ios_rec_timer.setVisibility(View.GONE);
+            return;
+        }
+        RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) ios_rec_timer.getLayoutParams();
+        if (ios_chevron != null && ios_chevron.getLayoutParams() instanceof RelativeLayout.LayoutParams) {
+            RelativeLayout.LayoutParams clp = (RelativeLayout.LayoutParams) ios_chevron.getLayoutParams();
+            lp.width = RelativeLayout.LayoutParams.WRAP_CONTENT;
+            lp.height = dp(28);
+            clearRelativeRules(lp);
+            lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+            lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+            lp.setMargins(0, clp.topMargin, 0, 0);
+            ios_rec_timer.setLayoutParams(lp);
+        }
+        boolean paused = preview.isVideoRecordingPaused();
+        long secs = preview.getVideoTime(false) / 1000;
+        ios_rec_timer.setText(String.format(java.util.Locale.US, "%02d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60));
+        ((android.graphics.drawable.GradientDrawable) ios_rec_timer.getBackground())
+                .setColor(paused ? Color.argb(150, 40, 40, 44) : Color.rgb(255, 59, 48)); // iOS systemRed
+        boolean blinkOff = paused && (System.currentTimeMillis() / 500) % 2 == 1;
+        ios_rec_timer.setAlpha(blinkOff ? 0.35f : 1f);
+        ios_rec_timer.setElevation(dp(3));
+        ios_rec_timer.setVisibility(View.VISIBLE);
+        oneui_top_toast_handler.postDelayed(ios_rec_tick, 250);
     }
 
     /** iOS 26 "Liquid Glass" look for the camera's round buttons and the gallery thumbnail. */
@@ -3033,7 +3277,7 @@ public class MainUI {
         boolean canShow = preview != null && main_activity.supportsExposureButton()
                 && !inImmersiveMode() && show_gui_photo;
         btn.setVisibility(canShow ? View.VISIBLE : View.GONE);
-        if (!canShow || iosPhotoChromeActive()) {
+        if (!canShow || iosChromeActive()) {
             applyIosPhotoChrome();
             return;
         }
