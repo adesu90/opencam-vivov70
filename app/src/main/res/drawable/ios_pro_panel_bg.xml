@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PRO / exposure panel: translucent dark glass so the preview stays visible through it -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#99141416" />
+    <stroke
+        android:width="0.5dp"
+        android:color="#1AFFFFFF" />
+    <corners android:radius="20dp" />
+</shape>

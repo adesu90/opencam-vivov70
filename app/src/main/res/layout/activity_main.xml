@@ -688,8 +688,8 @@
         android:id="@+id/sliders_container"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:background="@drawable/oneui_floating_capsule_bg"
-        android:elevation="8dp"
+        android:background="@drawable/ios_pro_panel_bg"
+        android:elevation="0dp"
         android:orientation="vertical"
         android:paddingLeft="14dp"
         android:paddingTop="12dp"
@@ -703,7 +703,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center_horizontal"
-            android:layout_marginBottom="8dp"
+            android:layout_marginBottom="6dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
@@ -711,38 +711,40 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:text="FOCUS"
-                android:textColor="@color/oneui_text_secondary"
-                android:textSize="11sp"
-                android:textStyle="bold" />
+                android:layout_marginEnd="12dp"
+                android:text="Focus"
+                android:textColor="#FF8E8E93"
+                android:textSize="13sp" />
 
-            <TextView
-                android:id="@+id/oneui_pro_focus_af"
+            <!-- iOS segmented control: AF | MF -->
+            <LinearLayout
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
-                android:layout_marginEnd="6dp"
-                android:gravity="center"
-                android:minWidth="46dp"
-                android:paddingLeft="12dp"
-                android:paddingRight="12dp"
-                android:text="AF"
-                android:textColor="@color/oneui_text_primary"
-                android:textSize="11.5sp"
-                android:textStyle="bold" />
+                android:layout_height="30dp"
+                android:background="@drawable/ios_segment_track"
+                android:orientation="horizontal"
+                android:padding="2dp">
 
-            <TextView
-                android:id="@+id/oneui_pro_focus_mf"
-                android:layout_width="wrap_content"
-                android:layout_height="28dp"
-                android:gravity="center"
-                android:minWidth="46dp"
-                android:paddingLeft="12dp"
-                android:paddingRight="12dp"
-                android:text="MF"
-                android:textColor="@color/oneui_text_primary"
-                android:textSize="11.5sp"
-                android:textStyle="bold" />
+                <TextView
+                    android:id="@+id/oneui_pro_focus_af"
+                    android:layout_width="64dp"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:text="AF"
+                    android:textColor="@color/oneui_text_primary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/oneui_pro_focus_mf"
+                    android:layout_width="64dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="2dp"
+                    android:gravity="center"
+                    android:text="MF"
+                    android:textColor="@color/oneui_text_primary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
         </LinearLayout>
 
         <HorizontalScrollView
@@ -787,9 +789,9 @@
                 android:layout_toRightOf="@+id/exposure_seekbar_text"
                 android:alpha="0.95"
                 android:contentDescription="@string/exposure_compensation_seekbar"
-                android:progressDrawable="@drawable/oneui_seekbar_progress"
+                android:progressDrawable="@drawable/ios_slider_track"
                 android:splitTrack="false"
-                android:thumb="@drawable/oneui_seekbar_thumb" />
+                android:thumb="@drawable/ios_slider_thumb" />
 
             <TextView
                 android:id="@+id/exposure_value_text"
@@ -832,9 +834,9 @@
                 android:layout_toRightOf="@+id/iso_seekbar_text"
                 android:alpha="0.95"
                 android:contentDescription="@string/iso"
-                android:progressDrawable="@drawable/oneui_seekbar_progress"
+                android:progressDrawable="@drawable/ios_slider_track"
                 android:splitTrack="false"
-                android:thumb="@drawable/oneui_seekbar_thumb" />
+                android:thumb="@drawable/ios_slider_thumb" />
 
             <TextView
                 android:id="@+id/iso_value_text"
@@ -871,9 +873,9 @@
                 android:layout_toRightOf="@+id/exposure_time_seekbar_text"
                 android:alpha="0.95"
                 android:contentDescription="@string/exposure_shutter_speed"
-                android:progressDrawable="@drawable/oneui_seekbar_progress"
+                android:progressDrawable="@drawable/ios_slider_track"
                 android:splitTrack="false"
-                android:thumb="@drawable/oneui_seekbar_thumb" />
+                android:thumb="@drawable/ios_slider_thumb" />
 
             <TextView
                 android:id="@+id/shutter_value_text"
@@ -935,9 +937,9 @@
                 android:layout_toRightOf="@+id/white_balance_seekbar_text"
                 android:alpha="0.95"
                 android:contentDescription="@string/white_balance"
-                android:progressDrawable="@drawable/oneui_seekbar_progress"
+                android:progressDrawable="@drawable/ios_slider_track"
                 android:splitTrack="false"
-                android:thumb="@drawable/oneui_seekbar_thumb" />
+                android:thumb="@drawable/ios_slider_thumb" />
 
             <TextView
                 android:id="@+id/wb_value_text"

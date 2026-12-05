@@ -587,6 +587,11 @@ public class VivoZoomDialView extends View {
     public boolean onTouchEvent(MotionEvent ev) {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                if (!isTouchOnControl(ev.getX(), ev.getY())) {
+                    // Let touches outside the pill / dial fall through to the views underneath
+                    // (e.g. the EV button that shares this row).
+                    return false;
+                }
                 downX = ev.getX();
                 downY = ev.getRawY();
                 pointerDown = true;
@@ -660,6 +665,25 @@ public class VivoZoomDialView extends View {
             default:
                 return super.onTouchEvent(ev);
         }
+    }
+
+    /** True if (x, y) hits the visible control: the pill when collapsed, the dial when expanded. */
+    private boolean isTouchOnControl(float x, float y) {
+        if (expanded || morph > 0.5f) {
+            float w = getWidth();
+            float h = getHeight();
+            float R = dialRadius(w, h);
+            float cx = w / 2f;
+            float cy = dialApexY() + R;
+            boolean onDial = (x - cx) * (x - cx) + (y - cy) * (y - cy) <= R * R;
+            boolean onLabel = Math.abs(x - cx) < dp(60) && y >= 0;
+            return onDial || onLabel;
+        }
+        float[] pr = visiblePillRatios();
+        if (pr.length == 0) return false;
+        pillGeometry(getWidth(), pr.length, tmpRect);
+        return x >= tmpRect.left - dp(8) && x <= tmpRect.right + dp(8)
+                && y >= tmpRect.top - dp(14) && y <= tmpRect.bottom + dp(10);
     }
 
     private void updateRotary(float x) {

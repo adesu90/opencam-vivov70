@@ -921,17 +921,7 @@ public class MainUI {
                     focusTargetSeek.setRotation(0.0f);
                 }
 
-                if (slidersContainer != null) {
-                    RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) slidersContainer.getLayoutParams();
-                    clearRelativeRules(lp);
-                    lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
-                    lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
-                    lp.setMargins(dp(14), 0, dp(14), context_bottom + dp(52));
-                    slidersContainer.setLayoutParams(lp);
-                    slidersContainer.setRotation(0.0f);
-                    slidersContainer.setTranslationX(0.0f);
-                    slidersContainer.setTranslationY(0.0f);
-                }
+                // PRO / exposure panel: positioned by applyBottomControlRow() (above the EV/zoom row).
             } else {
                 // LANDSCAPE & REVERSE LANDSCAPE: right/left thumb rail + bottom-center mode & zoom pills
                 int rail_edge = is_rev_land ? RelativeLayout.ALIGN_PARENT_LEFT : RelativeLayout.ALIGN_PARENT_RIGHT;
@@ -1130,8 +1120,9 @@ public class MainUI {
             }
 
             // Size manual seekbars inside sliders_container cleanly (leaving room for live numeric readout)
-            int width_dp = is_portrait ? Math.min(200, Math.max(150, getMaxHeightDp(true) - 60)) : 240;
-            int width_pixels = dp(width_dp);
+            int width_pixels = is_portrait
+                    ? Math.max(dp(150), proPanelWidthPx() - dp(28) - dp(28) - dp(60))
+                    : dp(240);
             int height_pixels = dp(36);
             int[] manualSeekIds = {
                     R.id.exposure_seekbar,
@@ -1246,10 +1237,21 @@ public class MainUI {
         boolean isMf = "focus_mode_manual2".equals(preview.getCurrentFocusValue());
         int activeColor = ContextCompat.getColor(main_activity, R.color.oneui_accent_amber);
         int normalColor = ContextCompat.getColor(main_activity, R.color.oneui_text_primary);
-        afBtn.setBackgroundResource(isMf ? R.drawable.oneui_pill_surface : R.drawable.oneui_zoom_chip_selected);
-        afBtn.setTextColor(isMf ? normalColor : activeColor);
-        mfBtn.setBackgroundResource(isMf ? R.drawable.oneui_zoom_chip_selected : R.drawable.oneui_pill_surface);
-        mfBtn.setTextColor(isMf ? activeColor : normalColor);
+        styleIosSegment(afBtn, !isMf);
+        styleIosSegment(mfBtn, isMf);
+    }
+
+    private void styleIosSegment(TextView t, boolean selected) {
+        if (selected) {
+            android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+            d.setColor(0xFF636366);
+            d.setCornerRadius(dp(7));
+            t.setBackground(d);
+            t.setTextColor(0xFFFFFFFF);
+        } else {
+            t.setBackground(null);
+            t.setTextColor(0xB3EBEBF5);
+        }
     }
 
     /** Updates the One UI bottom PHOTO | VIDEO | PRO mode bar. */
@@ -2527,7 +2529,9 @@ public class MainUI {
             int pBottom = preview.getBottom();
             int parentH = parent.getHeight();
             if (pBottom > pTop && parentH > 0) {
-                dy = (pTop + pBottom) / 2 - parentH / 2;
+                // centre at 35% of the (4:3) preview height so it stays clear of the PRO panel
+                int ph43 = Math.min(pBottom - pTop, Math.round(preview.getWidth() * 4f / 3f));
+                dy = pTop + Math.round(ph43 * 0.35f) - parentH / 2;
             }
         }
         focusSeek.setTranslationY(dy);
@@ -2647,6 +2651,22 @@ public class MainUI {
             quickToggle.setLayoutParams(lp);
             setViewRotation(quickToggle, ui_rotation);
         }
+        View sliders = main_activity.findViewById(R.id.sliders_container);
+        if (sliders != null) {
+            // PRO / exposure panel: translucent card right above the EV / zoom row so it never covers
+            // those controls, and the preview stays visible around and through it.
+            RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) sliders.getLayoutParams();
+            clearRelativeRules(lp);
+            lp.width = proPanelWidthPx();
+            lp.height = RelativeLayout.LayoutParams.WRAP_CONTENT;
+            anchorRowBottom(lp, aboveModeBar);
+            lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+            lp.setMargins(0, 0, 0, rowBottom + dp(58) + dp(4));
+            sliders.setLayoutParams(lp);
+            sliders.setRotation(0.0f);
+            sliders.setTranslationX(0.0f);
+            sliders.setTranslationY(0.0f);
+        }
         if (dial != null) {
             RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) dial.getLayoutParams();
             clearRelativeRules(lp);
@@ -2658,6 +2678,14 @@ public class MainUI {
             dial.setLayoutParams(lp);
             setViewRotation(dial, ui_rotation);
         }
+    }
+
+    /** Width of the PRO / exposure panel: preview width minus 12dp on each side. */
+    private int proPanelWidthPx() {
+        View preview = main_activity.findViewById(R.id.preview);
+        int pw = preview != null && preview.getWidth() > 0 ? preview.getWidth()
+                : main_activity.getResources().getDisplayMetrics().widthPixels;
+        return pw - dp(24);
     }
 
     private void anchorRowBottom(RelativeLayout.LayoutParams lp, boolean aboveModeBar) {
@@ -4940,7 +4968,7 @@ public class MainUI {
         boolean isProModeBtn = (oneui_pro_mode && preview != null && !preview.isVideo());
         view.setImageResource(isProModeBtn ? R.drawable.iso_icon : R.drawable.ev_icon);
         view.setColorFilter(ContextCompat.getColor(main_activity, R.color.oneui_accent_amber));
-        view.setBackgroundResource(R.drawable.oneui_circle_button_active_bg);
+        view.setBackground(null);
         View sliders_container = main_activity.findViewById(R.id.sliders_container);
         sliders_container.setVisibility(View.VISIBLE);
         updateProFocusToggleUI();
