@@ -827,6 +827,14 @@
     <string name="preference_ultra_detail_save_dng_summary">Export 12-frame merged HDR linear RGB as 16-bit DNG alongside JPEG (~75 MB/photo, for Lightroom)</string>
     <string name="ultra_detail_color_profile_title">Color Profile</string>
     <string name="ultra_detail_dng_title">16-bit Linear DNG</string>
+    <string name="popup_ios_capture_header">Capture</string>
+    <string name="popup_ios_dynamic_range">Dynamic Range</string>
+    <string name="popup_ios_video_format">Format</string>
+    <string name="popup_ios_audio_source">Audio Source</string>
+    <string name="popup_ios_stabilization">Stabilization</string>
+    <string name="popup_ios_stabilization_summary">Digital (EIS) with OIS</string>
+    <string name="popup_ios_dng_summary">Save a DNG alongside the JPG</string>
+    <string name="popup_ios_grid_summary">Rule-of-thirds 3×3 overlay</string>
     <string name="ultra_detail_processing">Processing Ultra Detail RAW…</string>
     <string name="ultra_detail_saved">Ultra Detail saved</string>
 

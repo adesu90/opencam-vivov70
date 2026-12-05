@@ -422,15 +422,15 @@
     <!-- Manual Focus Distance SeekBar (visible only in Manual Focus mode) -->
     <SeekBar
         android:id="@+id/focus_seekbar"
-        android:layout_width="240dp"
-        android:layout_height="36dp"
-        android:background="@drawable/oneui_pill_surface"
+        android:layout_width="210dp"
+        android:layout_height="34dp"
+        android:background="@drawable/ios_slider_capsule"
         android:contentDescription="@string/focus_distance"
-        android:paddingLeft="14dp"
-        android:paddingRight="14dp"
-        android:progressDrawable="@drawable/oneui_seekbar_progress"
+        android:paddingLeft="17dp"
+        android:paddingRight="17dp"
+        android:progressDrawable="@drawable/ios_slider_track"
         android:splitTrack="false"
-        android:thumb="@drawable/oneui_seekbar_thumb"
+        android:thumb="@drawable/ios_slider_thumb"
         android:visibility="gone" />
 
     <!-- Focus Bracketing Target SeekBar -->
@@ -968,7 +968,7 @@
         android:id="@+id/popup_container"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:background="@drawable/oneui_popup_sheet_bg"
+        android:background="@drawable/ios_popup_sheet_bg"
         android:clipToOutline="true"
         android:elevation="12dp"
         android:fadeScrollbars="true"

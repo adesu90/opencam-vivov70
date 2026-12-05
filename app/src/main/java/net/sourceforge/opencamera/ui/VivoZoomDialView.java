@@ -205,6 +205,38 @@ public class VivoZoomDialView extends View {
         }
     }
 
+    // Rotation of the pill labels (degrees) so they stay upright when the phone is turned.
+    private float labelRotation = 0f;
+    private ValueAnimator labelAnimator;
+
+    public void setLabelRotation(float target, boolean animate) {
+        if (labelAnimator != null) {
+            labelAnimator.cancel();
+            labelAnimator = null;
+        }
+        float current = ((labelRotation % 360f) + 360f) % 360f;
+        float delta = target - current;
+        if (delta > 180f) delta -= 360f;
+        else if (delta < -180f) delta += 360f;
+        if (!animate || Math.abs(delta) < 0.5f) {
+            labelRotation = target;
+            invalidate();
+            return;
+        }
+        final float start = current;
+        final float d = delta;
+        labelAnimator = ValueAnimator.ofFloat(0f, 1f);
+        labelAnimator.setDuration(250);
+        labelAnimator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animation) {
+                labelRotation = start + d * (Float) animation.getAnimatedValue();
+                invalidate();
+            }
+        });
+        labelAnimator.start();
+    }
+
     public boolean isExpanded() {
         return expanded;
     }
@@ -421,6 +453,8 @@ public class VivoZoomDialView extends View {
         float textOffset = -(textPaint.ascent() + textPaint.descent()) / 2f;
         for (int i = 0; i < n; i++) {
             float cx = left0 + slot * (i + 0.5f);
+            canvas.save();
+            canvas.rotate(labelRotation, cx, cy);
             if (i == active) {
                 circlePaint.setAlpha((int) (255 * a * 0.92f));
                 canvas.drawCircle(cx, cy, pillH / 2f - dp(2), circlePaint);
@@ -437,6 +471,7 @@ public class VivoZoomDialView extends View {
                 textPaint.setAlpha((int) (255 * a));
                 canvas.drawText(ratioLabel(pr[i]), cx, cy + textOffset, textPaint);
             }
+            canvas.restore();
             if (i < n - 1) {
                 // "···" separator between slots
                 float sx = left0 + slot * (i + 1);

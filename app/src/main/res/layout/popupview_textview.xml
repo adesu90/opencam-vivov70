@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- iOS-style grouped-list section header: grey, sentence case -->
 <TextView
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/text_view"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:gravity="start|center_vertical"
-    android:letterSpacing="0.06"
-    android:paddingLeft="8dp"
-    android:paddingTop="8dp"
-    android:paddingRight="8dp"
-    android:paddingBottom="3dp"
-    android:textAllCaps="true"
-    android:textColor="@color/oneui_text_secondary"
-    android:textSize="10.5sp"
+    android:paddingLeft="6dp"
+    android:paddingTop="14dp"
+    android:paddingRight="6dp"
+    android:paddingBottom="7dp"
+    android:textAllCaps="false"
+    android:textColor="#FF8E8E93"
+    android:textSize="13sp"
     android:textStyle="normal"
     android:visibility="visible" />

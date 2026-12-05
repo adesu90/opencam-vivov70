@@ -413,6 +413,76 @@ public class MainUI {
 
     private void layoutUI(boolean popup_container_only) {
         layoutOneUI(popup_container_only);
+        // layoutOneUI resets view rotations for the (locked) portrait layout; re-apply icon rotation.
+        applyIconRotation(false);
+    }
+
+    // ---- Portrait-locked UI: icons rotate in place with the device ----
+
+    /** Current icon rotation in degrees (0, 90, 180, 270), applied with View.setRotation(). */
+    private int icon_rotation = 0;
+    private int icon_device_orientation = 0;
+
+    private static final int[] ROTATING_ICON_IDS = new int[]{
+            R.id.settings, R.id.oneui_timer, R.id.oneui_hdr, R.id.oneui_flash,
+            R.id.exposure, R.id.oneui_quick_drawer_toggle,
+            R.id.gallery, R.id.switch_camera, R.id.switch_multi_camera,
+            R.id.pause_video, R.id.take_photo_when_video_recording, R.id.cancel_panorama,
+            R.id.trash, R.id.share, R.id.kraken_icon
+    };
+
+    /**
+     * Called with raw OrientationEventListener values while the activity is locked to portrait.
+     * Snaps to the nearest 90 degrees (with hysteresis) and rotates the icons so they stay upright.
+     */
+    public void onDeviceOrientationForIcons(int orientation) {
+        if (orientation == android.view.OrientationEventListener.ORIENTATION_UNKNOWN) {
+            return;
+        }
+        int diff = Math.abs(orientation - icon_device_orientation);
+        if (diff > 180) diff = 360 - diff;
+        if (diff <= 60) {
+            return; // not far enough from the current snapped orientation
+        }
+        int snapped = ((orientation + 45) / 90 * 90) % 360;
+        if (snapped == icon_device_orientation) {
+            return;
+        }
+        icon_device_orientation = snapped;
+        icon_rotation = (360 - snapped) % 360;
+        applyIconRotation(true);
+    }
+
+    private void applyIconRotation(boolean animate) {
+        if (MainActivity.lock_to_landscape) {
+            return;
+        }
+        for (int id : ROTATING_ICON_IDS) {
+            View v = main_activity.findViewById(id);
+            if (v != null) {
+                rotateIconTo(v, icon_rotation, animate);
+            }
+        }
+        VivoZoomDialView dial = main_activity.findViewById(R.id.vivo_zoom_dial);
+        if (dial != null) {
+            dial.setLabelRotation(icon_rotation, animate);
+        }
+    }
+
+    private static void rotateIconTo(View v, float target, boolean animate) {
+        v.animate().cancel();
+        float current = v.getRotation() % 360f;
+        if (current < 0) current += 360f;
+        float delta = target - current;
+        if (delta > 180f) delta -= 360f;
+        else if (delta < -180f) delta += 360f;
+        v.setRotation(current);
+        if (!animate || Math.abs(delta) < 0.5f) {
+            v.setRotation(target);
+            return;
+        }
+        v.animate().rotation(current + delta).setDuration(250)
+                .setInterpolator(new AccelerateDecelerateInterpolator()).start();
     }
 
     /**
@@ -2434,16 +2504,20 @@ public class MainUI {
     private void placeManualFocusSeekbarVertical(View focusSeek) {
         RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) focusSeek.getLayoutParams();
         clearRelativeRules(lp);
-        lp.width = dp(240);
-        lp.height = dp(38);
+        // Slim iOS-style capsule: 210dp long, 34dp thick, 10dp in from the preview's right edge.
+        final int len = dp(210);
+        final int thick = dp(34);
+        lp.width = len;
+        lp.height = thick;
         lp.addRule(RelativeLayout.ALIGN_PARENT_RIGHT, RelativeLayout.TRUE);
         lp.addRule(RelativeLayout.CENTER_VERTICAL, RelativeLayout.TRUE);
         lp.setMargins(0, 0, 0, 0);
         focusSeek.setLayoutParams(lp);
-        // Rotate 90° so the horizontal SeekBar becomes a vertical (up/down) slider, then nudge it
-        // to hug the right edge.
+        focusSeek.setPadding(dp(17), 0, dp(17), 0);
+        // Rotate 90° so the horizontal SeekBar becomes a vertical (up/down) slider; after rotation
+        // its visual right edge sits (len - thick) / 2 left of the parent edge, so shift it back.
         focusSeek.setRotation(90.0f);
-        focusSeek.setTranslationX(dp(97));
+        focusSeek.setTranslationX((len - thick) / 2f - dp(10));
         // Center vertically on the preview area (between its top and bottom), not the whole screen.
         int dy = 0;
         View preview = main_activity.findViewById(R.id.preview);
@@ -2498,28 +2572,31 @@ public class MainUI {
         }
         mode_row_retry_pending = false;
         int mbH = modeBar.getHeight() > 0 ? modeBar.getHeight() : dp(38);
-        if (st - pb >= mbH + dp(8)) {
-            // Photo (4:3): mode bar centred in the gap between the preview and the shutter, the
-            // EV / zoom / 4-dot row rests on the preview's bottom edge.
-            int centerY = (pb + st) / 2;
-            RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) modeBar.getLayoutParams();
-            clearRelativeRules(lp);
-            lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
-            lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
-            lp.setMargins(0, Math.max(0, centerY - mbH / 2), 0, 0);
-            modeBar.setLayoutParams(lp);
-            setViewRotation(modeBar, ui_rotation);
-            applyBottomControlRow(false, ui_rotation);
-        } else {
-            // Video (16:9) / tall previews reach into the shutter area: stack shutter row ->
-            // mode bar -> EV / zoom / 4-dot row so nothing overlaps.
-            applyModeBarAboveShutter(modeBar, ui_rotation);
-            applyBottomControlRow(true, ui_rotation);
-        }
+        // The mode bar sits at the SAME height in every mode: centred in the gap between the
+        // shutter and where a 4:3 (Photo) preview ends, whatever the current preview aspect is.
+        int pb43 = preview.getTop() + Math.round(preview.getWidth() * 4f / 3f);
+        int centerY = (Math.min(pb43, st - mbH) + st) / 2;
+        int mbTop = Math.max(0, centerY - mbH / 2);
+        RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) modeBar.getLayoutParams();
+        clearRelativeRules(lp);
+        lp.addRule(RelativeLayout.ALIGN_PARENT_TOP, RelativeLayout.TRUE);
+        lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
+        lp.setMargins(0, mbTop, 0, 0);
+        modeBar.setLayoutParams(lp);
+        setViewRotation(modeBar, ui_rotation);
+        // EV / zoom / 4-dot row: on the preview's bottom edge when that is above the mode bar
+        // (Photo), otherwise (Video 16:9, preview runs into the controls) directly above the mode bar.
+        // The EV / zoom / 4-dot row also sits at the SAME height in every mode: where a 4:3 (Photo)
+        // preview ends, i.e. exactly as in Photo, even when the Video preview is taller. Placed as an
+        // explicit distance from the parent bottom (an ABOVE rule on the mode bar resolved wrongly).
+        int rowBottomY = Math.min(pb43, mbTop - dp(4));
+        bottom_row_offset_px = Math.max(0, pH - rowBottomY);
+        applyBottomControlRow(true, ui_rotation);
         ensurePreviewBottomListener();
     }
 
     private int bottom_row_ui_rotation = 0;
+    private int bottom_row_offset_px = 0; // parent bottom -> mode bar top
     private boolean bottom_row_above_mode_bar = false;
     private boolean preview_bottom_listener_set = false;
 
@@ -2540,7 +2617,7 @@ public class MainUI {
      */
     private void applyBottomControlRow(boolean aboveModeBar, int ui_rotation) {
         bottom_row_above_mode_bar = aboveModeBar;
-        int rowBottom = aboveModeBar ? dp(2) : 0; // bottom of the zoom band
+        int rowBottom = aboveModeBar ? bottom_row_offset_px : 0; // bottom of the zoom band
         int iconBottom = rowBottom + dp(12);
         View exposureBtn = main_activity.findViewById(R.id.exposure);
         View quickToggle = main_activity.findViewById(R.id.oneui_quick_drawer_toggle);
@@ -2585,7 +2662,7 @@ public class MainUI {
 
     private void anchorRowBottom(RelativeLayout.LayoutParams lp, boolean aboveModeBar) {
         if (aboveModeBar) {
-            lp.addRule(RelativeLayout.ABOVE, R.id.oneui_mode_bar);
+            lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
         } else {
             lp.addRule(RelativeLayout.ALIGN_BOTTOM, R.id.preview);
         }
@@ -2609,8 +2686,7 @@ public class MainUI {
                         if (modeBar == null || shutter == null) return;
                         if (main_activity.getSystemOrientation() != MainActivity.SystemOrientation.PORTRAIT) return;
                         int mbH = modeBar.getHeight() > 0 ? modeBar.getHeight() : dp(38);
-                        boolean above = shutter.getTop() - preview.getBottom() < mbH + dp(8);
-                        if (above == bottom_row_above_mode_bar) return;
+                        if (bottom_row_above_mode_bar && bottom_row_offset_px > 0) return;
                         View quickToggle = main_activity.findViewById(R.id.oneui_quick_drawer_toggle);
                         layoutModeRowBetweenPreviewAndShutter(modeBar, quickToggle, dp(16), 0,
                                 bottom_row_ui_rotation);
@@ -5521,7 +5597,7 @@ public class MainUI {
 
         {
             // Frosted One UI rounded sheet surface
-            popup_container.setBackgroundResource(R.drawable.oneui_popup_sheet_bg);
+            popup_container.setBackgroundResource(R.drawable.ios_popup_sheet_bg);
             popup_container.setAlpha(1.0f);
             popup_container.setVisibility(View.VISIBLE);
         }

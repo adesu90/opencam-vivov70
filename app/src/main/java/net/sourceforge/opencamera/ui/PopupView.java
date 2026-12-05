@@ -87,8 +87,9 @@ public class PopupView extends LinearLayout {
         this.setOrientation(LinearLayout.VERTICAL);
 
         final float scale = getResources().getDisplayMetrics().density;
-        final int outer_pad_h = (int) (14 * scale + 0.5f);
-        final int outer_pad_v = (int) (10 * scale + 0.5f);
+        final int outer_pad_h = (int) (16 * scale + 0.5f);
+        final int outer_pad_v = (int) (8 * scale + 0.5f);
+        this.outer_pad_h_px = outer_pad_h;
         this.setPadding(outer_pad_h, outer_pad_v, outer_pad_h, outer_pad_v);
 
         arrow_button_w = (int) (arrow_button_w_dp * scale + 0.5f); // convert dps to pixels
@@ -158,8 +159,8 @@ public class PopupView extends LinearLayout {
                         PreferenceKeys.UltraDetailColorProfilePreferenceKey, "zeiss");
                 int cur_profile_idx = profile_values.indexOf(cur_profile_val);
                 String cur_profile_label = (cur_profile_idx >= 0) ? profile_labels.get(cur_profile_idx) : "Sony";
-                addTitleToPopup(getResources().getString(R.string.ultra_detail_color_profile_title));
-                addButtonOptionsToPopup(profile_labels, -1, -1, "", cur_profile_label, 5, "TEST_COLOR_PROFILE", new ButtonOptionsPopupListener() {
+                addIosHeader(getResources().getString(R.string.ultra_detail_color_profile_title));
+                addIosSegmented(profile_labels, cur_profile_label, 3, new ButtonOptionsPopupListener() {
                     @Override
                     public void onClick(String option) {
                         int idx = profile_labels.indexOf(option);
@@ -168,26 +169,8 @@ public class PopupView extends LinearLayout {
                             editor.putString(PreferenceKeys.UltraDetailColorProfilePreferenceKey, profile_values.get(idx));
                             editor.apply();
                             main_activity.getMainUI().updateColorProfilePreview();
-                            main_activity.getMainUI().showTopNotification(option, 1500);
-                            main_activity.getMainUI().destroyPopup();
+                            main_activity.getMainUI().showTopNotification(option, 1200);
                         }
-                    }
-                });
-
-                // Quick 16-bit Linear DNG toggle (Expert RAW / ProRAW style)
-                final List<String> dng_labels = Arrays.asList("Off", "On (DNG+JPG)");
-                boolean cur_dng = sharedPreferences.getBoolean(
-                        PreferenceKeys.UltraDetailSaveDngPreferenceKey, false);
-                addTitleToPopup(getResources().getString(R.string.ultra_detail_dng_title));
-                addButtonOptionsToPopup(dng_labels, -1, -1, "", cur_dng ? "On (DNG+JPG)" : "Off", 2, "TEST_ULTRA_DNG", new ButtonOptionsPopupListener() {
-                    @Override
-                    public void onClick(String option) {
-                        boolean enable = option.startsWith("On");
-                        SharedPreferences.Editor editor = sharedPreferences.edit();
-                        editor.putBoolean(PreferenceKeys.UltraDetailSaveDngPreferenceKey, enable);
-                        editor.apply();
-                        main_activity.getMainUI().showTopNotification("16-bit DNG: " + (enable ? "On" : "Off"), 1500);
-                        main_activity.getMainUI().destroyPopup();
                     }
                 });
             }
@@ -666,21 +649,67 @@ public class PopupView extends LinearLayout {
 
             // Timer (already available on the top bar) and Repeat/Looping mode are intentionally omitted from this popup.
 
-            // Simplified Grid toggle: Off | 3x3
-            final List<String> grid_labels = Arrays.asList("Off", "3×3");
+            if( preview.isVideo() ) {
+                // Video options (moved here from Settings > Video settings). Resolution and FPS live
+                // in the top-left "FHD · 60" pill.
+                final List<String> dr_labels = Arrays.asList("SDR", "10-bit Log");
+                final List<String> dr_values = Arrays.asList("off", "log");
+                addIosValueSegmented(getResources().getString(R.string.popup_ios_dynamic_range), dr_labels, dr_values,
+                        PreferenceKeys.VideoDynamicRangePreferenceKey, "off", 2, sharedPreferences, main_activity);
+
+                final List<String> fmt_labels = Arrays.asList("Auto", "H.264", "HEVC");
+                final List<String> fmt_values = Arrays.asList("preference_video_output_format_default",
+                        "preference_video_output_format_mpeg4_h264", "preference_video_output_format_mpeg4_hevc");
+                addIosValueSegmented(getResources().getString(R.string.popup_ios_video_format), fmt_labels, fmt_values,
+                        PreferenceKeys.VideoFormatPreferenceKey, "preference_video_output_format_default", 3, sharedPreferences, main_activity);
+
+                final List<String> audio_labels = Arrays.asList("Camcorder", "External mic", "Default", "Unprocessed");
+                final List<String> audio_values = Arrays.asList("audio_src_camcorder", "audio_src_mic", "audio_src_default", "audio_src_unprocessed");
+                addIosValueSegmented(getResources().getString(R.string.popup_ios_audio_source), audio_labels, audio_values,
+                        PreferenceKeys.RecordAudioSourcePreferenceKey, "audio_src_camcorder", 2, sharedPreferences, main_activity);
+            }
+
+            // iOS-style grouped card with switches: stabilization (video), 16-bit DNG (Ultra Detail
+            // photo) and Grid.
+            addIosHeader(getResources().getString(R.string.popup_ios_capture_header));
+            LinearLayout card = addIosCard();
+            if( preview.isVideo() && preview.supportsVideoStabilization() ) {
+                boolean stab = sharedPreferences.getBoolean(PreferenceKeys.VideoStabilizationPreferenceKey, false);
+                addIosToggleRow(card, getResources().getString(R.string.popup_ios_stabilization),
+                        getResources().getString(R.string.popup_ios_stabilization_summary), stab, new IosSwitchView.OnToggleListener() {
+                    @Override
+                    public void onToggle(boolean on) {
+                        SharedPreferences.Editor editor = sharedPreferences.edit();
+                        editor.putBoolean(PreferenceKeys.VideoStabilizationPreferenceKey, on);
+                        editor.apply();
+                        main_activity.updateForSettings(true, "", true, false); // keep the popup open
+                    }
+                });
+            }
+            if( !preview.isVideo() && photo_mode == MyApplicationInterface.PhotoMode.UltraDetail ) {
+                boolean cur_dng = sharedPreferences.getBoolean(PreferenceKeys.UltraDetailSaveDngPreferenceKey, false);
+                addIosToggleRow(card, getResources().getString(R.string.ultra_detail_dng_title),
+                        getResources().getString(R.string.popup_ios_dng_summary), cur_dng, new IosSwitchView.OnToggleListener() {
+                    @Override
+                    public void onToggle(boolean enable) {
+                        SharedPreferences.Editor editor = sharedPreferences.edit();
+                        editor.putBoolean(PreferenceKeys.UltraDetailSaveDngPreferenceKey, enable);
+                        editor.apply();
+                        main_activity.getMainUI().showTopNotification("16-bit DNG: " + (enable ? "On" : "Off"), 1200);
+                    }
+                });
+            }
             String grid_value = sharedPreferences.getString(PreferenceKeys.ShowGridPreferenceKey, "preference_grid_none");
             boolean gridOn = "preference_grid_3x3".equals(grid_value);
-            addTitleToPopup(getResources().getString(R.string.grid));
-            addButtonOptionsToPopup(grid_labels, -1, -1, "", gridOn ? "3×3" : "Off", 2, "GRID", new ButtonOptionsPopupListener() {
+            addIosToggleRow(card, getResources().getString(R.string.grid),
+                    getResources().getString(R.string.popup_ios_grid_summary), gridOn, new IosSwitchView.OnToggleListener() {
                 @Override
-                public void onClick(String option) {
-                    String new_grid_value = "3×3".equals(option) ? "preference_grid_3x3" : "preference_grid_none";
+                public void onToggle(boolean on) {
                     SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(main_activity);
                     SharedPreferences.Editor editor = sp.edit();
-                    editor.putString(PreferenceKeys.ShowGridPreferenceKey, new_grid_value);
+                    editor.putString(PreferenceKeys.ShowGridPreferenceKey, on ? "preference_grid_3x3" : "preference_grid_none");
                     editor.apply();
                     main_activity.getApplicationInterface().getDrawPreview().updateSettings();
-                    main_activity.getMainUI().destroyPopup();
                 }
             });
             if( MyDebug.LOG )
@@ -692,6 +721,185 @@ public class PopupView extends LinearLayout {
 
         if( MyDebug.LOG )
             Log.d(TAG, "Overall PopupView time: " + (System.nanoTime() - debug_time));
+    }
+
+    // ------------------------------------------------------------ iOS-style building blocks
+
+    private int outer_pad_h_px = 0;
+
+    private int dpx(float v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    /** Usable content width (popup width minus horizontal padding). */
+    private int innerWidth() {
+        return Math.max(dpx(200), getTotalWidth() - 2 * outer_pad_h_px);
+    }
+
+    private static android.graphics.drawable.GradientDrawable roundRect(int color, float radiusPx) {
+        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(radiusPx);
+        return d;
+    }
+
+    /** Grey sentence-case section header, as in iOS grouped lists. */
+    private void addIosHeader(String title) {
+        TextView tv = new TextView(getContext());
+        tv.setText(title);
+        tv.setTextColor(0xFF8E8E93);
+        tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
+        tv.setPadding(dpx(6), dpx(14), dpx(6), dpx(7));
+        this.addView(tv, new LinearLayout.LayoutParams(innerWidth(), LayoutParams.WRAP_CONTENT));
+    }
+
+    /**
+     * iOS segmented control (wrapping into rows of perRow segments inside one rounded track).
+     * Selection updates in place; the popup stays open.
+     */
+    private void addIosSegmented(final List<String> labels, String current, int perRow, final ButtonOptionsPopupListener listener) {
+        final Context ctx = getContext();
+        LinearLayout track = new LinearLayout(ctx);
+        track.setOrientation(LinearLayout.VERTICAL);
+        track.setBackground(roundRect(0xFF2C2C2E, dpx(10)));
+        int pad = dpx(2);
+        track.setPadding(pad, pad, pad, pad);
+        final List<TextView> segs = new ArrayList<>();
+        LinearLayout row = null;
+        for (int i = 0; i < labels.size(); i++) {
+            if (i % perRow == 0) {
+                row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dpx(32));
+                if (i > 0) rlp.topMargin = dpx(2);
+                track.addView(row, rlp);
+            }
+            final String label = labels.get(i);
+            final TextView seg = new TextView(ctx);
+            seg.setText(label);
+            seg.setGravity(android.view.Gravity.CENTER);
+            seg.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
+            seg.setSingleLine(true);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f);
+            if (i % perRow != 0) slp.leftMargin = dpx(2);
+            row.addView(seg, slp);
+            segs.add(seg);
+            seg.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    for (TextView t : segs) {
+                        styleSegment(t, t == seg);
+                    }
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                    listener.onClick(label);
+                }
+            });
+            styleSegment(seg, label.equals(current));
+        }
+        // pad an incomplete last row so segments keep equal widths
+        int rem = labels.size() % perRow;
+        if (rem != 0 && row != null) {
+            for (int k = rem; k < perRow; k++) {
+                View filler = new View(ctx);
+                LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f);
+                flp.leftMargin = dpx(2);
+                row.addView(filler, flp);
+            }
+        }
+        this.addView(track, new LinearLayout.LayoutParams(innerWidth(), LayoutParams.WRAP_CONTENT));
+    }
+
+    /**
+     * Header + segmented control bound to a String preference. Changing it saves the value and
+     * re-applies camera settings, keeping the popup open.
+     */
+    private void addIosValueSegmented(String title, final List<String> labels, final List<String> values,
+                                      final String prefKey, String defValue, int perRow,
+                                      final SharedPreferences sp, final MainActivity main_activity) {
+        String cur = sp.getString(prefKey, defValue);
+        int idx = values.indexOf(cur);
+        String curLabel = idx >= 0 ? labels.get(idx) : "";
+        addIosHeader(title);
+        addIosSegmented(labels, curLabel, perRow, new ButtonOptionsPopupListener() {
+            @Override
+            public void onClick(String option) {
+                int i = labels.indexOf(option);
+                if( i < 0 || values.get(i).equals(sp.getString(prefKey, ""))) return;
+                SharedPreferences.Editor editor = sp.edit();
+                editor.putString(prefKey, values.get(i));
+                editor.apply();
+                main_activity.updateForSettings(true, "", true, false); // keep the popup open
+            }
+        });
+    }
+
+    private void styleSegment(TextView t, boolean selected) {
+        if (selected) {
+            t.setBackground(roundRect(0xFF636366, dpx(8)));
+            t.setTextColor(0xFFFFFFFF);
+            t.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        } else {
+            t.setBackground(null);
+            t.setTextColor(0xD9EBEBF5);
+            t.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL));
+        }
+    }
+
+    /** Rounded grouped "inset" card that holds list rows. */
+    private LinearLayout addIosCard() {
+        LinearLayout card = new LinearLayout(getContext());
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundRect(0xFF2C2C2E, dpx(12)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(innerWidth(), LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dpx(8);
+        this.addView(card, lp);
+        return card;
+    }
+
+    /** List row: title (+ grey subtitle) on the left, iOS switch on the right; hairline separators. */
+    private void addIosToggleRow(LinearLayout card, String title, String subtitle, boolean checked, final IosSwitchView.OnToggleListener listener) {
+        final Context ctx = getContext();
+        if (card.getChildCount() > 0) {
+            View sep = new View(ctx);
+            sep.setBackgroundColor(0xFF3A3A3C);
+            LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, Math.max(1, dpx(0.5f)));
+            sl.leftMargin = dpx(16);
+            card.addView(sep, sl);
+        }
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dpx(52));
+        row.setPadding(dpx(16), dpx(8), dpx(12), dpx(8));
+
+        LinearLayout texts = new LinearLayout(ctx);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(ctx);
+        t.setText(title);
+        t.setTextColor(0xFFFFFFFF);
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15);
+        texts.addView(t);
+        if (subtitle != null && subtitle.length() > 0) {
+            TextView st = new TextView(ctx);
+            st.setText(subtitle);
+            st.setTextColor(0xFF8E8E93);
+            st.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12);
+            texts.addView(st);
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        final IosSwitchView sw = new IosSwitchView(ctx);
+        sw.setChecked(checked, false);
+        sw.setOnToggleListener(listener);
+        row.addView(sw);
+        // tapping anywhere on the row toggles the switch
+        row.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sw.performClick();
+            }
+        });
+        card.addView(row, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
     }
 
     int getTotalWidth() {

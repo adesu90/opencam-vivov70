@@ -650,13 +650,18 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         // initialise state of on-screen icons
         mainUI.updateOnScreenIcons();
 
-        if (MainActivity.lock_to_landscape) {
-            // listen for orientation event change (only required if lock_to_landscape==true
-            // (MainUI.onOrientationChanged() does nothing if lock_to_landscape==false)
+        {
+            // Listen for device orientation changes. With lock_to_landscape the whole UI is rotated
+            // by MainUI.onOrientationChanged(); otherwise the activity is locked to portrait and only
+            // the icons rotate in place (MainUI.onDeviceOrientationForIcons()).
             orientationEventListener = new OrientationEventListener(this) {
                 @Override
                 public void onOrientationChanged(int orientation) {
-                    MainActivity.this.mainUI.onOrientationChanged(orientation);
+                    if (MainActivity.lock_to_landscape) {
+                        MainActivity.this.mainUI.onOrientationChanged(orientation);
+                    } else {
+                        MainActivity.this.mainUI.onDeviceOrientationForIcons(orientation);
+                    }
                 }
             };
             if (MyDebug.LOG)
@@ -5448,8 +5453,9 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             // setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE);
             // // testing for devices with unusual sensor orientation (e.g., Nexus 5X)
         } else {
-            // allow orientation to change for camera, even if user has locked orientation
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR);
+            // Keep the portrait layout in every device orientation: buttons stay where they are and
+            // only their icons rotate (see MainUI.onDeviceOrientationForIcons()).
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         }
         if (preview != null) {
             // also need to call preview.setCameraDisplayOrientation, as this handles if the

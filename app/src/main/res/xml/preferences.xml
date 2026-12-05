@@ -90,13 +90,7 @@
             android:fragment="net.sourceforge.opencamera.PreferenceSubPhoto"
             />
     
-        <PreferenceScreen
-            android:key="preference_screen_video_settings"
-            android:title="@string/preference_screen_video_settings"
-            android:icon="@drawable/take_video_pref"
-            android:persistent="false"
-            android:fragment="net.sourceforge.opencamera.PreferenceSubVideo"
-            />
+        <!-- Video settings moved to the camera's 4-dot quick menu (Video mode). -->
 
         <PreferenceScreen
             android:key="preference_screen_location_settings"
