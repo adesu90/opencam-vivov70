@@ -296,14 +296,9 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public boolean useCamera2() {
-        if (main_activity.supportsCamera2()) {
-            String camera_api = sharedPreferences.getString(PreferenceKeys.CameraAPIPreferenceKey,
-                    PreferenceKeys.CameraAPIPreferenceDefault);
-            if ("preference_camera_api_camera2".equals(camera_api)) {
-                return true;
-            }
-        }
-        return false;
+        // Camera2 API is always used when the device supports it (the setting was removed from the
+        // simplified Settings page).
+        return main_activity.supportsCamera2();
     }
 
     /**
@@ -533,8 +528,8 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public String getAntiBandingPref() {
-        return sharedPreferences.getString(PreferenceKeys.AntiBandingPreferenceKey,
-                CameraController.ANTIBANDING_DEFAULT);
+        // Fixed to auto (detects 50/60 Hz mains flicker automatically); no longer user-selectable.
+        return CameraController.ANTIBANDING_DEFAULT;
     }
 
     @Override
@@ -683,7 +678,9 @@ public class MyApplicationInterface extends BasicApplicationInterface {
     private int getSaveImageQualityPref() {
         if (MyDebug.LOG)
             Log.d(TAG, "getSaveImageQualityPref");
-        String image_quality_s = sharedPreferences.getString(PreferenceKeys.QualityPreferenceKey, "90");
+        // Fixed JPEG quality (no longer user-selectable): 95% is visually identical to 100% at a much
+        // smaller file size.
+        String image_quality_s = "95";
         int image_quality;
         try {
             image_quality = Integer.parseInt(image_quality_s);

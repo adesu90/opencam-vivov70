@@ -268,53 +268,9 @@ public class MyPreferenceFragment extends PreferenceFragment implements OnShared
             Log.d(TAG, "camera_view_angle_y: " + camera_view_angle_y);
         }
 
-        {
-            List<String> camera_api_values = new ArrayList<>();
-            List<String> camera_api_entries = new ArrayList<>();
+        // Camera API is no longer user-selectable: Camera2 is always used when supported
+        // (see MyApplicationInterface.useCamera2()).
 
-            // all devices support old api
-            camera_api_values.add("preference_camera_api_old");
-            camera_api_entries.add(getActivity().getResources().getString(R.string.preference_camera_api_old));
-
-            final boolean supports_camera2 = bundle.getBoolean("supports_camera2");
-            if( MyDebug.LOG )
-                Log.d(TAG, "supports_camera2: " + supports_camera2);
-            if( supports_camera2 ) {
-                camera_api_values.add("preference_camera_api_camera2");
-                camera_api_entries.add(getActivity().getResources().getString(R.string.preference_camera_api_camera2));
-            }
-
-            if( camera_api_values.size() == 1 ) {
-                // if only supports 1 API, no point showing the preference
-                camera_api_values.clear();
-                camera_api_entries.clear();
-            }
-
-            readFromBundle(camera_api_values.toArray(new String[0]), camera_api_entries.toArray(new String[0]), "preference_camera_api", PreferenceKeys.CameraAPIPreferenceDefault, "preference_category_online");
-
-            if( camera_api_values.size() >= 2 ) {
-                final Preference pref = findPreference("preference_camera_api");
-                pref.setOnPreferenceChangeListener(new OnPreferenceChangeListener() {
-                    @Override
-                    public boolean onPreferenceChange(Preference arg0, Object newValue) {
-                        if( pref.getKey().equals("preference_camera_api") ) {
-                            ListPreference list_pref = (ListPreference)pref;
-                            if( list_pref.getValue().equals(newValue) ) {
-                                if( MyDebug.LOG )
-                                    Log.d(TAG, "user selected same camera API");
-                            }
-                            else {
-                                if( MyDebug.LOG )
-                                    Log.d(TAG, "user changed camera API - need to restart");
-                                MainActivity main_activity = (MainActivity)MyPreferenceFragment.this.getActivity();
-                                main_activity.restartOpenCamera();
-                            }
-                        }
-                        return true;
-                    }
-                });
-            }
-        }
         /*final boolean supports_camera2 = bundle.getBoolean("supports_camera2");
         if( MyDebug.LOG )
             Log.d(TAG, "supports_camera2: " + supports_camera2);
@@ -357,6 +313,53 @@ public class MyPreferenceFragment extends PreferenceFragment implements OnShared
         }
 
         setupDependencies();
+    }
+
+    private IosSettingsUI iosSettings;
+    private androidx.activity.OnBackPressedCallback iosBackCallback;
+
+    @Override
+    public View onCreateView(android.view.LayoutInflater inflater, android.view.ViewGroup container, Bundle savedInstanceState) {
+        // iOS-style settings screen built in code (see IosSettingsUI); the preference hierarchy is still
+        // loaded so default values and the existing preference plumbing keep working.
+        final MainActivity main_activity = (MainActivity)getActivity();
+        iosSettings = new IosSettingsUI(main_activity, new IosSettingsUI.Host() {
+            @Override
+            public void closeSettings() {
+                if( getFragmentManager() != null )
+                    getFragmentManager().popBackStack();
+            }
+            @Override
+            public void showPrivacyPolicyOnline() {
+                main_activity.launchOnlinePrivacyPolicy();
+            }
+            @Override
+            public void showLicencesOnline() {
+                main_activity.launchOnlineLicences();
+            }
+        });
+        View view = iosSettings.createView();
+        iosBackCallback = new androidx.activity.OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if( iosSettings != null && iosSettings.goBack() )
+                    return;
+                // on the main page: close settings as before
+                setEnabled(false);
+                main_activity.getOnBackPressedDispatcher().onBackPressed();
+            }
+        };
+        main_activity.getOnBackPressedDispatcher().addCallback(iosBackCallback);
+        return view;
+    }
+
+    @Override
+    public void onDestroyView() {
+        if( iosBackCallback != null ) {
+            iosBackCallback.remove();
+            iosBackCallback = null;
+        }
+        super.onDestroyView();
     }
 
     @Override
@@ -506,6 +509,8 @@ public class MyPreferenceFragment extends PreferenceFragment implements OnShared
                 }
             }
             ListPreference lp = (ListPreference)preference_fragment.findPreference(preference_key);
+            if( lp == null )
+                return; // preference not shown in the simplified settings
             lp.setEntries(entries);
             lp.setEntryValues(values);
             SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(preference_fragment.getActivity());
@@ -519,7 +524,8 @@ public class MyPreferenceFragment extends PreferenceFragment implements OnShared
                 Log.d(TAG, "remove preference " + preference_key + " from category " + preference_category_key);
             Preference pref = preference_fragment.findPreference(preference_key);
             PreferenceGroup pg = (PreferenceGroup)preference_fragment.findPreference(preference_category_key);
-            pg.removePreference(pref);
+            if( pref != null && pg != null )
+                pg.removePreference(pref);
         }
     }
 

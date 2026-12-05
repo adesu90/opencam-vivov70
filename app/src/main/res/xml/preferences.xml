@@ -1,142 +1,66 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+    Simplified, iOS-style Settings: only the few options people actually change.
+    Everything else keeps its default (or previously saved) value and is no longer shown:
+    camera API (Camera2 always), photo/processing/remote/storage tuning, etc.
+    Video and grid options live in the camera's 4-dot quick menu.
+-->
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android" >
-    
-    <!--<PreferenceCategory
-        android:key="preference_category_camera_effects"
-        android:title="@string/preference_category_camera_effects"
-        >
-        -->
-
-        <!--  if we move this to another PreferenceGroup, we should update code for the readFromIntent() call -->
-        <!--
-        <ListPreference 
-            android:key="preference_color_effect"
-            android:title="@string/preference_color_effect"
-            android:summary="@string/preference_color_effect_summary"
-            />
-        -->
-    
-        <!--  if we move this to another PreferenceGroup, we should update code for the readFromIntent() call -->
-        <!--
-        <ListPreference 
-            android:key="preference_scene_mode"
-            android:title="@string/preference_scene_mode"
-            android:summary="@string/preference_scene_mode_summary"
-            />
-        -->
-    
-        <!--  if we move this to another PreferenceGroup, we should update code for the readFromIntent() call -->
-        <!--
-        <ListPreference 
-            android:key="preference_white_balance"
-            android:title="@string/preference_white_balance"
-            android:summary="@string/preference_white_balance_summary"
-            />
-        -->
-
-        <!--  if we move this to another PreferenceGroup, we should update code for the readFromIntent() call -->
-        <!--
-        <ListPreference 
-            android:key="preference_iso"
-            android:title="@string/preference_iso"
-            android:summary="@string/preference_iso_summary"
-            />
-        -->
-
-        <!--  if we move this to another PreferenceGroup, we should update code for the readFromIntent() call -->
-        <!--
-        <ListPreference
-            android:key="preference_exposure"
-            android:title="@string/preference_exposure"
-            android:summary="@string/preference_exposure_summary"
-            />
-        -->
-
-        <!--  if we move this to another PreferenceGroup, we should update code for the findPreference() call -->
-        <!--
-        <SwitchPreference
-            android:key="preference_auto_stabilise"
-            android:title="@string/preference_auto_stabilise"
-            android:summary="@string/preference_auto_stabilise_summary"
-            android:defaultValue="false"
-            />
-        -->
-
-    <!-- </PreferenceCategory> -->
 
     <PreferenceCategory
         android:key="preference_category_camera_controls"
-        android:title="@string/preference_category_camera_controls">
+        android:title="@string/settings_ios_camera">
 
-        <PreferenceScreen
-            android:key="preference_screen_camera_controls_more"
-            android:title="@string/preference_screen_camera_controls_more"
-            android:icon="@drawable/ic_more_horiz_white_48dp"
-            android:persistent="false"
-            android:fragment="net.sourceforge.opencamera.PreferenceSubCameraControlsMore"
+        <SwitchPreference
+            android:key="preference_shutter_sound"
+            android:title="@string/settings_ios_shutter_sound"
+            android:defaultValue="true"
             />
 
-    </PreferenceCategory>
-
-    <PreferenceCategory
-        android:key="preference_category_camera_quality"
-        android:title="@string/preference_category_camera_quality">
-
-        <PreferenceScreen
-            android:key="preference_screen_photo_settings"
-            android:title="@string/preference_screen_photo_settings"
-            android:icon="@drawable/take_photo_pref"
-            android:persistent="false"
-            android:fragment="net.sourceforge.opencamera.PreferenceSubPhoto"
-            />
-    
-        <!-- Video settings moved to the camera's 4-dot quick menu (Video mode). -->
-
-        <PreferenceScreen
-            android:key="preference_screen_location_settings"
-            android:title="@string/preference_screen_location_settings"
-            android:icon="@drawable/ic_gps_fixed_white_48dp"
-            android:persistent="false"
-            android:fragment="net.sourceforge.opencamera.PreferenceSubLocation"
+        <ListPreference
+            android:key="preference_volume_keys"
+            android:title="@string/settings_ios_volume_buttons"
+            android:summary="%s"
+            android:entries="@array/preference_volume_keys_entries"
+            android:entryValues="@array/preference_volume_keys_values"
+            android:defaultValue="volume_take_photo"
             />
 
-        <PreferenceScreen
-            android:key="preference_screen_processing_settings"
-            android:title="@string/preference_screen_processing_settings"
-            android:icon="@drawable/ic_more_horiz_white_48dp"
-            android:persistent="false"
-            android:fragment="net.sourceforge.opencamera.PreferenceSubProcessing"
+        <ListPreference
+            android:key="preference_front_camera_mirror"
+            android:title="@string/settings_ios_mirror_front"
+            android:summary="%s"
+            android:entries="@array/preference_front_camera_mirror_entries"
+            android:entryValues="@array/preference_front_camera_mirror_values"
+            android:defaultValue="preference_front_camera_mirror_no"
+            />
+
+        <SwitchPreference
+            android:key="preference_location"
+            android:title="@string/settings_ios_location"
+            android:summary="@string/settings_ios_location_summary"
+            android:defaultValue="false"
             />
 
     </PreferenceCategory>
 
     <PreferenceCategory
         android:key="preference_category_online"
-        android:title="@string/preference_category_online"
-        >
-
-        <!--  if we move this to another PreferenceGroup, we should update code for the findPreference() call -->
-        <ListPreference
-            android:key="preference_camera_api"
-            android:title="@string/preference_camera_api"
-            android:summary="@string/preference_camera_api_summary"
-            />
+        android:title="@string/settings_ios_about">
 
         <Preference
             android:key="preference_privacy_policy"
             android:title="@string/preference_privacy_policy"
             android:summary="@string/preference_privacy_policy_summary"
-            android:icon="@drawable/ic_info_outline_white_48dp"
             />
 
         <PreferenceScreen
             android:key="preference_screen_licences"
             android:title="@string/preference_screen_licences"
-            android:icon="@drawable/ic_info_outline_white_48dp"
             android:persistent="false"
             android:fragment="net.sourceforge.opencamera.PreferenceSubLicences"
             />
 
-        </PreferenceCategory>
-        
+    </PreferenceCategory>
+
 </PreferenceScreen>
