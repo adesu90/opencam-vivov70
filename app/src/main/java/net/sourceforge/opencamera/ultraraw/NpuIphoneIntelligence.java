@@ -688,11 +688,11 @@ public final class NpuIphoneIntelligence {
             gainBmp.copyPixelsFromBuffer(ByteBuffer.wrap(gainBytes));
             Gainmap gm = new Gainmap(gainBmp);
             gm.setRatioMin(1.0f, 1.0f, 1.0f);
-            gm.setRatioMax(2.6f, 2.6f, 2.6f); // +1.38 EV authentic HDR display pop on AMOLED
+            gm.setRatioMax(1.85f, 1.85f, 1.85f); // +0.88 EV subtle, natural iPhone 16 EDR highlight pop
             gm.setGamma(1.0f, 1.0f, 1.0f);
             gm.setEpsilonSdr(0.015625f, 0.015625f, 0.015625f);
             gm.setEpsilonHdr(0.015625f, 0.015625f, 0.015625f);
-            gm.setDisplayRatioForFullHdr(2.6f);
+            gm.setDisplayRatioForFullHdr(1.85f);
             gm.setMinDisplayRatioForHdrTransition(1.0f);
             bitmap.setGainmap(gm);
             return true;

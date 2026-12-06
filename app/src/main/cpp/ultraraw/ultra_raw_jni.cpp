@@ -245,15 +245,15 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
         cfg.highlightWhitePoint = 7.0f;
     }
     if (cfg.colorProfile == ultraraw::COLOR_PROFILE_IPHONE && !honorManualExposure) {
-        // iPhone 16 Photonic Engine + Smart HDR 5 look: bright airy midtones, multi-scale regional
-        // shadow lift, crisp 3D clarity with restrained fine-grain sharpening (clean skin/surfaces),
-        // and clean rosy-warm colour science. CPU tone path (naturalHdr flag).
+        // iPhone 16 Photonic Engine + Smart HDR 5 look: crisp optical 1-2px micro-texture
+        // (eliminates watercolor look), restrained mid-scale contrast, natural color depth,
+        // and edge-preserving Smart HDR shadow lift. CPU tone path (naturalHdr flag).
         cfg.naturalHdr = true;
-        cfg.targetMidtoneLinear = 0.16f;
+        cfg.targetMidtoneLinear = 0.135f;
         cfg.shadowRecoveryStrength = std::max(cfg.shadowRecoveryStrength, 0.55f);
-        cfg.localContrastStrength = std::max(cfg.localContrastStrength, 0.16f);
-        cfg.fineTextureStrength = 0.11f;
-        cfg.colorDepthStrength = 0.24f;
+        cfg.localContrastStrength = 0.11f;
+        cfg.fineTextureStrength = 0.17f;
+        cfg.colorDepthStrength = 0.16f;
         cfg.highlightWhitePoint = std::max(cfg.highlightWhitePoint, 5.5f);
     }
     // Stricter anti-shake, sharpness rejection & gentle atmospheric dehaze on Telephoto lens (13.85mm / ~75mm equiv)
@@ -1650,19 +1650,16 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
                                       + (baseLum[bRow1 + bx0] * (1.0f - btx) + baseLum[bRow1 + bx1] * btx) * bty;
                 const float detail = lum - localBase;
 
-                // 1. SKY: gentle highlight pull & azure sky clarity (never darkens non-sky blue objects!)
-                if (wSky > 0.03f && lum > 0.12f) {
-                    const float brightGate = smoothstep(0.25f, 0.78f, lum);
-                    const float blueGate = smoothstep(0.95f, 1.15f, b / std::max(1e-4f, r));
-                    // Gentle exposure pull on bright skies so clouds & blue retain rich gradation
-                    const float skyPull = std::exp2(-0.22f * wSky * brightGate * (0.45f + 0.55f * blueGate));
-                    // Subtle cloud micro-contrast
-                    const float cloudClar = 1.0f + std::max(-0.08f, std::min(0.08f, (detail / std::max(0.05f, lum)) * 0.14f * wSky));
-                    const float k = skyPull * cloudClar;
-                    r *= k; g *= k; b *= k;
-                    lum *= k;
+                // 1. SKY: ultra-subtle highlight roll-off & clean natural sky blue (zero synthetic look;
+                // lum > 0.42 guard ensures thin dark cables inside skyMask never get blue-boosted!)
+                if (wSky > 0.03f && lum > 0.42f) {
+                    const float brightGate = smoothstep(0.65f, 0.96f, lum);
+                    const float blueGate = smoothstep(1.00f, 1.22f, b / std::max(1e-4f, r));
+                    const float skyPull = std::exp2(-0.05f * wSky * brightGate);
+                    r *= skyPull; g *= skyPull; b *= skyPull;
+                    lum *= skyPull;
                     if (blueGate > 0.05f) {
-                        const float satBoost = 1.0f + 0.22f * wSky * blueGate * (1.0f - smoothstep(0.75f, 0.96f, lum));
+                        const float satBoost = 1.0f + 0.06f * wSky * blueGate * (1.0f - smoothstep(0.68f, 0.92f, lum));
                         const float y = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
                         r = std::max(0.0f, y + (r - y) * satBoost);
                         g = std::max(0.0f, y + (g - y) * satBoost);
@@ -1670,76 +1667,64 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
                     }
                 }
 
-                // 2. VEGETATION (trees, grass, plants, rice fields): lush emerald depth & crisp leaf micro-clarity
-                if (wVeg > 0.03f && lum > 0.008f && lum < 0.90f) {
-                    const float greenGate = smoothstep(0.92f, 1.12f, g / std::max(1e-4f, std::min(r, b)));
-                    const float vegClar = 1.0f + std::max(-0.08f, std::min(0.08f, (detail / std::max(0.03f, lum)) * 0.12f * wVeg));
-                    r *= vegClar; g *= vegClar; b *= vegClar;
-                    lum *= vegClar;
-                    if (greenGate > 0.05f) {
-                        const float w = wVeg * greenGate;
+                // 2. VEGETATION: subtle natural green depth ONLY on shaded/midtone leaves
+                // (no blob clarity -> zero watercolor look; bright sunlit leaf tips stay 100% natural!)
+                if (wVeg > 0.03f && lum > 0.01f && lum < 0.55f) {
+                    const float greenGate = smoothstep(0.95f, 1.15f, g / std::max(1e-4f, std::min(r, b)));
+                    const float shadeGate = 1.0f - smoothstep(0.28f, 0.55f, lum);
+                    if (greenGate > 0.05f && shadeGate > 0.02f) {
+                        const float w = wVeg * greenGate * shadeGate;
                         const float y = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                        const float satBoost = 1.0f + 0.14f * w;
-                        r = std::max(0.0f, y + (r - y) * satBoost) * (1.0f - 0.022f * w);
-                        g = std::max(0.0f, y + (g - y) * satBoost) * (1.0f + 0.036f * w);
+                        const float satBoost = 1.0f + 0.06f * w;
+                        r = std::max(0.0f, y + (r - y) * satBoost) * (1.0f - 0.012f * w);
+                        g = std::max(0.0f, y + (g - y) * satBoost) * (1.0f + 0.015f * w);
                         b = std::max(0.0f, y + (b - y) * satBoost);
                         lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
                     }
                 }
 
-                // 3. WATER & SEA: crisp turquoise/azure clarity + sparkle (preserves warm sunset reflections)
+                // 3. WATER & SEA: clean natural turquoise/azure clarity (no blob sharpening)
                 if (wWat > 0.03f && lum > 0.01f && lum < 0.94f) {
-                    const float watClar = 1.0f + std::max(-0.09f, std::min(0.09f, (detail / std::max(0.04f, lum)) * 0.14f * wWat));
-                    r *= watClar; g *= watClar; b *= watClar;
-                    lum *= watClar;
-                    const float coolWater = smoothstep(0.85f, 1.10f, std::max(g, b) / std::max(1e-4f, r));
+                    const float coolWater = smoothstep(0.88f, 1.12f, std::max(g, b) / std::max(1e-4f, r));
                     if (coolWater > 0.05f) {
                         const float w = wWat * coolWater;
                         const float y = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                        const float satBoost = 1.0f + 0.18f * w;
-                        r = std::max(0.0f, y + (r - y) * satBoost) * (1.0f - 0.018f * w);
-                        g = std::max(0.0f, y + (g - y) * satBoost) * (1.0f + 0.016f * w);
-                        b = std::max(0.0f, y + (b - y) * satBoost) * (1.0f + 0.028f * w);
+                        const float satBoost = 1.0f + 0.10f * w;
+                        r = std::max(0.0f, y + (r - y) * satBoost) * (1.0f - 0.010f * w);
+                        g = std::max(0.0f, y + (g - y) * satBoost) * (1.0f + 0.010f * w);
+                        b = std::max(0.0f, y + (b - y) * satBoost) * (1.0f + 0.016f * w);
                         lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
                     }
                 }
 
-                // 4. MOUNTAIN / EARTH: gentle atmospheric dehaze & layered depth
-                if (wEar > 0.03f && lum > 0.015f && lum < 0.85f) {
-                    const float earClar = 1.0f + std::max(-0.08f, std::min(0.08f, (detail / std::max(0.03f, lum)) * 0.14f * wEar));
-                    // Subtle haze anchor on washed-out distant hills
-                    const float hazePull = 1.0f - 0.045f * wEar * smoothstep(0.06f, 0.35f, lum) * (1.0f - smoothstep(0.45f, 0.78f, lum));
-                    const float k = earClar * hazePull;
-                    r *= k; g *= k; b *= k;
-                    lum *= k;
+                // 4. MOUNTAIN / EARTH: subtle atmospheric haze anchor only (zero watercolor sharpening)
+                if (wEar > 0.03f && lum > 0.03f && lum < 0.78f) {
+                    const float hazePull = 1.0f - 0.030f * wEar * smoothstep(0.06f, 0.35f, lum) * (1.0f - smoothstep(0.45f, 0.78f, lum));
+                    r *= hazePull; g *= hazePull; b *= hazePull;
+                    lum *= hazePull;
                 }
 
-                // 5. ARCHITECTURE / BUILDING / ROAD: clean neutral whites & concrete + subtle edge clarity
-                if (wArc > 0.03f && lum > 0.02f && lum < 0.94f) {
-                    const float arcClar = 1.0f + std::max(-0.06f, std::min(0.06f, (detail / std::max(0.04f, lum)) * 0.09f * wArc));
-                    r *= arcClar; g *= arcClar; b *= arcClar;
-                    lum *= arcClar;
+                // 5. ARCHITECTURE / BUILDING / ROAD: clean neutral whites & concrete (zero blob sharpening)
+                if (wArc > 0.03f && lum > 0.18f && lum < 0.94f) {
                     const float maxC = std::max(r, std::max(g, b));
                     const float minC = std::min(r, std::min(g, b));
                     const float s = (maxC > 1e-4f) ? (maxC - minC) / maxC : 0.0f;
-                    if (s < 0.16f && lum > 0.18f) {
-                        const float neut = (1.0f - smoothstep(0.05f, 0.16f, s)) * 0.22f * wArc;
+                    if (s < 0.15f) {
+                        const float neut = (1.0f - smoothstep(0.05f, 0.15f, s)) * 0.16f * wArc;
                         r = r + neut * (lum - r);
                         g = g + neut * (lum - g);
                         b = b + neut * (lum - b);
                     }
                 }
 
-                // 6. ANIMALS / PETS: crisp fur/feather clarity + gentle backlit fur lift + rich natural color
+                // 6. ANIMALS / PETS: gentle dark fur lift + clean natural color (zero blob sharpening)
                 if (wAni > 0.03f && lum > 0.006f && lum < 0.92f) {
                     const float darkFur = (1.0f - smoothstep(0.04f, 0.22f, lum)) * smoothstep(0.004f, 0.02f, lum);
-                    const float furLift = std::exp2(0.18f * wAni * darkFur);
-                    const float furClar = 1.0f + std::max(-0.10f, std::min(0.10f, (detail / std::max(0.03f, lum)) * 0.18f * wAni));
-                    const float k = furLift * furClar;
-                    r *= k; g *= k; b *= k;
-                    lum *= k;
+                    const float furLift = std::exp2(0.14f * wAni * darkFur);
+                    r *= furLift; g *= furLift; b *= furLift;
+                    lum *= furLift;
                     const float y = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                    const float satBoost = 1.0f + 0.10f * wAni * (1.0f - smoothstep(0.65f, 0.90f, lum));
+                    const float satBoost = 1.0f + 0.06f * wAni * (1.0f - smoothstep(0.65f, 0.90f, lum));
                     r = std::max(0.0f, y + (r - y) * satBoost);
                     g = std::max(0.0f, y + (g - y) * satBoost);
                     b = std::max(0.0f, y + (b - y) * satBoost);
@@ -1887,16 +1872,18 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuIntelli
                                       + (baseLum[bRow1 + bx0] * (1.0f - btx) + baseLum[bRow1 + bx1] * btx) * bty;
                 const float detail = lum - localBase;
 
-                // 1. 3D Monocular Depth micro-clarity (foreground crisper, far haze anchored)
-                if (doDepth && lum > 0.01f && lum < 0.92f) {
+                // 1. 3D Monocular Depth: subtle distant-background atmospheric depth separation
+                // (Removed coarse BS=8 foreground blob clarity which caused watercolor look!)
+                if (doDepth && lum > 0.03f && lum < 0.80f) {
                     const float dxf = std::max(0.0f, std::min(static_cast<float>(depthW - 1), (x + 0.5f) * depthW * invW - 0.5f));
                     const int dx0 = static_cast<int>(dxf), dx1 = std::min(depthW - 1, dx0 + 1);
                     const float dtx = dxf - dx0;
                     const float depthVal = (depthM[dRow0 + dx0] * (1.0f - dtx) + depthM[dRow0 + dx1] * dtx) * (1.0f - dty)
                                          + (depthM[dRow1 + dx0] * (1.0f - dtx) + depthM[dRow1 + dx1] * dtx) * dty;
-                    const float fgMask = smoothstep(0.55f, 0.90f, depthVal);
+                    // Gentle +2.5% micro-presence on close foreground only (pure luminance, zero blob halo)
+                    const float fgMask = smoothstep(0.62f, 0.92f, depthVal);
                     if (fgMask > 0.02f) {
-                        const float k = 1.0f + std::max(-0.06f, std::min(0.06f, (detail / std::max(0.03f, lum)) * 0.10f * fgMask));
+                        const float k = 1.0f + 0.025f * fgMask * smoothstep(0.04f, 0.25f, lum) * (1.0f - smoothstep(0.60f, 0.85f, lum));
                         r *= k; g *= k; b *= k; lum *= k;
                     }
                 }
