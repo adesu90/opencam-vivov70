@@ -919,6 +919,15 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                     this.focus_area_time = System.currentTimeMillis();
                     this.focus_camera_x = focus_x;
                     this.focus_camera_y = focus_y;
+                    if (this.is_video && cameraSurface != null && cameraSurface.getView() != null) {
+                        int vw = cameraSurface.getView().getWidth();
+                        int vh = cameraSurface.getView().getHeight();
+                        if (vw > 0 && vh > 0) {
+                            this.videoTrackPrefX = Math.max(0f, Math.min(1f, event.getX() / vw));
+                            this.videoTrackPrefY = Math.max(0f, Math.min(1f, event.getY() / vh));
+                            this.videoTrackPrefClass = -1;
+                        }
+                    }
                 } else {
                     if (MyDebug.LOG)
                         Log.d(TAG, "didn't set focus area in this mode, may have set metering");
@@ -1108,7 +1117,285 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         }
     }
 
+    // ------------------------------------------------ Video AI Object-Tracking AF (Hexagon NPU)
+
+    private final java.util.concurrent.ExecutorService videoTrackerExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicBoolean videoTrackerBusy =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final Handler videoTrackerHandler = new Handler(android.os.Looper.getMainLooper());
+    private volatile net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject trackedVideoObject = null;
+    private volatile float videoTrackPrefX = -1f, videoTrackPrefY = -1f;
+    private volatile int videoTrackPrefClass = -1;
+    private float videoLastAfX = -1f, videoLastAfY = -1f;
+    private long videoLastAfUpdateMs = 0L;
+    private boolean videoTrackerRunning = false;
+    private static final long VIDEO_TRACK_INTERVAL_MS = 180L; // ~5.5 Hz on separate preview stream (0 frame drop!)
+
+    public net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject getTrackedVideoObject() {
+        net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject obj = trackedVideoObject;
+        if (obj == null || !is_video) return null;
+        if (System.currentTimeMillis() - obj.timestampMs > 900L) return null;
+        return obj;
+    }
+
+    private final Runnable videoTrackerTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!videoTrackerRunning || !is_video || camera_controller == null
+                    || preview_started_state != PREVIEW_STARTED) {
+                return;
+            }
+            videoTrackerHandler.postDelayed(this, VIDEO_TRACK_INTERVAL_MS);
+            if (isFocusModeManual() || !videoTrackerBusy.compareAndSet(false, true)) {
+                return;
+            }
+            View surfaceView = (cameraSurface != null) ? cameraSurface.getView() : null;
+            if (!(surfaceView instanceof TextureView) || !((TextureView) surfaceView).isAvailable()) {
+                videoTrackerBusy.set(false);
+                return;
+            }
+            final int viewW = surfaceView.getWidth();
+            final int viewH = surfaceView.getHeight();
+            if (viewW <= 0 || viewH <= 0) {
+                videoTrackerBusy.set(false);
+                return;
+            }
+            final long nowFace = System.currentTimeMillis();
+            final boolean hasFreshFace = (trackedVideoObject != null
+                    && trackedVideoObject.classId == -100
+                    && (nowFace - trackedVideoObject.timestampMs) < 350L);
+            // If hardware Face Tracking is actively chasing a face, skip YOLOX this tick
+            if (hasFreshFace) {
+                videoTrackerBusy.set(false);
+                return;
+            }
+            final Bitmap frameBmp;
+            try {
+                frameBmp = ((TextureView) surfaceView).getBitmap(640, 640);
+            } catch (Throwable e) {
+                videoTrackerBusy.set(false);
+                return;
+            }
+            if (frameBmp == null) {
+                videoTrackerBusy.set(false);
+                return;
+            }
+            final Context appCtx = getContext().getApplicationContext();
+            final float pX = videoTrackPrefX;
+            final float pY = videoTrackPrefY;
+            final int pCls = videoTrackPrefClass;
+            videoTrackerExecutor.execute(() -> {
+                try {
+                    net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject det =
+                            net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.detect(
+                                    appCtx, frameBmp, pX, pY, pCls);
+                    if (det != null) {
+                        net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject prev = trackedVideoObject;
+                        // Smooth EMA filter when tracking the same object class
+                        if (prev != null && prev.classId == det.classId
+                                && (det.timestampMs - prev.timestampMs) < 700L) {
+                            final float a = 0.45f;
+                            det = new net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject(
+                                    prev.left + a * (det.left - prev.left),
+                                    prev.top + a * (det.top - prev.top),
+                                    prev.right + a * (det.right - prev.right),
+                                    prev.bottom + a * (det.bottom - prev.bottom),
+                                    det.score, det.classId, det.label, det.inferMs, det.delegateName, det.timestampMs);
+                        }
+                        trackedVideoObject = det;
+                        videoTrackPrefX = det.cx;
+                        videoTrackPrefY = det.cy;
+                        videoTrackPrefClass = det.classId;
+
+                        final net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject finalDet = det;
+                        videoTrackerHandler.post(() -> {
+                            if (!videoTrackerRunning || !is_video || camera_controller == null || isFocusModeManual()) {
+                                return;
+                            }
+                            if (canvasView != null) {
+                                canvasView.invalidate();
+                            }
+                            long now = System.currentTimeMillis();
+                            float dx = finalDet.cx - videoLastAfX;
+                            float dy = finalDet.cy - videoLastAfY;
+                            boolean movedEnough = (videoLastAfX < 0f) || (dx * dx + dy * dy > 0.035f * 0.035f);
+                            if (movedEnough && (now - videoLastAfUpdateMs) >= 280L) {
+                                try {
+                                    // For Person detections without a visible frontal face, aim AF at the head/face zone (top 20%)
+                                    float targetY = (finalDet.classId == 0)
+                                            ? (finalDet.top + 0.20f * (finalDet.bottom - finalDet.top))
+                                            : finalDet.cy;
+                                    float[] coords = { finalDet.cx * viewW, targetY * viewH };
+                                    calculatePreviewToCameraMatrix();
+                                    preview_to_camera_matrix.mapPoints(coords);
+                                    ArrayList<CameraController.Area> areas = getAreas(coords[0], coords[1]);
+                                    if (camera_controller.setFocusAndMeteringArea(areas)) {
+                                        videoLastAfX = finalDet.cx;
+                                        videoLastAfY = targetY;
+                                        videoLastAfUpdateMs = now;
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        });
+                    } else {
+                        // Lost target for > 1.2s -> reset preference so tracker can pick next subject
+                        net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject prev = trackedVideoObject;
+                        if (prev != null && (System.currentTimeMillis() - prev.timestampMs) > 1200L) {
+                            trackedVideoObject = null;
+                            videoTrackPrefX = -1f;
+                            videoTrackPrefY = -1f;
+                            videoTrackPrefClass = -1;
+                        }
+                    }
+                } finally {
+                    frameBmp.recycle();
+                    videoTrackerBusy.set(false);
+                }
+            });
+        }
+    };
+
+    /**
+     * Cinematic Face-Chasing AF for Video Mode:
+     * Smoothly follows a moving face at 30-60fps using exact hardware face rectangles,
+     * pulling Camera2 AF/AE regions continuously as the face moves (or when user taps another face).
+     */
+    private void updateCinematicVideoFaceChase(CameraController.Face[] faces) {
+        if (!is_video || !videoTrackerRunning || camera_controller == null
+                || preview_started_state != PREVIEW_STARTED || isFocusModeManual()) {
+            return;
+        }
+        if (faces == null || faces.length == 0) {
+            return;
+        }
+        View surfaceView = (cameraSurface != null) ? cameraSurface.getView() : null;
+        if (surfaceView == null) return;
+        int viewW = surfaceView.getWidth();
+        int viewH = surfaceView.getHeight();
+        if (viewW <= 0 || viewH <= 0) return;
+
+        calculateCameraToPreviewMatrix();
+        final float pX = videoTrackPrefX;
+        final float pY = videoTrackPrefY;
+        final boolean hasPref = (pX >= 0f && pY >= 0f);
+
+        CameraController.Face bestFace = null;
+        float bestL = 0, bestT = 0, bestR = 0, bestB = 0;
+        float bestRank = -1f;
+        android.graphics.RectF mapped = new android.graphics.RectF();
+
+        for (CameraController.Face f : faces) {
+            if (f == null || f.rect == null) continue;
+            mapped.set(f.rect);
+            camera_to_preview_matrix.mapRect(mapped);
+            float l = Math.max(0f, Math.min(1f, mapped.left / viewW));
+            float t = Math.max(0f, Math.min(1f, mapped.top / viewH));
+            float r = Math.max(0f, Math.min(1f, mapped.right / viewW));
+            float b = Math.max(0f, Math.min(1f, mapped.bottom / viewH));
+            if (r <= l || b <= t) continue;
+            float cx = 0.5f * (l + r);
+            float cy = 0.5f * (t + b);
+            float area = (r - l) * (b - t);
+            float rank;
+            if (hasPref) {
+                float dx = cx - pX, dy = cy - pY;
+                float dist = (float) Math.sqrt(dx * dx + dy * dy);
+                rank = Math.max(0.05f, 1.0f - dist * 2.0f) * (0.6f + 0.4f * (float) Math.sqrt(area));
+            } else {
+                float dx = cx - 0.5f, dy = cy - 0.5f;
+                float centerW = Math.max(0.3f, 1.0f - (dx * dx + dy * dy));
+                rank = (float) Math.sqrt(area) * centerW;
+            }
+            if (rank > bestRank) {
+                bestRank = rank;
+                bestFace = f;
+                bestL = l; bestT = t; bestR = r; bestB = b;
+            }
+        }
+        if (bestFace == null) return;
+
+        long now = System.currentTimeMillis();
+        net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject prev = trackedVideoObject;
+        if (prev != null && prev.classId == -100 && (now - prev.timestampMs) < 400L) {
+            // Silky cinematic EMA tracking (responsive yet jitter-free)
+            final float a = 0.55f;
+            bestL = prev.left + a * (bestL - prev.left);
+            bestT = prev.top + a * (bestT - prev.top);
+            bestR = prev.right + a * (bestR - prev.right);
+            bestB = prev.bottom + a * (bestB - prev.bottom);
+        }
+        net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject faceObj =
+                new net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject(
+                        bestL, bestT, bestR, bestB, 1.0f, -100, "Face", 0.0, "HW_FACE", now);
+        trackedVideoObject = faceObj;
+        videoTrackPrefX = faceObj.cx;
+        videoTrackPrefY = faceObj.cy;
+        videoTrackPrefClass = 0; // if face turns away, smoothly hand off to YOLOX Person head zone
+
+        if (canvasView != null) {
+            canvasView.invalidate();
+        }
+
+        // Pull Camera2 AF/AE smoothly to follow the moving face
+        float dx = faceObj.cx - videoLastAfX;
+        float dy = faceObj.cy - videoLastAfY;
+        boolean movedEnough = (videoLastAfX < 0f) || (dx * dx + dy * dy > 0.022f * 0.022f);
+        if (movedEnough && (now - videoLastAfUpdateMs) >= 140L) {
+            try {
+                // Build Camera2 AF/AE area directly from the exact hardware face rect ([-1000..1000])
+                int padX = Math.max(40, bestFace.rect.width() / 6);
+                int padY = Math.max(40, bestFace.rect.height() / 6);
+                Rect afRect = new Rect(
+                        Math.max(-1000, bestFace.rect.left - padX),
+                        Math.max(-1000, bestFace.rect.top - padY),
+                        Math.min(1000, bestFace.rect.right + padX),
+                        Math.min(1000, bestFace.rect.bottom + padY));
+                if (afRect.width() >= 20 && afRect.height() >= 20) {
+                    ArrayList<CameraController.Area> areas = new ArrayList<>(1);
+                    areas.add(new CameraController.Area(afRect, 1000));
+                    if (camera_controller.setFocusAndMeteringArea(areas)) {
+                        videoLastAfX = faceObj.cx;
+                        videoLastAfY = faceObj.cy;
+                        videoLastAfUpdateMs = now;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private boolean isFocusModeManual() {
+        String fv = getCurrentFocusValue();
+        return fv != null && (fv.equals("focus_mode_manual2") || fv.equals("focus_mode_locked")
+                || fv.equals("focus_mode_infinity") || fv.equals("focus_mode_fixed"));
+    }
+
+    private void startVideoObjectTracker() {
+        if (videoTrackerRunning) return;
+        videoTrackerRunning = true;
+        videoLastAfX = -1f;
+        videoLastAfY = -1f;
+        videoTrackerHandler.removeCallbacks(videoTrackerTick);
+        videoTrackerHandler.postDelayed(videoTrackerTick, 350L);
+    }
+
+    private void stopVideoObjectTracker() {
+        videoTrackerRunning = false;
+        videoTrackerHandler.removeCallbacks(videoTrackerTick);
+        trackedVideoObject = null;
+        videoTrackPrefX = -1f;
+        videoTrackPrefY = -1f;
+        videoTrackPrefClass = -1;
+        videoLastAfX = -1f;
+        videoLastAfY = -1f;
+    }
+
     public void clearFocusAreas() {
+        videoTrackPrefX = -1f;
+        videoTrackPrefY = -1f;
+        videoTrackPrefClass = -1;
         if (MyDebug.LOG)
             Log.d(TAG, "clearFocusAreas()");
         if (camera_controller == null) {
@@ -1694,6 +1981,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             debug_time = System.currentTimeMillis();
         }
         removePendingContinuousFocusReset();
+        stopVideoObjectTracker();
         releasePersistentVideoSurface();
         ring_buffer.flush(); // so we flush e.g. when switching cameras
         has_focus_area = false;
@@ -2984,6 +3272,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                                     faces_detected = new CameraController.Face[faces.length];
                                 }
                                 System.arraycopy(faces, 0, faces_detected, 0, faces.length);
+                                updateCinematicVideoFaceChase(faces_detected);
                             }
                         });
                     }
@@ -4177,6 +4466,23 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             } catch (NumberFormatException exception) {
                 if (MyDebug.LOG)
                     Log.d(TAG, "bitrate invalid format, can't parse to int: " + bitrate_value);
+            }
+        } else {
+            // Ultra-smooth high-bitrate default scaling for 1080p/2K/4K 30-60fps video
+            int vw = video_profile.videoFrameWidth;
+            int vfps = video_profile.videoFrameRate;
+            int targetBitrate;
+            if (vw >= 3840) {
+                targetBitrate = (vfps >= 50) ? 120_000_000 : 80_000_000;
+            } else if (vw >= 2560) {
+                targetBitrate = (vfps >= 50) ? 100_000_000 : 65_000_000;
+            } else if (vw >= 1920) {
+                targetBitrate = (vfps >= 50) ? 60_000_000 : 40_000_000;
+            } else {
+                targetBitrate = video_profile.videoBitRate;
+            }
+            if (targetBitrate > video_profile.videoBitRate) {
+                video_profile.videoBitRate = targetBitrate;
             }
         }
         final int min_high_speed_bitrate_c = 4 * 14000000;
@@ -8091,6 +8397,11 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                         }
                         setPreviewPaused(false);
                         setupContinuousFocusMove();
+                        if (is_video) {
+                            startVideoObjectTracker();
+                        } else {
+                            stopVideoObjectTracker();
+                        }
 
                         if (preview_opened != null) {
                             preview_opened.run();

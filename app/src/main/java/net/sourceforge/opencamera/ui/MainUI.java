@@ -1390,7 +1390,8 @@ public class MainUI {
 
     /** True if (rawX, rawY) lands on an open control that handles its own horizontal drags. */
     public boolean touchOnInteractiveOverlay(float rawX, float rawY) {
-        int[] ids = {R.id.sliders_container, R.id.popup_container, R.id.focus_seekbar, R.id.oneui_zoom_pill_scroll};
+        int[] ids = {R.id.sliders_container, R.id.popup_container, R.id.focus_seekbar,
+                R.id.oneui_zoom_pill_scroll, R.id.oneui_video_size_popover, R.id.oneui_flash_popover};
         for (int id : ids) {
             View v = main_activity.findViewById(id);
             if (hitVisible(v, rawX, rawY))
@@ -1845,6 +1846,10 @@ public class MainUI {
 
         populateOneUiVideoSizePopover(popover);
         popover.setVisibility(View.VISIBLE);
+        popover.setAlpha(0f);
+        popover.setTranslationY(-dp(8));
+        popover.animate().alpha(1f).translationY(0f).setDuration(150)
+                .setInterpolator(new DecelerateInterpolator()).start();
     }
 
     private void populateOneUiVideoSizePopover(final LinearLayout popover) {
@@ -2974,6 +2979,15 @@ public class MainUI {
      * a control (zoom pill, shutter, buttons, sliders) still goes through to it.
      */
     public boolean closeIosDrawerIfTouchOutside(float rawX, float rawY) {
+        View videoPop = main_activity.findViewById(R.id.oneui_video_size_popover);
+        if (videoPop != null && videoPop.getVisibility() == View.VISIBLE) {
+            View statusPill = main_activity.findViewById(R.id.oneui_status_pill);
+            if (!hitVisible(videoPop, rawX, rawY) && !hitVisible(statusPill, rawX, rawY)) {
+                closeOneUiVideoSizePopover();
+                if (hitVisible(main_activity.findViewById(R.id.preview), rawX, rawY))
+                    return true;
+            }
+        }
         if (ios_drawer == null || !ios_drawer.isOpen())
             return false;
         if (hitVisible(ios_drawer, rawX, rawY) || hitVisible(ios_chevron, rawX, rawY))
@@ -3053,26 +3067,16 @@ public class MainUI {
 
     private float ios_badge_touch_x = -1f;
 
-    /** iOS: tap the resolution half of the "4K · 30" badge to cycle resolution, the fps half for fps. */
+    /** Video badge ("4K · 60"): tap to open direct Resolution (720p/1080p/2K/4K) & FPS (Auto/24/30/60) picker below it. */
     private void setupIosVideoBadge(final TextView pill) {
         LiquidGlass.apply(pill, -1f);
-        pill.setOnTouchListener((v, e) -> {
-            if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN)
-                ios_badge_touch_x = e.getX();
-            return false;
-        });
+        pill.setOnTouchListener(null);
         pill.setOnClickListener(v -> {
             Preview preview = main_activity.getPreview();
             if (preview == null || preview.getCameraController() == null || !preview.isVideo() || preview.isVideoRecording())
                 return;
-            String text = pill.getText().toString();
-            int sep = text.indexOf(" · ");
-            float split = pill.getPaddingLeft() + (sep > 0 ? pill.getPaint().measureText(text.substring(0, sep + 2)) : pill.getWidth() / 2f);
             v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
-            if (ios_badge_touch_x >= 0 && ios_badge_touch_x > split)
-                cycleIosVideoFps(preview);
-            else
-                cycleIosVideoResolution(preview);
+            toggleOneUiVideoSizePopover();
         });
     }
 

@@ -2683,6 +2683,57 @@ public class DrawPreview {
         if( ios_ae_af_locked ) {
             drawIosLockBanner(canvas);
         }
+        drawVideoAiTrackingReticle(canvas);
+    }
+
+    private void drawVideoAiTrackingReticle(Canvas canvas) {
+        Preview preview = main_activity.getPreview();
+        if( preview == null || !preview.isVideo() )
+            return;
+        net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject obj =
+                preview.getTrackedVideoObject();
+        if( obj == null )
+            return;
+        float w = canvas.getWidth();
+        float h = canvas.getHeight();
+        float l = obj.left * w;
+        float t = obj.top * h;
+        float r = obj.right * w;
+        float b = obj.bottom * h;
+        float bw = r - l;
+        float bh = b - t;
+        if( bw < 16f || bh < 16f )
+            return;
+        float corner = Math.min(22f * scale_dp, Math.min(bw, bh) * 0.25f);
+        ios_paint.setStyle(Paint.Style.STROKE);
+        ios_paint.setStrokeWidth(2.2f * scale_dp);
+        ios_paint.setColor(0xE6FFD60A); // iOS/Cinema tracking yellow-gold
+        // Top-left
+        canvas.drawLine(l, t, l + corner, t, ios_paint);
+        canvas.drawLine(l, t, l, t + corner, ios_paint);
+        // Top-right
+        canvas.drawLine(r - corner, t, r, t, ios_paint);
+        canvas.drawLine(r, t, r, t + corner, ios_paint);
+        // Bottom-left
+        canvas.drawLine(l, b - corner, l, b, ios_paint);
+        canvas.drawLine(l, b, l + corner, b, ios_paint);
+        // Bottom-right
+        canvas.drawLine(r, b - corner, r, b, ios_paint);
+        canvas.drawLine(r - corner, b, r, b, ios_paint);
+
+        // Compact label pill above top-left corner
+        String tag = obj.label;
+        ios_paint.setStyle(Paint.Style.FILL);
+        ios_paint.setTextSize(11f * scale_dp);
+        float tw = ios_paint.measureText(tag);
+        float padX = 6f * scale_dp;
+        float pillH = 18f * scale_dp;
+        float pillTop = Math.max(4f * scale_dp, t - pillH - 4f * scale_dp);
+        android.graphics.RectF pillRect = new android.graphics.RectF(l, pillTop, l + tw + padX * 2f, pillTop + pillH);
+        ios_paint.setColor(0xB3000000);
+        canvas.drawRoundRect(pillRect, 4f * scale_dp, 4f * scale_dp, ios_paint);
+        ios_paint.setColor(0xFFFFD60A);
+        canvas.drawText(tag, l + padX, pillTop + pillH - 5f * scale_dp, ios_paint);
     }
 
     // ---------------------------------------------------------------- iOS focus / exposure indicator

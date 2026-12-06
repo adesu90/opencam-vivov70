@@ -4541,6 +4541,11 @@ public class CameraController2 extends CameraController {
         }
         setIntVendorRequestKey(builder, QUIC_STREAM_BASED_VIDEO_FPS_KEY, targetFps);
         setIntVendorRequestKey(builder, QUIC_STREAM_BASED_PREVIEW_FPS_KEY, targetFps);
+        // Keep ISP post-processing in FAST mode at >= 50fps so CamX never stalls and drops frames at 2K/4K 60fps
+        builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST);
+        builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST);
+        builder.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_FAST);
     }
 
     private boolean supportsStreamUseCase(long useCase) {
