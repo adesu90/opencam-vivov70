@@ -4602,9 +4602,18 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 video_profile.audioChannels = 1;
             } else if (channels_value.equals("audio_stereo")) {
                 video_profile.audioChannels = 2;
+            } else if (video_profile.audioChannels < 2) {
+                // Default to Stereo (2 channels) on modern dual-mic phones like Vivo V70
+                video_profile.audioChannels = 2;
             }
-            // else keep with the value already stored in VideoProfile (set from the
-            // CamcorderProfile)
+            // High-fidelity video audio: 48 kHz studio standard & 256 kbps AAC (stereo) / 160 kbps (mono)
+            if (video_profile.audioSampleRate < 48000) {
+                video_profile.audioSampleRate = 48000;
+            }
+            int minAudioBitrate = (video_profile.audioChannels >= 2) ? 256_000 : 160_000;
+            if (video_profile.audioBitRate < minAudioBitrate) {
+                video_profile.audioBitRate = minAudioBitrate;
+            }
         }
 
         String pref_video_output_format = applicationInterface.getRecordVideoOutputFormatPref();

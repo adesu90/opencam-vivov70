@@ -376,7 +376,12 @@ public class StorageUtils {
     // only valid if !isUsingSAF()
     String getSaveLocation() {
         SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context);
-        return sharedPreferences.getString(PreferenceKeys.SaveLocationPreferenceKey, "OpenCamera");
+        String loc = sharedPreferences.getString(PreferenceKeys.SaveLocationPreferenceKey, "Camera");
+        if ("OpenCamera".equals(loc)) {
+            sharedPreferences.edit().putString(PreferenceKeys.SaveLocationPreferenceKey, "Camera").apply();
+            return "Camera";
+        }
+        return loc;
     }
 
     // only valid if isUsingSAF()

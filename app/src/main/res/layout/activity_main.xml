@@ -627,7 +627,7 @@
         android:visibility="gone"
         app:srcCompat="@drawable/take_video" />
 
-    <!-- ==================== BOTTOM MODE CAROUSEL (PHOTO | VIDEO | PRO) ==================== -->
+    <!-- ==================== BOTTOM MODE CAROUSEL (PORTRAIT | PHOTO | VIDEO) ==================== -->
 
     <LinearLayout
         android:id="@+id/oneui_mode_bar"
@@ -637,6 +637,22 @@
         android:orientation="horizontal"
         android:paddingLeft="0dp"
         android:paddingRight="0dp">
+
+        <TextView
+            android:id="@+id/oneui_mode_portrait"
+            android:layout_width="@dimen/oneui_mode_tab_width"
+            android:layout_height="32dp"
+            android:gravity="center"
+            android:letterSpacing="0.06"
+            android:maxLines="1"
+            android:paddingLeft="2dp"
+            android:paddingRight="2dp"
+            android:singleLine="true"
+            android:text="PORTRAIT"
+            android:textAllCaps="true"
+            android:textColor="@color/oneui_text_secondary"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/oneui_mode_photo"

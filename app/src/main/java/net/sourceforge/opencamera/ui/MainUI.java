@@ -167,7 +167,29 @@ public class MainUI {
             galleryButton.setClipToOutline(true);
         }
 
-        // One UI bottom mode switcher (PHOTO [Auto] | VIDEO | PRO [Manual])
+        // One UI / iOS bottom mode switcher (PORTRAIT | PHOTO [Auto] | VIDEO)
+        final View portraitTab = main_activity.findViewById(R.id.oneui_mode_portrait);
+        if (portraitTab != null) {
+            portraitTab.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Preview preview = main_activity.getPreview();
+                    if (preview == null || preview.isVideoRecording()) return;
+                    oneui_pro_mode = false;
+                    oneui_portrait_mode = true;
+                    PreferenceManager.getDefaultSharedPreferences(main_activity).edit()
+                            .putBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, true).apply();
+                    closeExposureUI();
+                    if (preview.isVideo()) {
+                        main_activity.clickedSwitchVideo(v);
+                    }
+                    ensureFastAutoFocus(preview, false);
+                    setAutoExposureMode();
+                    updateOneUiModeBar();
+                    destroyPopup();
+                }
+            });
+        }
         final View photoTab = main_activity.findViewById(R.id.oneui_mode_photo);
         if (photoTab != null) {
             photoTab.setOnClickListener(new View.OnClickListener() {
@@ -176,6 +198,9 @@ public class MainUI {
                     Preview preview = main_activity.getPreview();
                     if (preview == null || preview.isVideoRecording()) return;
                     oneui_pro_mode = false;
+                    oneui_portrait_mode = false;
+                    PreferenceManager.getDefaultSharedPreferences(main_activity).edit()
+                            .putBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false).apply();
                     closeExposureUI();
                     if (preview.isVideo()) {
                         main_activity.clickedSwitchVideo(v);
@@ -196,6 +221,7 @@ public class MainUI {
                     Preview preview = main_activity.getPreview();
                     if (preview == null) return;
                     oneui_pro_mode = false;
+                    oneui_portrait_mode = false;
                     closeExposureUI();
                     setAutoExposureMode();
                     if (!preview.isVideo()) {
@@ -1247,8 +1273,11 @@ public class MainUI {
         }
     }
 
-    /** Updates the One UI bottom PHOTO | VIDEO | PRO mode bar. */
+    private boolean oneui_portrait_mode = false;
+
+    /** Updates the iOS/One UI bottom PORTRAIT | PHOTO | VIDEO mode bar. */
     public void updateOneUiModeBar() {
+        TextView portraitTab = main_activity.findViewById(R.id.oneui_mode_portrait);
         TextView photoTab = main_activity.findViewById(R.id.oneui_mode_photo);
         TextView videoTab = main_activity.findViewById(R.id.oneui_mode_video);
         TextView proTab = main_activity.findViewById(R.id.oneui_mode_pro);
@@ -1260,9 +1289,15 @@ public class MainUI {
         oneui_pro_mode = false;
         if (proTab != null)
             proTab.setVisibility(View.GONE);
-        boolean isPro = (!isVideo && oneui_pro_mode);
-        boolean isPhotoAuto = (!isVideo && !isPro);
-        int modeIndex = isVideo ? 1 : (isPro ? 2 : 0);
+        if (isVideo) {
+            oneui_portrait_mode = false;
+        } else {
+            oneui_portrait_mode = PreferenceManager.getDefaultSharedPreferences(main_activity)
+                    .getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
+        }
+        boolean isPortrait = (!isVideo && oneui_portrait_mode);
+        boolean isPhotoAuto = (!isVideo && !isPortrait);
+        int modeIndex = isPortrait ? 0 : (isVideo ? 2 : 1);
         if (modeIndex != ios_last_mode_index) {
             if (ios_last_mode_index != -1 && main_activity.getApplicationInterface().getDrawPreview().isIosAeAfLocked()) {
                 ios_focus_before_lock = null; // the new mode sets its own focus
@@ -1274,9 +1309,9 @@ public class MainUI {
         final int activeColor = Color.rgb(255, 214, 10);
         final int inactiveColor = Color.argb(225, 255, 255, 255);
         Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
-        TextView[] tabs = {photoTab, videoTab, proTab};
-        boolean[] act = {isPhotoAuto, isVideo, isPro};
-        int activeIndex = 0;
+        TextView[] tabs = {portraitTab, photoTab, videoTab};
+        boolean[] act = {isPortrait, isPhotoAuto, isVideo};
+        int activeIndex = 1;
         for (int i = 0; i < tabs.length; i++) {
             if (tabs[i] == null)
                 continue;
@@ -1288,7 +1323,7 @@ public class MainUI {
         }
         View modeBar = main_activity.findViewById(R.id.oneui_mode_bar);
         if (modeBar != null) {
-            int n = (proTab != null && proTab.getVisibility() == View.VISIBLE) ? 3 : 2;
+            int n = 3; // PORTRAIT | PHOTO | VIDEO
             float tabW = main_activity.getResources().getDimension(R.dimen.oneui_mode_tab_width);
             float shift = ((n - 1) / 2f - activeIndex) * tabW;
             if (modeBar.getWidth() == 0 || Math.abs(modeBar.getTranslationX() - shift) < 1f) {
@@ -1317,13 +1352,13 @@ public class MainUI {
         }
     }
 
-    /** Swipe on the viewfinder: direction +1 = next mode to the right (PHOTO -> VIDEO -> PRO). */
+    /** Swipe on the viewfinder: direction +1 = next mode to the right (PORTRAIT -> PHOTO -> VIDEO). */
     public void switchModeBySwipe(int direction) {
         Preview preview = main_activity.getPreview();
         if (preview == null || preview.isVideoRecording())
             return;
-        int cur = preview.isVideo() ? 1 : (oneui_pro_mode ? 2 : 0);
-        int[] ids = {R.id.oneui_mode_photo, R.id.oneui_mode_video, R.id.oneui_mode_pro};
+        int cur = preview.isVideo() ? 2 : (oneui_portrait_mode ? 0 : 1);
+        int[] ids = {R.id.oneui_mode_portrait, R.id.oneui_mode_photo, R.id.oneui_mode_video};
         int next = cur + direction;
         if (next < 0 || next >= ids.length)
             return;

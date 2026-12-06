@@ -67,7 +67,7 @@ public final class UltraRawProcessor {
         if (prefValue == null) return COLOR_PROFILE_SONY_STANDARD;
         switch (prefValue) {
             case "a6000_vivid":
-                return COLOR_PROFILE_A6000_VIVID;
+                return COLOR_PROFILE_SONY_STANDARD;
             case "classic_chrome":
                 return COLOR_PROFILE_CLASSIC_CHROME;
             case "rich_warm":
@@ -285,6 +285,34 @@ public final class UltraRawProcessor {
         return nativeBuildUltraHdrGainMap(pixels, w, h, gw, gh);
     }
 
+    /**
+     * Applies 3D Depth-Graduated Optical Portrait Bokeh (Vogel circular disc blur + specular orb bloom
+     * + foreground hair/shoulder occlusion guard) using Depth-Anything-V2 and Selfie Multiclass masks.
+     */
+    public static boolean applyPortraitBokeh3D(
+            Bitmap bitmap,
+            NpuIphoneIntelligence.DepthResult depthRes,
+            NpuSemanticMasker.SemanticMasks personMasks,
+            float bokehStrength) {
+        if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()
+                || depthRes == null || depthRes.depthMap == null) {
+            return false;
+        }
+        int w = bitmap.getWidth();
+        int h = bitmap.getHeight();
+        int[] pixels = new int[w * h];
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
+        nativeApplyPortraitBokeh3D(
+                pixels, w, h,
+                depthRes.depthMap, depthRes.width, depthRes.height,
+                personMasks != null ? personMasks.subjectMask : null,
+                personMasks != null ? personMasks.width : 0,
+                personMasks != null ? personMasks.height : 0,
+                bokehStrength);
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
+        return true;
+    }
+
     public static void releaseBatch(long handle) {
         if (handle == 0L || !nativeLoaded) return;
         nativeReleaseBatch(handle);
@@ -349,5 +377,10 @@ public final class UltraRawProcessor {
             boolean neutralColorOnly);
     private static native byte[] nativeBuildUltraHdrGainMap(
             int[] argbPixels, int width, int height, int gw, int gh);
+    private static native void nativeApplyPortraitBokeh3D(
+            int[] argbPixels, int width, int height,
+            byte[] depthMap, int depthW, int depthH,
+            byte[] subjectMask, int maskW, int maskH,
+            float bokehStrength);
     private static native void nativeReleaseBatch(long handle);
 }

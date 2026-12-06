@@ -342,6 +342,8 @@ public class PreferenceKeys {
 
     public static final String FaceDetectionPreferenceKey = "preference_face_detection";
 
+    public static final String PortraitBokeh3DPreferenceKey = "preference_portrait_bokeh_3d";
+
     public static final String GhostImagePreferenceKey = "preference_ghost_image";
 
     public static final String GhostSelectedImageSAFPreferenceKey = "preference_ghost_selected_image_saf";

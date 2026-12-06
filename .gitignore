@@ -53,6 +53,7 @@ LOGBOOK.md
 libomt/LOGBOOK.md
 sample_img/
 
-# --- Large NPU TFLite Models (>100MB GitHub limit; download from Qualcomm AI Hub v0.68.0) ---
+# --- Large NPU Models (>100MB GitHub limit; download from Qualcomm AI Hub v0.68.0) ---
 app/src/main/assets/models/convnext_base_float.tflite
 app/src/main/assets/models/fcn_resnet50_float.tflite
+app/src/main/assets/models/nafnet_denoise/

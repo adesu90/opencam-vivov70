@@ -2,7 +2,7 @@
 
 > **Khusus Vivo V70 5G (`V2538` / `PD2529`)** — Dioptimalkan khusus untuk hardware **Qualcomm Snapdragon 7 Gen 4 (`SM7750`)**, **GPU Adreno (TM) 722**, **Qualcomm Hexagon NPU (NNAPI)**, sensor utama **Sony IMX766 (f/1.88 + Hardware OIS)**, dan **OriginOS 6 (Android 16 / API 36)**.
 
-Fork dari [Open Camera OMT](https://github.com/ysdede/opencamera-omt) & [Open Camera](https://opencamera.org.uk/) dengan pipeline **Hybrid CPU + GPU Vulkan 1.1 Compute + 8 Model Qualcomm Hexagon NPU**, profil warna **iPhone 16 Smart HDR**, **ZEISS Natural HDR**, dan **Sony α6000 (100% Pure GPU+CPU)**, **Android 14+ Ultra HDR Gain Map**, video **2K/4K 60fps bitrate tinggi anti-frame-drop** dengan **Cinematic Face-Chasing & YOLOX Object-Tracking AF**, serta dukungan **Open Media Transport (OMT)** streaming.
+Fork dari [Open Camera OMT](https://github.com/ysdede/opencamera-omt) & [Open Camera](https://opencamera.org.uk/) dengan pipeline **Hybrid CPU + GPU Vulkan 1.1 Compute + 10 Model Qualcomm Hexagon NPU**, profil warna **iPhone 16 Smart HDR**, **ZEISS Natural HDR**, dan **Sony α6000 (100% Pure GPU+CPU)**, **Portrait Bokeh 3D**, **Semantic AWB**, **Android 14+ Ultra HDR Gain Map**, video **2K/4K 60fps bitrate tinggi anti-frame-drop + AAC Stereo 48 kHz 256 kbps** dengan **Cinematic Face-Chasing & YOLOX Object-Tracking AF**, penyimpanan langsung ke **`DCIM/Camera`** (menyatu dengan galeri Vivo), serta dukungan **Open Media Transport (OMT)** streaming.
 
 ---
 
@@ -23,7 +23,7 @@ Fork dari [Open Camera OMT](https://github.com/ysdede/opencamera-omt) & [Open Ca
 |---|---|---|---|---|
 | **iPhone (`iphone`)** | Multi-Frame RAW (CPU + Vulkan GPU) | **Aktif Penuh** (Warna + Kecerdasan) | **Aktif** (`ISO 21496-1`) | Kalibrasi referensi iPhone 16 Smart HDR, highlight padat natural, warna adaptif per objek, penghalusan kulit NPU |
 | **ZEISS (`zeiss`)** | Multi-Frame RAW (CPU + Vulkan GPU) | **Aktif — Netral Warna** (`neutralColorOnly = true`) | **Aktif** (`ISO 21496-1`) | **100% warna asli vivo ZEISS CCM** (nol pergeseran warna iPhone), Natural HDR anti-halo, area gelap terbuka natural, detail optik tajam |
-| **Sony (`sony_standard`, `a6000_vivid`, dll.)** | Multi-Frame RAW (CPU + Vulkan GPU) | **Nonaktif (0 model)** | **Nonaktif** | **100% murni CPU + Vulkan GPU** tanpa pemrosesan NPU sama sekali |
+| **Sony (`sony_standard`, `classic_chrome`, `rich_warm`, `monochrome`)** | Multi-Frame RAW (CPU + Vulkan GPU) | **Nonaktif (0 model)** | **Nonaktif** | **100% murni CPU + Vulkan GPU** tanpa pemrosesan NPU sama sekali |
 
 ---
 
@@ -40,28 +40,33 @@ Fork dari [Open Camera OMT](https://github.com/ysdede/opencamera-omt) & [Open Ca
   - **7-iterasi Spatially-Varying Radial Damped Richardson-Lucy** di Vulkan GPU + **Halo-Free Bilateral Natural HDR** + *Perona-Malik edge damping* (**0% halo putih & 0% efek cat air**).
 - **Android 14+ Ultra HDR Gain Map (`ISO 21496-1`)**: highlight cerah menyala autentik di layar AMOLED HDR (aktif di profil **iPhone** & **ZEISS**).
 
-### 2. Suite 8 Model Flagship Qualcomm Hexagon NPU (Parallel + On-Demand)
+### 2. Suite 10 Model Flagship Qualcomm Hexagon NPU (Parallel + On-Demand)
 Dokumentasi teknis lengkap tersedia di [docs/ultra-detail-npu-features.md](docs/ultra-detail-npu-features.md).
 
 - **Inferensi Paralel**: `Selfie Multiclass`, `SegFormer-Base`, `ConvNeXt-Base`, dan `Depth-Anything-V2` berjalan bersamaan di 4 thread paralel.
-- **On-Demand Smart Gating**: `FCN-ResNet50` (126 MB) hanya jalan saat `ConvNeXt-Base` mendeteksi hewan; `Face Landmarker 478-pt` hanya jalan saat wajah terdeteksi; `Real-ESRGAN-x4plus` hanya jalan pada zoom `>= 4x`.
-- **Selfie Kamera Depan (+25% NPU Skin Polish)**: deteksi kulit wajah via `selfie_multiclass_256x256.tflite` dengan *edge-preserving 5×5 bilateral polish* (+25% lebih halus untuk iPhone & 25% murni luminans untuk ZEISS) sementara mata, alis, bulu mata, bibir, dan rambut tetap 100% tajam.
+- **On-Demand Smart Gating**: `NAFNet-DeNoise` (ONNX) hanya jalan malam `ISO >= 800`; `NAFNet-DeBlur` hanya jalan zoom `>= 6x` atau shutter lambat `>= 1/30s`; `FCN-ResNet50` hanya jalan saat `ConvNeXt-Base` mendeteksi hewan; `Face Landmarker 478-pt` hanya jalan saat wajah terdeteksi; `Real-ESRGAN-x4plus` hanya jalan pada zoom `>= 4x`.
+- **Semantic Auto White Balance (AWB)**: memakai masker `SegFormer-Base` (permukaan netral dinding/beton/langit-langit) untuk mengoreksi warna lampu neon/kuning campuran dengan proteksi golden-hour/sunset.
+- **Portrait Bokeh 3D**: blur lensa melingkar (*24-tap Vogel disc*) bertingkat sesuai jarak 3D `Depth-Anything-V2` + proteksi tepi rambut `selfie_multiclass` + *specular bokeh orb bloom* (switch **Portrait Bokeh 3D** di Pengaturan).
+- **Selfie Kamera Depan**: deteksi kulit wajah via `selfie_multiclass_256x256.tflite` dengan +25% *edge-preserving bilateral polish*, **Chroma Micro-Smoothing (~18%)** untuk meratakan kemerahan/belang tipis tanpa blur pori, **Subtle Reflector Lift (`+0.10 EV`)**, kontrol kilap zona-T, dan **Under-Eye Soft Shadow Lift (`+0.13 EV`)**.
 
 | No | Model (`app/src/main/assets/models/`) | Sumber | Ukuran | Fungsi |
 |---|---|---|---:|---|
 | 1 | `real_esrgan_x4plus_float.tflite` | Qualcomm AI Hub v0.68.0 | 63.9 MB | 4× Super-Resolution (`128→512`) saat zoom `>= 4x` |
-| 2 | `depth_anything_v2_float.tflite` | Qualcomm AI Hub v0.68.0 | 94.3 MB | Peta kedalaman 3D (`518×518`) untuk separasi dimensi |
-| 3 | `segformer_base_float.tflite` | Qualcomm AI Hub v0.68.0 | 14.4 MB | Segmentasi Transformer 150-kelas ADE20K (langit, daun, air, gunung, bangunan) |
+| 2 | `depth_anything_v2_float.tflite` | Qualcomm AI Hub v0.68.0 | 94.3 MB | Peta kedalaman 3D (`518×518`) & **Portrait Bokeh 3D** |
+| 3 | `segformer_base_float.tflite` | Qualcomm AI Hub v0.68.0 | 14.4 MB | Segmentasi Transformer 150-kelas ADE20K + **Semantic AWB** |
 | 4 | `fcn_resnet50_float.tflite`* | Qualcomm AI Hub v0.68.0 | 125.6 MB | Segmentasi hewan PASCAL VOC (`520×520`, on-demand) |
 | 5 | `convnext_base_float.tflite`* | Qualcomm AI Hub v0.68.0 | 338.0 MB | Klasifikasi 1000-kelas ImageNet (food, flower, sunset, night, animal scan) |
 | 6 | `selfie_multiclass_256x256.tflite` | Google MediaPipe | 16.0 MB | Segmentasi 6 kelas wajah/kulit/rambut + *backlight fill* & *skin polish* |
-| 7 | `face_landmark_with_attention.tflite` | Google MediaPipe | 2.4 MB | 478 titik wajah (*catchlight* & ketajaman mata/iris) |
-| 8 | `yolox_w8a8.tflite` | Qualcomm AI Hub v0.68.0 | 9.0 MB | Deteksi 80 kelas COCO INT8 untuk **Video AI Object-Tracking AF** |
+| 7 | `face_landmark_with_attention.tflite` | Google MediaPipe | 2.4 MB | 478 titik wajah (*catchlight* mata/iris & *under-eye soft lift*) |
+| 8 | `nafnet_deblur_w8a8.tflite` | Qualcomm AI Hub v0.68.0 | 69.3 MB | AI Anti-Blur / Motion Deblur INT8 (`360×640`, on-demand zoom `>= 6x` / shutter `>= 1/30s`) |
+| 9 | `nafnet_denoise/*.onnx`* | Qualcomm AI Hub v0.68.0 | 444 MB | AI Night Denoise ONNX `w8a16` (on-demand malam `ISO >= 800`) |
+| 10 | `yolox_w8a8.tflite` | Qualcomm AI Hub v0.68.0 | 9.0 MB | Deteksi 80 kelas COCO INT8 untuk **Video AI Object-Tracking AF** |
 
-> \* File `convnext_base_float.tflite` dan `fcn_resnet50_float.tflite` (>100 MB) dikecualikan dari Git via `.gitignore` dan dapat diunduh langsung dari repositori publik Qualcomm AI Hub (`v0.68.0`).
+> \* File >100 MB (`convnext_base_float.tflite`, `fcn_resnet50_float.tflite`, `nafnet_denoise/`) dikecualikan dari Git via `.gitignore` dan dapat diunduh langsung dari repositori publik Qualcomm AI Hub (`v0.68.0`).
 
-### 3. Video 2K/4K 60fps Anti-Frame-Drop & Cinematic Face-Chasing AF
-- **Bitrate Otomatis Ultra-Mulus**: **60 Mbps** (1080p 60fps), **100 Mbps** (2K 60fps), **120 Mbps** (4K 60fps) + dukungan **HEVC 10-bit HLG10/HDR10**.
+### 3. Video 2K/4K 60fps Anti-Frame-Drop, Audio 256 kbps & Cinematic Face-Chasing AF
+- **Bitrate Video Otomatis Ultra-Mulus**: **60 Mbps** (1080p 60fps), **100 Mbps** (2K 60fps), **120 Mbps** (4K 60fps) + dukungan **HEVC 10-bit HLG10/HDR10**.
+- **Audio Video Studio**: default **AAC Stereo 48 kHz 256 kbps** (`CAMCORDER` dual-mic DSP).
 - **Anti-Frame-Drop Hardware**: vendor tag Qualcomm `StreamBasedFPSTable` + mode ISP `FAST` pada `>= 50fps` + kombinasi **Hardware OIS + Android 13+ Preview/EIS Stabilization**.
 - **Cinematic Face-Chasing + YOLOX Object-Tracking AF (0 Frame Drop)**:
   - Prioritas 1: mengikuti wajah bergerak secara kontinu pada **30–60 fps** dengan *rack focus* sinematik (cukup tap wajah/objek lain untuk memindahkan fokus).

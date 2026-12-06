@@ -930,6 +930,11 @@ public class ImageSaver extends Thread {
                                 net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.enhanceHighZoomInPlace(
                                         appContext, outputBitmap, totalCropFactor);
                             }
+                            // On-demand Qualcomm AI Hub NAFNet-DeNoise (night ISO >= 800) & NAFNet-DeBlur (zoom >= 6x or slow shutter >= 1/30s)
+                            net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.denoiseNightIfNeeded(
+                                    appContext, outputBitmap, meta.iso);
+                            net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.deblurIfNeeded(
+                                    appContext, outputBitmap, totalCropFactor, meta.exposureTimeNs);
 
                             final long tParInfer0 = System.nanoTime();
                             final Bitmap npuBmp = outputBitmap;
@@ -1002,6 +1007,19 @@ public class ImageSaver extends Thread {
                             net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuIntelligenceRefinement(
                                     outputBitmap, sceneCtx, faceFeat, depthRes, neutralColorOnly);
                             double intelApplyMs = (System.nanoTime() - tIntelApply) / 1_000_000.0;
+
+                            // Optional 3D Portrait Bokeh (Depth-Anything-V2 + Selfie Multiclass hair protection)
+                            boolean portraitBokehOn = android.preference.PreferenceManager.getDefaultSharedPreferences(appContext)
+                                    .getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
+                            boolean appliedBokeh = false;
+                            if (portraitBokehOn && depthRes != null) {
+                                long tBk = System.nanoTime();
+                                appliedBokeh = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyPortraitBokeh3D(
+                                        outputBitmap, depthRes, npuPersonMasks, 1.0f);
+                                Log.i(TAG, String.format(Locale.US, "NPU_PORTRAIT_BOKEH_3D [applied=%b time=%.1fms]",
+                                        appliedBokeh, (System.nanoTime() - tBk) / 1_000_000.0));
+                            }
+
                             boolean hasGainmap = net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence
                                     .attachUltraHdrGainMap(outputBitmap);
                             Log.i(TAG, String.format(Locale.US,
@@ -3567,6 +3585,17 @@ public class ImageSaver extends Thread {
                         }
                         net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuIntelligenceRefinement(
                                 bitmap, fScene, fFace, null, frontIsZeiss);
+                        // Optional 3D Portrait Bokeh on front selfie (runs Depth-Anything-V2 on-demand only when enabled)
+                        boolean frontBokehOn = android.preference.PreferenceManager.getDefaultSharedPreferences(fCtx)
+                                .getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
+                        if (frontBokehOn) {
+                            net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.DepthResult fDepth =
+                                    net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.estimateDepth(fCtx, bitmap);
+                            if (fDepth != null) {
+                                net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyPortraitBokeh3D(
+                                        bitmap, fDepth, frontMasks, 0.95f);
+                            }
+                        }
                         boolean fUhdr = net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.attachUltraHdrGainMap(bitmap);
                         Log.i(TAG, String.format(Locale.US,
                                 "FRONT_IPHONE_INTEL [zeiss=%b cls=%.0fms face=%s uhdr=%b]",

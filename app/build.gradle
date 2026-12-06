@@ -44,9 +44,9 @@ android {
         }
     }
 
-    // Keep .tflite NPU models uncompressed for zero-copy mmap via AssetFileDescriptor
+    // Keep NPU models uncompressed for zero-copy mmap / fast loading
     androidResources {
-        noCompress += "tflite"
+        noCompress += ["tflite", "onnx", "data"]
     }
 
     // Load signing properties from local.properties (gitignored)
@@ -122,6 +122,9 @@ dependencies {
 
     // Google LiteRT (16 KB ELF aligned) for Qualcomm Hexagon NPU semantic masking (zero-AI-texture)
     implementation 'com.google.ai.edge.litert:litert:1.4.0'
+
+    // ONNX Runtime Android (16 KB ELF aligned) with NNAPI EP for Qualcomm AI Hub NAFNet-DeNoise (w8a16)
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.20.0'
 
     testImplementation 'junit:junit:4.13.2'
 

@@ -897,7 +897,6 @@
     </string-array>
     <string-array name="preference_ultra_detail_color_profile_entries">
         <item>Sony α6000 Standard</item>
-        <item>Sony α6000 Vivid</item>
         <item>Classic Chrome</item>
         <item>Rich Warm (Portra)</item>
         <item>Monochrome (B&amp;W)</item>
@@ -906,7 +905,6 @@
     </string-array>
     <string-array name="preference_ultra_detail_color_profile_values">
         <item>sony_standard</item>
-        <item>a6000_vivid</item>
         <item>classic_chrome</item>
         <item>rich_warm</item>
         <item>monochrome</item>

@@ -151,6 +151,7 @@ class IosSettingsUI {
 
         addMirrorRow(card, true);
         addSwitchRow(card, R.string.settings_ios_face_detection, PreferenceKeys.FaceDetectionPreferenceKey, false, true);
+        addSwitchRow(card, R.string.settings_ios_portrait_bokeh, PreferenceKeys.PortraitBokeh3DPreferenceKey, false, true);
         addSwitchRow(card, R.string.settings_ios_location, PreferenceKeys.LocationPreferenceKey, false, false);
         page.footer(activity.getString(R.string.settings_ios_location_footer));
 

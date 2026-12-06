@@ -1020,21 +1020,34 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
     // lips, and hair edges have strong luma gradients and stay 100% razor-sharp, while subtle pore /
     // noise micro-variations on cheeks & forehead are gently smoothed (~38% face, ~22% body) for
     // iPhone 16's silky, natural, non-AI skin rendering.
-    std::vector<float> percLuma;
+    std::vector<float> percLuma, percCr, percCb;
     const bool frontSelfie = (isFrontSelfie == JNI_TRUE);
     const bool applyIphoneSkinPolish = (iphone || frontSelfie) && (skinCoverage >= 0.0005f);
+    const bool applyChromaEvenness = frontSelfie && applyIphoneSkinPolish;
     if (applyIphoneSkinPolish) {
         percLuma.resize(N);
+        if (applyChromaEvenness) {
+            percCr.resize(N);
+            percCb.resize(N);
+        }
         ultraraw::parallelFor(0, height, ultraraw::clampNumThreads(0), [&](int yBegin, int yEnd) {
             for (int y = yBegin; y < yEnd; ++y) {
                 const uint32_t* pRow = pixels.data() + static_cast<size_t>(y) * width;
                 float* lRow = percLuma.data() + static_cast<size_t>(y) * width;
+                float* crRow = applyChromaEvenness ? (percCr.data() + static_cast<size_t>(y) * width) : nullptr;
+                float* cbRow = applyChromaEvenness ? (percCb.data() + static_cast<size_t>(y) * width) : nullptr;
                 for (int x = 0; x < width; ++x) {
                     const uint32_t p = pRow[x];
-                    const float ly = 0.2126f * srgbToLin[(p >> 16) & 0xFF]
-                                   + 0.7152f * srgbToLin[(p >> 8) & 0xFF]
-                                   + 0.0722f * srgbToLin[p & 0xFF];
-                    lRow[x] = std::sqrt(std::max(0.0f, ly));
+                    const float lr = srgbToLin[(p >> 16) & 0xFF];
+                    const float lg = srgbToLin[(p >> 8) & 0xFF];
+                    const float lb = srgbToLin[p & 0xFF];
+                    const float ly = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb;
+                    const float pl = std::sqrt(std::max(0.0f, ly));
+                    lRow[x] = pl;
+                    if (applyChromaEvenness) {
+                        crRow[x] = std::sqrt(std::max(0.0f, lr)) - pl;
+                        cbRow[x] = std::sqrt(std::max(0.0f, lb)) - pl;
+                    }
                 }
             }
         });
@@ -1124,19 +1137,25 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                     const float faceWeight = std::min(1.0f, fp * 1.45f);
                     const float litGate = std::max(0.0f, std::min(1.0f, (lum - 0.01f) / 0.05f));
 
-                    // 2a. Edge-preserving 5x5 bilateral skin micro-polish (Photonic Engine style):
-                    // Softens pore/noise micro-contrast while keeping eyes, brows, lips & hair 100% crisp.
-                    // Front camera selfie gets +25% face smoothing (also enabled luminance-only for ZEISS).
+                    // 2a. Edge-preserving 5x5 bilateral skin micro-polish + Chroma Evenness (front selfie):
+                    // Softens pore/noise micro-contrast AND evens out mild redness/blotchiness while
+                    // keeping eyes, brows, lips, hair & natural skin pores 100% crisp.
                     if (applyIphoneSkinPolish && kp > 0.16f && litGate > 0.15f) {
-                        const float cP = percLuma[static_cast<size_t>(y) * width + x];
+                        const size_t idx = static_cast<size_t>(y) * width + x;
+                        const float cP = percLuma[idx];
                         const float sigmaR = frontSelfie ? 0.044f : 0.036f;
                         const float inv2SigmaR2 = 1.0f / (2.0f * sigmaR * sigmaR);
                         static constexpr float kSpatial[5] = {0.368f, 0.779f, 1.0f, 0.779f, 0.368f};
                         float wSum = 0.0f;
                         float vSum = 0.0f;
+                        float crSum = 0.0f;
+                        float cbSum = 0.0f;
                         for (int dy = -2; dy <= 2; ++dy) {
                             const int sy = std::max(0, std::min(height - 1, y + dy * 2));
-                            const float* lRow = percLuma.data() + static_cast<size_t>(sy) * width;
+                            const size_t sRow = static_cast<size_t>(sy) * width;
+                            const float* lRow = percLuma.data() + sRow;
+                            const float* crRow = applyChromaEvenness ? (percCr.data() + sRow) : nullptr;
+                            const float* cbRow = applyChromaEvenness ? (percCb.data() + sRow) : nullptr;
                             const float wy = kSpatial[dy + 2];
                             for (int dx = -2; dx <= 2; ++dx) {
                                 const int sx = std::max(0, std::min(width - 1, x + dx * 2));
@@ -1145,6 +1164,10 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                                 const float w = wy * kSpatial[dx + 2] * std::exp(-diff * diff * inv2SigmaR2);
                                 wSum += w;
                                 vSum += w * nP;
+                                if (applyChromaEvenness) {
+                                    crSum += w * crRow[sx];
+                                    cbSum += w * cbRow[sx];
+                                }
                             }
                         }
                         if (wSum > 1e-4f && cP > 1e-4f) {
@@ -1159,13 +1182,42 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                             g *= ratio;
                             b *= ratio;
                             lum *= ratio;
+
+                            // 2a-ii. Chroma micro-smoothing (~18%) to even out redness/blotchiness without blurring pores
+                            if (applyChromaEvenness && faceWeight > 0.15f) {
+                                const float curP = std::sqrt(std::max(1e-5f, lum));
+                                const float curCr = std::sqrt(std::max(0.0f, r)) - curP;
+                                const float curCb = std::sqrt(std::max(0.0f, b)) - curP;
+                                const float smoothCr = crSum / wSum;
+                                const float smoothCb = cbSum / wSum;
+                                const float cBlend = 0.18f * faceWeight * kp * litGate;
+                                const float newCr = curCr + cBlend * (smoothCr - curCr);
+                                const float newCb = curCb + cBlend * (smoothCb - curCb);
+                                const float nr = std::max(0.0f, curP + newCr);
+                                const float nb = std::max(0.0f, curP + newCb);
+                                r = nr * nr;
+                                b = nb * nb;
+                                g = std::max(0.0f, (lum - 0.2126f * r - 0.0722f * b) / 0.7152f);
+                            }
                         }
                     }
 
-                    // 2b. Silky dewy highlight roll-off on bright forehead/nose speculars (iPhone only)
-                    if (iphone && lum > 0.55f && faceWeight > 0.2f) {
+                    // 2a-iii. Subtle studio bounce-card brightness (+0.10 EV, highlight-protected) on front selfie
+                    if (frontSelfie && faceWeight > 0.10f && lum > 0.015f && lum < 0.55f) {
+                        const float hlProt = 1.0f - std::max(0.0f, std::min(1.0f, (lum - 0.24f) / 0.28f));
+                        const float blkProt = std::max(0.0f, std::min(1.0f, (lum - 0.012f) / 0.04f));
+                        const float refGain = std::exp2(0.10f * faceWeight * kp * hlProt * blkProt);
+                        r *= refGain;
+                        g *= refGain;
+                        b *= refGain;
+                        lum *= refGain;
+                    }
+
+                    // 2b. Silky dewy highlight roll-off on bright forehead/nose T-zone speculars
+                    if ((iphone || frontSelfie) && lum > 0.55f && faceWeight > 0.2f) {
+                        const float specStr = iphone ? 0.12f : 0.10f;
                         const float specT = std::min(1.0f, (lum - 0.55f) / 0.35f) * faceWeight * kp;
-                        const float softLum = 0.55f + (lum - 0.55f) * (1.0f - 0.12f * specT);
+                        const float softLum = 0.55f + (lum - 0.55f) * (1.0f - specStr * specT);
                         const float sRatio = softLum / std::max(1e-5f, lum);
                         r *= sRatio;
                         g *= sRatio;
@@ -1615,6 +1667,61 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
     }
 
     const bool keepOrigColor = (neutralColorOnly == JNI_TRUE);
+
+    // Semantic Auto White Balance (AWB) using SegFormer-Base neutral architectural surfaces
+    // (walls, buildings, concrete, ceilings, sidewalks with low saturation) — fixes indoor
+    // fluorescent green / tungsten yellow casts while preserving warm golden-hour sunsets!
+    float awbR = 1.0f, awbB = 1.0f;
+    if (!arcM.empty()) {
+        double neutR = 0.0, neutG = 0.0, neutB = 0.0, neutW = 0.0;
+        double skyR = 0.0, skyB = 0.0, skyW = 0.0;
+        const int stride = 4;
+        for (int y = 0; y < height; y += stride) {
+            const int my = std::min(maskH - 1, (y * maskH) / height);
+            const size_t mRow = static_cast<size_t>(my) * maskW;
+            const uint32_t* pRow = pixels.data() + static_cast<size_t>(y) * width;
+            for (int x = 0; x < width; x += stride) {
+                const int mx = std::min(maskW - 1, (x * maskW) / width);
+                const float wa = arcM[mRow + mx];
+                const float ws = skyM.empty() ? 0.0f : skyM[mRow + mx];
+                if (wa < 0.50f && ws < 0.50f) continue;
+                const uint32_t p = pRow[x];
+                const float r = srgbToLin[(p >> 16) & 0xFF];
+                const float g = srgbToLin[(p >> 8) & 0xFF];
+                const float b = srgbToLin[p & 0xFF];
+                const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                if (ws >= 0.50f && lum > 0.15f) {
+                    skyR += r * ws;
+                    skyB += b * ws;
+                    skyW += ws;
+                }
+                if (wa >= 0.50f && lum > 0.10f && lum < 0.80f) {
+                    const float mxC = std::max(r, std::max(g, b));
+                    const float mnC = std::min(r, std::min(g, b));
+                    const float sat = (mxC > 1e-4f) ? (mxC - mnC) / mxC : 0.0f;
+                    if (sat < 0.24f) {
+                        const float w = wa * (1.0f - sat / 0.24f);
+                        neutR += r * w;
+                        neutG += g * w;
+                        neutB += b * w;
+                        neutW += w;
+                    }
+                }
+            }
+        }
+        const double totalSamples = static_cast<double>((width / stride) * (height / stride));
+        const bool isWarmSunset = (skyW > totalSamples * 0.04) && (skyR / std::max(1e-5, skyB) > 1.32);
+        if (!isWarmSunset && neutW > totalSamples * 0.035 && neutR > 1e-4 && neutG > 1e-4 && neutB > 1e-4) {
+            const float rawR = static_cast<float>(neutG / neutR);
+            const float rawB = static_cast<float>(neutG / neutB);
+            const float strength = keepOrigColor ? 0.25f : 0.35f;
+            const float maxDelta = keepOrigColor ? 0.05f : 0.07f;
+            awbR = std::max(1.0f - maxDelta, std::min(1.0f + maxDelta, 1.0f + strength * (rawR - 1.0f)));
+            awbB = std::max(1.0f - maxDelta, std::min(1.0f + maxDelta, 1.0f + strength * (rawB - 1.0f)));
+        }
+    }
+    const bool applySemAwb = (std::fabs(awbR - 1.0f) > 0.004f || std::fabs(awbB - 1.0f) > 0.004f);
+
     const int numThreads = ultraraw::clampNumThreads(0);
     ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
         for (int y = yBegin; y < yEnd; ++y) {
@@ -1650,7 +1757,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
                 const float wEar = sampleM(earM);
                 const float wArc = sampleM(arcM);
                 const float wAni = sampleM(aniM);
-                if (wSky < 0.03f && wVeg < 0.03f && wWat < 0.03f
+                if (!applySemAwb && wSky < 0.03f && wVeg < 0.03f && wWat < 0.03f
                         && wEar < 0.03f && wArc < 0.03f && wAni < 0.03f) {
                     continue;
                 }
@@ -1659,6 +1766,14 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
                 float r = srgbToLin[(p >> 16) & 0xFF];
                 float g = srgbToLin[(p >> 8) & 0xFF];
                 float b = srgbToLin[p & 0xFF];
+                if (applySemAwb) {
+                    const float preL = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    r *= awbR;
+                    b *= awbB;
+                    const float postL = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                    const float lNorm = (preL > 1e-5f) ? (preL / postL) : 1.0f;
+                    r *= lNorm; g *= lNorm; b *= lNorm;
+                }
                 float lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
 
                 const float bxf = std::max(0.0f, std::min(static_cast<float>(bw - 1), (x + 0.5f) / BS - 0.5f));
@@ -1971,6 +2086,21 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuIntelli
                         const float k = eyeClar * catchBoost;
                         r *= k; g *= k; b *= k;
                         lum *= k;
+                    } else if (lum > 0.015f && lum < 0.36f) {
+                        // Subtle Under-Eye Soft Shadow Lift (+0.13 EV) directly below each eye crescent
+                        const float uLdx = (fx - lExPx) / (lErPx * 1.35f);
+                        const float uLdy = (fy - (lEyPx + lErPx * 1.15f)) / (lErPx * 0.65f);
+                        const float uRdx = (fx - rExPx) / (rErPx * 1.35f);
+                        const float uRdy = (fy - (rEyPx + rErPx * 1.15f)) / (rErPx * 0.65f);
+                        const float dUnder2 = std::min(uLdx * uLdx + uLdy * uLdy, uRdx * uRdx + uRdy * uRdy);
+                        if (dUnder2 < 1.0f) {
+                            const float uW = (1.0f - smoothstep(0.15f, 1.0f, dUnder2))
+                                           * smoothstep(0.015f, 0.06f, lum)
+                                           * (1.0f - smoothstep(0.18f, 0.36f, lum));
+                            const float uGain = std::exp2(0.13f * uW);
+                            r *= uGain; g *= uGain; b *= uGain;
+                            lum *= uGain;
+                        }
                     }
 
                     // Mouth / Lip & Teeth ellipse (iPhone color profile only; ZEISS preserves original colors)
@@ -2090,6 +2220,308 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeBuildUltraHdrGa
         env->SetByteArrayRegion(result, 0, static_cast<jsize>(G), reinterpret_cast<const jbyte*>(outBytes.data()));
     }
     return result;
+}
+
+JNIEXPORT void JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBokeh3D(
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jintArray argbPixelsArr,
+        jint width,
+        jint height,
+        jbyteArray depthMapArr,
+        jint depthW,
+        jint depthH,
+        jbyteArray subjectMaskArr,
+        jint maskW,
+        jint maskH,
+        jfloat bokehStrength) {
+    if (argbPixelsArr == nullptr || depthMapArr == nullptr
+            || width < 16 || height < 16 || depthW < 8 || depthH < 8 || bokehStrength <= 0.01f) {
+        return;
+    }
+    const size_t N = static_cast<size_t>(width) * height;
+    const size_t D = static_cast<size_t>(depthW) * depthH;
+    if (static_cast<size_t>(env->GetArrayLength(argbPixelsArr)) < N
+            || static_cast<size_t>(env->GetArrayLength(depthMapArr)) < D) {
+        return;
+    }
+
+    std::vector<uint32_t> pixels(N);
+    env->GetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(pixels.data()));
+
+    std::vector<uint8_t> rawDepth(D);
+    env->GetByteArrayRegion(depthMapArr, 0, static_cast<jsize>(D), reinterpret_cast<jbyte*>(rawDepth.data()));
+    std::vector<float> depthF(D);
+    for (size_t i = 0; i < D; ++i) depthF[i] = static_cast<float>(rawDepth[i]) * (1.0f / 255.0f);
+
+    std::vector<float> subjF;
+    bool hasSubj = false;
+    if (subjectMaskArr != nullptr && maskW > 1 && maskH > 1) {
+        const size_t M = static_cast<size_t>(maskW) * maskH;
+        if (static_cast<size_t>(env->GetArrayLength(subjectMaskArr)) >= M) {
+            std::vector<uint8_t> rawSubj(M);
+            env->GetByteArrayRegion(subjectMaskArr, 0, static_cast<jsize>(M), reinterpret_cast<jbyte*>(rawSubj.data()));
+            subjF.resize(M);
+            double sSum = 0.0;
+            for (size_t i = 0; i < M; ++i) {
+                subjF[i] = static_cast<float>(rawSubj[i]) * (1.0f / 255.0f);
+                sSum += subjF[i];
+            }
+            hasSubj = (sSum / static_cast<double>(M)) >= 0.015;
+        }
+    }
+
+    auto smoothstep = [](float e0, float e1, float x) -> float {
+        float t = std::max(0.0f, std::min(1.0f, (x - e0) / std::max(1e-5f, e1 - e0)));
+        return t * t * (3.0f - 2.0f * t);
+    };
+
+    // 1. Determine focal plane depth: weighted average depth of detected person/subject,
+    //    or central foreground plane if no person is present.
+    double focusSum = 0.0, focusW = 0.0;
+    if (hasSubj) {
+        for (int y = 0; y < depthH; ++y) {
+            const int my = std::min(maskH - 1, (y * maskH) / depthH);
+            for (int x = 0; x < depthW; ++x) {
+                const int mx = std::min(maskW - 1, (x * maskW) / depthW);
+                const float sp = subjF[static_cast<size_t>(my) * maskW + mx];
+                if (sp > 0.35f) {
+                    const float dv = depthF[static_cast<size_t>(y) * depthW + x];
+                    focusSum += static_cast<double>(dv) * sp;
+                    focusW += sp;
+                }
+            }
+        }
+    }
+    float focusDepth = 0.72f;
+    if (focusW > 10.0) {
+        focusDepth = static_cast<float>(focusSum / focusW);
+    } else {
+        // Central 40% foreground peak depth
+        std::vector<float> centerD;
+        centerD.reserve(D / 4);
+        for (int y = depthH * 3 / 10; y < depthH * 7 / 10; ++y) {
+            for (int x = depthW * 3 / 10; x < depthW * 7 / 10; ++x) {
+                centerD.push_back(depthF[static_cast<size_t>(y) * depthW + x]);
+            }
+        }
+        if (!centerD.empty()) {
+            size_t p85 = (centerD.size() * 85) / 100;
+            std::nth_element(centerD.begin(), centerD.begin() + p85, centerD.end());
+            focusDepth = centerD[p85];
+        }
+    }
+
+    // 2. Build half-resolution linear RGB + CoC (Circle of Confusion) buffer for fast optical disc bokeh
+    const int hw = width / 2;
+    const int hh = height / 2;
+    const size_t HN = static_cast<size_t>(hw) * hh;
+
+    float srgbToLin[256];
+    for (int i = 0; i < 256; ++i) {
+        float c = static_cast<float>(i) / 255.0f;
+        srgbToLin[i] = (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    }
+
+    std::vector<float> linR(HN), linG(HN), linB(HN), cocMap(HN), guideP(HN);
+    const int numThreads = ultraraw::clampNumThreads(0);
+    ultraraw::parallelFor(0, hh, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const uint32_t* r0 = pixels.data() + static_cast<size_t>(y * 2) * width;
+            const uint32_t* r1 = pixels.data() + static_cast<size_t>(std::min(height - 1, y * 2 + 1)) * width;
+            // Bilinear coordinates for smooth, block-free depth & subject mask sampling
+            const float dyf = std::max(0.0f, std::min(static_cast<float>(depthH - 1), (y + 0.5f) * depthH / static_cast<float>(hh) - 0.5f));
+            const int dy0 = static_cast<int>(dyf), dy1 = std::min(depthH - 1, dy0 + 1);
+            const float dty = dyf - dy0;
+            const size_t dRow0 = static_cast<size_t>(dy0) * depthW;
+            const size_t dRow1 = static_cast<size_t>(dy1) * depthW;
+
+            float mty = 0.0f;
+            size_t mRow0 = 0, mRow1 = 0;
+            if (hasSubj) {
+                const float myf = std::max(0.0f, std::min(static_cast<float>(maskH - 1), (y + 0.5f) * maskH / static_cast<float>(hh) - 0.5f));
+                const int my0 = static_cast<int>(myf), my1 = std::min(maskH - 1, my0 + 1);
+                mty = myf - my0;
+                mRow0 = static_cast<size_t>(my0) * maskW;
+                mRow1 = static_cast<size_t>(my1) * maskW;
+            }
+            const size_t hRow = static_cast<size_t>(y) * hw;
+            for (int x = 0; x < hw; ++x) {
+                const int x0 = x * 2, x1 = std::min(width - 1, x0 + 1);
+                const uint32_t p00 = r0[x0], p01 = r0[x1], p10 = r1[x0], p11 = r1[x1];
+                const float lr = 0.25f * (srgbToLin[(p00 >> 16) & 0xFF] + srgbToLin[(p01 >> 16) & 0xFF]
+                                        + srgbToLin[(p10 >> 16) & 0xFF] + srgbToLin[(p11 >> 16) & 0xFF]);
+                const float lg = 0.25f * (srgbToLin[(p00 >> 8) & 0xFF] + srgbToLin[(p01 >> 8) & 0xFF]
+                                        + srgbToLin[(p10 >> 8) & 0xFF] + srgbToLin[(p11 >> 8) & 0xFF]);
+                const float lb = 0.25f * (srgbToLin[p00 & 0xFF] + srgbToLin[p01 & 0xFF]
+                                        + srgbToLin[p10 & 0xFF] + srgbToLin[p11 & 0xFF]);
+                linR[hRow + x] = lr;
+                linG[hRow + x] = lg;
+                linB[hRow + x] = lb;
+                guideP[hRow + x] = std::sqrt(std::max(0.0f, 0.2126f * lr + 0.7152f * lg + 0.0722f * lb));
+
+                const float dxf = std::max(0.0f, std::min(static_cast<float>(depthW - 1), (x + 0.5f) * depthW / static_cast<float>(hw) - 0.5f));
+                const int dx0 = static_cast<int>(dxf), dx1 = std::min(depthW - 1, dx0 + 1);
+                const float dtx = dxf - dx0;
+                const float dv = (depthF[dRow0 + dx0] * (1.0f - dtx) + depthF[dRow0 + dx1] * dtx) * (1.0f - dty)
+                               + (depthF[dRow1 + dx0] * (1.0f - dtx) + depthF[dRow1 + dx1] * dtx) * dty;
+                float sp = 0.0f;
+                if (hasSubj) {
+                    const float mxf = std::max(0.0f, std::min(static_cast<float>(maskW - 1), (x + 0.5f) * maskW / static_cast<float>(hw) - 0.5f));
+                    const int mx0 = static_cast<int>(mxf), mx1 = std::min(maskW - 1, mx0 + 1);
+                    const float mtx = mxf - mx0;
+                    sp = (subjF[mRow0 + mx0] * (1.0f - mtx) + subjF[mRow0 + mx1] * mtx) * (1.0f - mty)
+                       + (subjF[mRow1 + mx0] * (1.0f - mtx) + subjF[mRow1 + mx1] * mtx) * mty;
+                }
+                // Background depth-graduated CoC + gentle foreground-in-front-of-subject blur
+                float bgCoc = smoothstep(0.07f, 0.56f, focusDepth - dv);
+                float fgCoc = 0.55f * smoothstep(0.18f, 0.52f, dv - focusDepth);
+                float coc = std::max(bgCoc, fgCoc);
+                // Hair & subject protection: keep sharp subject 100% crisp
+                if (hasSubj) {
+                    coc *= (1.0f - smoothstep(0.22f, 0.68f, sp));
+                }
+                cocMap[hRow + x] = coc;
+            }
+        }
+    });
+
+    // 2b. Edge-Aware Joint-Bilateral CoC Refinement guided by high-res photo luminance:
+    // Snaps the bokeh mask cleanly onto fine hair strands & glasses edges (zero blocky squares!)
+    {
+        std::vector<float> cocRefined(HN);
+        const float inv2SigmaR2 = 1.0f / (2.0f * 0.055f * 0.055f);
+        static constexpr float kSp[5] = {0.368f, 0.779f, 1.0f, 0.779f, 0.368f};
+        ultraraw::parallelFor(0, hh, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const size_t row = static_cast<size_t>(y) * hw;
+                for (int x = 0; x < hw; ++x) {
+                    const float c0 = cocMap[row + x];
+                    // Only refine near transition boundaries for maximum speed
+                    if (c0 <= 0.005f || c0 >= 0.995f) {
+                        cocRefined[row + x] = c0;
+                        continue;
+                    }
+                    const float g0 = guideP[row + x];
+                    float wSum = 0.0f, vSum = 0.0f;
+                    for (int dy = -2; dy <= 2; ++dy) {
+                        const int sy = std::max(0, std::min(hh - 1, y + dy * 3));
+                        const size_t sRow = static_cast<size_t>(sy) * hw;
+                        const float wy = kSp[dy + 2];
+                        for (int dx = -2; dx <= 2; ++dx) {
+                            const int sx = std::max(0, std::min(hw - 1, x + dx * 3));
+                            const float diff = guideP[sRow + sx] - g0;
+                            const float w = wy * kSp[dx + 2] * std::exp(-diff * diff * inv2SigmaR2);
+                            wSum += w;
+                            vSum += w * cocMap[sRow + sx];
+                        }
+                    }
+                    cocRefined[row + x] = (wSum > 1e-5f) ? (vSum / wSum) : c0;
+                }
+            }
+        });
+        cocMap.swap(cocRefined);
+    }
+
+    // 3. 24-tap Vogel Golden-Angle Circular Optical Disc Bokeh with foreground occlusion guard & specular bloom
+    constexpr int kTaps = 24;
+    float tapDx[kTaps], tapDy[kTaps];
+    constexpr float kGoldenAngle = 2.39996323f;
+    for (int i = 0; i < kTaps; ++i) {
+        const float r = std::sqrt((static_cast<float>(i) + 0.5f) / static_cast<float>(kTaps));
+        const float a = static_cast<float>(i) * kGoldenAngle;
+        tapDx[i] = r * std::cos(a);
+        tapDy[i] = r * std::sin(a);
+    }
+
+    const float maxRadius = std::max(6.0f, std::min(22.0f, static_cast<float>(std::min(hw, hh)) * 0.0115f * bokehStrength));
+    std::vector<float> bokehR(HN), bokehG(HN), bokehB(HN);
+
+    ultraraw::parallelFor(0, hh, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const size_t row = static_cast<size_t>(y) * hw;
+            for (int x = 0; x < hw; ++x) {
+                const float c = cocMap[row + x];
+                if (c < 0.04f) {
+                    bokehR[row + x] = linR[row + x];
+                    bokehG[row + x] = linG[row + x];
+                    bokehB[row + x] = linB[row + x];
+                    continue;
+                }
+                const float rad = maxRadius * c;
+                float sumR = linR[row + x], sumG = linG[row + x], sumB = linB[row + x];
+                float wSum = 1.0f;
+                for (int t = 0; t < kTaps; ++t) {
+                    const int sx = std::max(0, std::min(hw - 1, static_cast<int>(std::lround(x + tapDx[t] * rad))));
+                    const int sy = std::max(0, std::min(hh - 1, static_cast<int>(std::lround(y + tapDy[t] * rad))));
+                    const size_t si = static_cast<size_t>(sy) * hw + sx;
+                    const float nc = cocMap[si];
+                    // Reject sharp foreground taps so subject hair/shoulders NEVER bleed halo into blurred background
+                    const float occW = smoothstep(0.08f, 0.30f, nc);
+                    if (occW < 0.02f) continue;
+                    const float nr = linR[si], ng = linG[si], nb = linB[si];
+                    const float nLum = 0.2126f * nr + 0.7152f * ng + 0.0722f * nb;
+                    // Creamy optical bokeh orb bloom on bright background highlights
+                    const float specW = 1.0f + 0.85f * smoothstep(0.58f, 0.94f, nLum);
+                    const float w = occW * specW;
+                    sumR += nr * w;
+                    sumG += ng * w;
+                    sumB += nb * w;
+                    wSum += w;
+                }
+                const float invW = 1.0f / std::max(1e-5f, wSum);
+                bokehR[row + x] = sumR * invW;
+                bokehG[row + x] = sumG * invW;
+                bokehB[row + x] = sumB * invW;
+            }
+        }
+    });
+
+    // 4. Composite full-res sharp foreground with smooth bilinear-upsampled 3D optical bokeh background
+    ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+        auto toSrgb8 = [](float v) -> uint32_t {
+            float c = std::max(0.0f, std::min(1.0f, v));
+            float s = (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
+            return static_cast<uint32_t>(std::max(0, std::min(255, static_cast<int>(s * 255.0f + 0.5f))));
+        };
+        for (int y = yBegin; y < yEnd; ++y) {
+            uint32_t* pRow = pixels.data() + static_cast<size_t>(y) * width;
+            const float hyf = std::max(0.0f, std::min(static_cast<float>(hh - 1), (y + 0.5f) * 0.5f - 0.5f));
+            const int hy0 = static_cast<int>(hyf), hy1 = std::min(hh - 1, hy0 + 1);
+            const float hty = hyf - hy0;
+            const size_t hRow0 = static_cast<size_t>(hy0) * hw;
+            const size_t hRow1 = static_cast<size_t>(hy1) * hw;
+            for (int x = 0; x < width; ++x) {
+                const float hxf = std::max(0.0f, std::min(static_cast<float>(hw - 1), (x + 0.5f) * 0.5f - 0.5f));
+                const int hx0 = static_cast<int>(hxf), hx1 = std::min(hw - 1, hx0 + 1);
+                const float htx = hxf - hx0;
+                const float c = (cocMap[hRow0 + hx0] * (1.0f - htx) + cocMap[hRow0 + hx1] * htx) * (1.0f - hty)
+                              + (cocMap[hRow1 + hx0] * (1.0f - htx) + cocMap[hRow1 + hx1] * htx) * hty;
+                if (c < 0.03f) continue;
+
+                const float blend = smoothstep(0.03f, 0.22f, c);
+                const float br = (bokehR[hRow0 + hx0] * (1.0f - htx) + bokehR[hRow0 + hx1] * htx) * (1.0f - hty)
+                               + (bokehR[hRow1 + hx0] * (1.0f - htx) + bokehR[hRow1 + hx1] * htx) * hty;
+                const float bg = (bokehG[hRow0 + hx0] * (1.0f - htx) + bokehG[hRow0 + hx1] * htx) * (1.0f - hty)
+                               + (bokehG[hRow1 + hx0] * (1.0f - htx) + bokehG[hRow1 + hx1] * htx) * hty;
+                const float bb = (bokehB[hRow0 + hx0] * (1.0f - htx) + bokehB[hRow0 + hx1] * htx) * (1.0f - hty)
+                               + (bokehB[hRow1 + hx0] * (1.0f - htx) + bokehB[hRow1 + hx1] * htx) * hty;
+
+                const uint32_t p = pRow[x];
+                const float r = srgbToLin[(p >> 16) & 0xFF];
+                const float g = srgbToLin[(p >> 8) & 0xFF];
+                const float b = srgbToLin[p & 0xFF];
+
+                const float outR = r + blend * (br - r);
+                const float outG = g + blend * (bg - g);
+                const float outB = b + blend * (bb - b);
+                pRow[x] = (p & 0xFF000000u) | (toSrgb8(outR) << 16) | (toSrgb8(outG) << 8) | toSrgb8(outB);
+            }
+        }
+    });
+
+    env->SetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(pixels.data()));
 }
 
 JNIEXPORT void JNICALL

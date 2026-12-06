@@ -831,6 +831,7 @@
     <string name="settings_ios_camera">Camera</string>
     <string name="settings_ios_shutter_sound">Shutter Sound</string>
     <string name="settings_ios_face_detection">Face Detection</string>
+    <string name="settings_ios_portrait_bokeh">Portrait Bokeh 3D</string>
     <string name="settings_ios_volume_buttons">Volume Buttons</string>
     <string name="settings_ios_mirror_front">Mirror Front Camera</string>
     <string name="settings_ios_location">Save Location</string>

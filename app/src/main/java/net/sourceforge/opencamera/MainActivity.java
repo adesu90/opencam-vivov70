@@ -1368,7 +1368,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                 String new_folder;
                 if (res.alt == null) {
                     // no alternative, fall back to default
-                    new_folder = "OpenCamera";
+                    new_folder = "Camera";
                 } else {
                     // replace with the alternative
                     if (MyDebug.LOG)
@@ -7032,7 +7032,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         editText.setHint(getResources().getString(R.string.preference_save_location));
         editText.setInputType(InputType.TYPE_CLASS_TEXT);
         SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
-        editText.setText(sharedPreferences.getString(PreferenceKeys.SaveLocationPreferenceKey, "OpenCamera"));
+        editText.setText(sharedPreferences.getString(PreferenceKeys.SaveLocationPreferenceKey, "Camera"));
         InputFilter filter = new InputFilter() {
             // whilst Android seems to allow any characters on internal memory, SD cards are
             // typically formatted with FAT32
