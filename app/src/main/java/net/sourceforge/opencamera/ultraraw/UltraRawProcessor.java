@@ -198,7 +198,8 @@ public final class UltraRawProcessor {
      */
     public static boolean applyNpuSceneRefinement(
             Bitmap bitmap,
-            NpuSceneMasker.SceneMasks masks) {
+            NpuSceneMasker.SceneMasks masks,
+            boolean neutralColorOnly) {
         if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()
                 || masks == null || !masks.hasAnySceneContent()) {
             return false;
@@ -211,20 +212,23 @@ public final class UltraRawProcessor {
                 pixels, w, h,
                 masks.skyMask, masks.vegMask, masks.waterMask,
                 masks.earthMask, masks.archMask, masks.animalMask,
-                masks.width, masks.height);
+                masks.width, masks.height,
+                neutralColorOnly);
         bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
         return true;
     }
 
     /**
-     * Applies iPhone 16 NPU Intelligence refinements: Scene Classifier (Food/Flower/Sunset/Night),
-     * 478-point Face Landmarker (Eye/Iris catchlight & clarity, natural Lips & Teeth), and MiDaS 3D Depth.
+     * Applies NPU Intelligence refinements: Scene Classifier, 478-pt Face Landmarker (Eye/Iris
+     * catchlight & clarity), and MiDaS 3D Depth. When neutralColorOnly=true (ZEISS mode),
+     * skips color/tint shifts so authentic ZEISS color science is 100% preserved.
      */
     public static boolean applyNpuIntelligenceRefinement(
             Bitmap bitmap,
             NpuIphoneIntelligence.SceneContext scene,
             NpuIphoneIntelligence.FaceFeatures face,
-            NpuIphoneIntelligence.DepthResult depth) {
+            NpuIphoneIntelligence.DepthResult depth,
+            boolean neutralColorOnly) {
         if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()) {
             return false;
         }
@@ -251,7 +255,8 @@ public final class UltraRawProcessor {
                 face != null ? face.mouthY1 : 0f,
                 depth != null ? depth.depthMap : null,
                 depth != null ? depth.width : 0,
-                depth != null ? depth.height : 0);
+                depth != null ? depth.height : 0,
+                neutralColorOnly);
         bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
         return true;
     }
@@ -320,7 +325,7 @@ public final class UltraRawProcessor {
             int[] argbPixels, int width, int height,
             byte[] skyMask, byte[] vegMask, byte[] waterMask,
             byte[] earthMask, byte[] archMask, byte[] animalMask,
-            int maskW, int maskH);
+            int maskW, int maskH, boolean neutralColorOnly);
     private static native void nativeApplyNpuIntelligenceRefinement(
             int[] argbPixels, int width, int height,
             float foodScore, float flowerScore, float sunsetScore, float nightScore,
@@ -328,7 +333,8 @@ public final class UltraRawProcessor {
             float lEx, float lEy, float lEr,
             float rEx, float rEy, float rEr,
             float mX0, float mY0, float mX1, float mY1,
-            byte[] depthMap, int depthW, int depthH);
+            byte[] depthMap, int depthW, int depthH,
+            boolean neutralColorOnly);
     private static native byte[] nativeBuildUltraHdrGainMap(
             int[] argbPixels, int width, int height, int gw, int gh);
     private static native void nativeReleaseBatch(long handle);

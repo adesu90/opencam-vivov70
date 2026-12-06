@@ -37,27 +37,28 @@ import java.util.Arrays;
  */
 public final class NpuSceneMasker {
     private static final String TAG = "NpuSceneMasker";
-    private static final String ADE20K_ASSET = "models/deeplabv3_mnv2_ade20k_uint8.tflite";
-    private static final String VOC_ASSET = "models/deeplab_v3_voc.tflite";
+    private static final String ADE20K_ASSET = "models/segformer_base_float.tflite";
+    private static final String VOC_ASSET = "models/fcn_resnet50_float.tflite";
     public static final int MASK_SIZE = 256;
 
-    // MLPerf Mobile ADE20K 32-class IDs (top-31 frequent ADE20K classes, 1-indexed; 0 = unlabeled)
-    private static final int ADE_WALL       = 1;
-    private static final int ADE_BUILDING   = 2;
-    private static final int ADE_SKY        = 3;
-    private static final int ADE_TREE       = 5;
-    private static final int ADE_ROAD       = 7;
-    private static final int ADE_GRASS      = 10;
-    private static final int ADE_SIDEWALK   = 12;
-    private static final int ADE_EARTH      = 14;
-    private static final int ADE_MOUNTAIN   = 17;
-    private static final int ADE_PLANT      = 18;
-    private static final int ADE_WATER      = 22;
-    private static final int ADE_HOUSE      = 26;
-    private static final int ADE_SEA        = 27;
-    private static final int ADE_FIELD      = 30;
+    // Standard 0-indexed ADE20K 150-class IDs (used by Qualcomm AI Hub SegFormer-Base ADE20K)
+    private static boolean isAdeSky(int c) {
+        return c == 2; // sky
+    }
+    private static boolean isAdeVeg(int c) {
+        return c == 4 || c == 9 || c == 17 || c == 29 || c == 66 || c == 72; // tree, grass, plant, field, flower, palm
+    }
+    private static boolean isAdeWater(int c) {
+        return c == 21 || c == 26 || c == 60 || c == 109 || c == 113 || c == 128; // water, sea, river, pool, waterfall, lake
+    }
+    private static boolean isAdeEarth(int c) {
+        return c == 13 || c == 16 || c == 34 || c == 46 || c == 68 || c == 94; // earth, mountain, rock, sand, hill, land
+    }
+    private static boolean isAdeArch(int c) {
+        return c == 0 || c == 1 || c == 6 || c == 11 || c == 25 || c == 48 || c == 61; // wall, building, road, sidewalk, house, skyscraper, bridge
+    }
 
-    // PASCAL VOC 21-class animal/pet IDs
+    // PASCAL VOC 21-class animal/pet IDs (used by Qualcomm AI Hub FCN-ResNet50)
     private static final int[] VOC_ANIMAL_CLASSES = {3, 8, 10, 12, 13, 17};
 
     public static final class SceneMasks {
@@ -170,7 +171,7 @@ public final class NpuSceneMasker {
         return interp;
     }
 
-    private static void ensureInitialized(Context context) {
+    private static void ensureInitialized(Context context, boolean needVoc) {
         Context appCtx = context.getApplicationContext();
         if (!adeInitAttempted) {
             adeInitAttempted = true;
@@ -187,7 +188,7 @@ public final class NpuSceneMasker {
                 Log.e(TAG, "Failed to init ADE20K interpreter: " + e.getMessage());
             }
         }
-        if (!vocInitAttempted) {
+        if (needVoc && !vocInitAttempted) {
             vocInitAttempted = true;
             try {
                 MappedByteBuffer buf = loadModelFile(appCtx, VOC_ASSET);
@@ -205,12 +206,20 @@ public final class NpuSceneMasker {
     }
 
     public static SceneMasks analyze(Context context, Bitmap sourceBitmap) {
+        return analyze(context, sourceBitmap, true);
+    }
+
+    /**
+     * Runs SegFormer-Base ADE20K always, and runs heavy FCN-ResNet50 (126 MB) ONLY when
+     * {@code runAnimalModel} is true (e.g. when ConvNeXt-Base detects an animal in the frame).
+     */
+    public static SceneMasks analyze(Context context, Bitmap sourceBitmap, boolean runAnimalModel) {
         if (context == null || sourceBitmap == null || sourceBitmap.isRecycled()) {
             return null;
         }
         synchronized (LOCK) {
-            ensureInitialized(context);
-            if (adeInterpreter == null && vocInterpreter == null) {
+            ensureInitialized(context, runAnimalModel);
+            if (adeInterpreter == null && (!runAnimalModel || vocInterpreter == null)) {
                 return null;
             }
             final long t0 = System.nanoTime();
@@ -249,12 +258,14 @@ public final class NpuSceneMasker {
                             inBuf.put((byte) (p & 0xFF));
                         }
                     } else {
+                        // Qualcomm AI Hub SegFormer-Base expects RGB float32 in [0.0, 1.0]
                         inBuf = ByteBuffer.allocateDirect(inW * inH * 3 * 4);
                         inBuf.order(ByteOrder.nativeOrder());
+                        final float inv255 = 1.0f / 255.0f;
                         for (int p : px) {
-                            inBuf.putFloat((((p >> 16) & 0xFF) - 127.5f) / 127.5f);
-                            inBuf.putFloat((((p >> 8) & 0xFF) - 127.5f) / 127.5f);
-                            inBuf.putFloat(((p & 0xFF) - 127.5f) / 127.5f);
+                            inBuf.putFloat(((p >> 16) & 0xFF) * inv255);
+                            inBuf.putFloat(((p >> 8) & 0xFF) * inv255);
+                            inBuf.putFloat((p & 0xFF) * inv255);
                         }
                     }
                     inBuf.rewind();
@@ -314,16 +325,15 @@ public final class NpuSceneMasker {
                                     int sx = Math.min(outW - 1, sx0 + dx);
                                     int cls = clsMap[rowOff + sx];
                                     tot++;
-                                    if (cls == ADE_SKY) {
+                                    if (isAdeSky(cls)) {
                                         skyC++;
-                                    } else if (cls == ADE_TREE || cls == ADE_GRASS || cls == ADE_PLANT || cls == ADE_FIELD) {
+                                    } else if (isAdeVeg(cls)) {
                                         vegC++;
-                                    } else if (cls == ADE_WATER || cls == ADE_SEA) {
+                                    } else if (isAdeWater(cls)) {
                                         watC++;
-                                    } else if (cls == ADE_MOUNTAIN || cls == ADE_EARTH) {
+                                    } else if (isAdeEarth(cls)) {
                                         earC++;
-                                    } else if (cls == ADE_WALL || cls == ADE_BUILDING || cls == ADE_ROAD
-                                            || cls == ADE_SIDEWALK || cls == ADE_HOUSE) {
+                                    } else if (isAdeArch(cls)) {
                                         arcC++;
                                     }
                                 }
@@ -354,77 +364,84 @@ public final class NpuSceneMasker {
                 }
             }
 
-            // 2. Run PASCAL VOC segmentation for Animals / Pets (bird, cat, cow, dog, horse, sheep)
-            if (vocInterpreter != null) {
+            // 2. Run Qualcomm AI Hub FCN-ResNet50 (PASCAL VOC 21-class) ONLY when animal scan triggers
+            if (runAnimalModel && vocInterpreter != null) {
                 Bitmap scaled = null;
                 try {
                     Tensor inTensor = vocInterpreter.getInputTensor(0);
                     Tensor outTensor = vocInterpreter.getOutputTensor(0);
-                    int[] inShape = inTensor.shape(); // [1, 257, 257, 3]
+                    int[] inShape = inTensor.shape(); // [1, 520, 520, 3]
                     int inH = inShape[1];
                     int inW = inShape[2];
                     scaled = Bitmap.createScaledBitmap(sourceBitmap, inW, inH, true);
                     int[] px = new int[inW * inH];
                     scaled.getPixels(px, 0, inW, 0, 0, inW, inH);
 
+                    // Qualcomm AI Hub FCN-ResNet50 expects RGB float32 in [0.0, 1.0]
                     ByteBuffer inBuf = ByteBuffer.allocateDirect(inW * inH * 3 * 4);
                     inBuf.order(ByteOrder.nativeOrder());
+                    final float inv255 = 1.0f / 255.0f;
                     for (int p : px) {
-                        inBuf.putFloat((((p >> 16) & 0xFF) - 127.5f) / 127.5f);
-                        inBuf.putFloat((((p >> 8) & 0xFF) - 127.5f) / 127.5f);
-                        inBuf.putFloat(((p & 0xFF) - 127.5f) / 127.5f);
+                        inBuf.putFloat(((p >> 16) & 0xFF) * inv255);
+                        inBuf.putFloat(((p >> 8) & 0xFF) * inv255);
+                        inBuf.putFloat((p & 0xFF) * inv255);
                     }
                     inBuf.rewind();
 
-                    int[] outShape = outTensor.shape(); // [1, 257, 257, 21]
+                    int[] outShape = outTensor.shape(); // [1, 520, 520] UINT8 or [1, H, W, 21] FLOAT32
+                    DataType outType = outTensor.dataType();
                     int outH = outShape[1];
                     int outW = outShape[2];
-                    int outC = outShape[3];
-                    ByteBuffer outBuf = ByteBuffer.allocateDirect(outH * outW * outC * 4);
+                    int outC = (outShape.length >= 4) ? outShape[3] : 1;
+                    int elemBytes = (outType == DataType.FLOAT32 || outType == DataType.INT32) ? 4
+                            : (outType == DataType.INT64 ? 8 : 1);
+                    ByteBuffer outBuf = ByteBuffer.allocateDirect(outH * outW * outC * elemBytes);
                     outBuf.order(ByteOrder.nativeOrder());
                     vocInterpreter.run(inBuf, outBuf);
                     outBuf.rewind();
 
-                    float[] logits = new float[outH * outW * outC];
-                    outBuf.asFloatBuffer().get(logits);
-
-                    for (int y = 0; y < MASK_SIZE; y++) {
-                        int sy = Math.min(outH - 1, (y * outH) / MASK_SIZE);
-                        for (int x = 0; x < MASK_SIZE; x++) {
-                            int sx = Math.min(outW - 1, (x * outW) / MASK_SIZE);
-                            int base = (sy * outW + sx) * outC;
-                            float maxL = logits[base];
+                    int[] vocCls = new int[outH * outW];
+                    if (outC == 1) {
+                        if (outType == DataType.UINT8) {
+                            for (int i = 0; i < vocCls.length; i++) vocCls[i] = outBuf.get() & 0xFF;
+                        } else if (outType == DataType.INT32) {
+                            for (int i = 0; i < vocCls.length; i++) vocCls[i] = outBuf.getInt();
+                        } else if (outType == DataType.INT64) {
+                            for (int i = 0; i < vocCls.length; i++) vocCls[i] = (int) outBuf.getLong();
+                        }
+                    } else {
+                        for (int i = 0; i < vocCls.length; i++) {
                             int bestC = 0;
-                            for (int c = 1; c < outC; c++) {
-                                float v = logits[base + c];
-                                if (v > maxL) {
-                                    maxL = v;
-                                    bestC = c;
-                                }
+                            float bestV = -1e30f;
+                            for (int c = 0; c < outC; c++) {
+                                float v = (outType == DataType.FLOAT32) ? outBuf.getFloat() : (outBuf.get() & 0xFF);
+                                if (v > bestV) { bestV = v; bestC = c; }
                             }
-                            boolean isAnimal = false;
-                            for (int ac : VOC_ANIMAL_CLASSES) {
-                                if (bestC == ac) {
-                                    isAnimal = true;
-                                    break;
-                                }
-                            }
-                            float prob = 0.0f;
-                            if (isAnimal) {
-                                float sumExp = 0.0f;
-                                float animExp = 0.0f;
-                                for (int c = 0; c < outC; c++) {
-                                    float e = (float) Math.exp(logits[base + c] - maxL);
-                                    sumExp += e;
+                            vocCls[i] = bestC;
+                        }
+                    }
+
+                    // Anti-aliased downsample [520x520] -> [256x256]
+                    float vScaleX = (float) outW / MASK_SIZE;
+                    float vScaleY = (float) outH / MASK_SIZE;
+                    int vBlockX = Math.max(1, Math.round(vScaleX));
+                    int vBlockY = Math.max(1, Math.round(vScaleY));
+                    for (int y = 0; y < MASK_SIZE; y++) {
+                        int sy0 = Math.min(outH - 1, (int) (y * vScaleY));
+                        for (int x = 0; x < MASK_SIZE; x++) {
+                            int sx0 = Math.min(outW - 1, (int) (x * vScaleX));
+                            int animC = 0, tot = 0;
+                            for (int dy = 0; dy < vBlockY; dy++) {
+                                int rowOff = Math.min(outH - 1, sy0 + dy) * outW;
+                                for (int dx = 0; dx < vBlockX; dx++) {
+                                    int cls = vocCls[rowOff + Math.min(outW - 1, sx0 + dx)];
+                                    tot++;
                                     for (int ac : VOC_ANIMAL_CLASSES) {
-                                        if (c == ac) {
-                                            animExp += e;
-                                            break;
-                                        }
+                                        if (cls == ac) { animC++; break; }
                                     }
                                 }
-                                prob = Math.max(0f, Math.min(1f, animExp / Math.max(1e-6f, sumExp)));
                             }
+                            float prob = (float) animC / Math.max(1, tot);
                             int idx = y * MASK_SIZE + x;
                             animalMask[idx] = (byte) Math.round(prob * 255f);
                             animalSum += prob;
@@ -438,13 +455,126 @@ public final class NpuSceneMasker {
             }
 
             double inferMs = (System.nanoTime() - t0) / 1_000_000.0;
-            String delStr = adeDelegateName + "/" + vocDelegateName;
+            String delStr = adeDelegateName + "/" + (runAnimalModel ? vocDelegateName : "SKIP");
             return new SceneMasks(
                     MASK_SIZE, MASK_SIZE,
                     skyMask, vegMask, waterMask, earthMask, archMask, animalMask,
                     (float) (skySum / M), (float) (vegSum / M), (float) (waterSum / M),
                     (float) (earthSum / M), (float) (archSum / M), (float) (animalSum / M),
                     inferMs, delStr);
+        }
+    }
+
+    /**
+     * Runs FCN-ResNet50 on-demand when an animal is detected after SegFormer-Base has already finished,
+     * returning a new SceneMasks with the populated animalMask.
+     */
+    public static SceneMasks populateAnimalMask(Context context, Bitmap sourceBitmap, SceneMasks existing) {
+        if (context == null || sourceBitmap == null || sourceBitmap.isRecycled() || existing == null) {
+            return existing;
+        }
+        synchronized (LOCK) {
+            ensureInitialized(context, true);
+            if (vocInterpreter == null) {
+                return existing;
+            }
+            final long t0 = System.nanoTime();
+            final int M = MASK_SIZE * MASK_SIZE;
+            byte[] animalMask = new byte[M];
+            double animalSum = 0;
+            Bitmap scaled = null;
+            try {
+                Tensor inTensor = vocInterpreter.getInputTensor(0);
+                Tensor outTensor = vocInterpreter.getOutputTensor(0);
+                int[] inShape = inTensor.shape();
+                int inH = inShape[1];
+                int inW = inShape[2];
+                scaled = Bitmap.createScaledBitmap(sourceBitmap, inW, inH, true);
+                int[] px = new int[inW * inH];
+                scaled.getPixels(px, 0, inW, 0, 0, inW, inH);
+
+                ByteBuffer inBuf = ByteBuffer.allocateDirect(inW * inH * 3 * 4);
+                inBuf.order(ByteOrder.nativeOrder());
+                final float inv255 = 1.0f / 255.0f;
+                for (int p : px) {
+                    inBuf.putFloat(((p >> 16) & 0xFF) * inv255);
+                    inBuf.putFloat(((p >> 8) & 0xFF) * inv255);
+                    inBuf.putFloat((p & 0xFF) * inv255);
+                }
+                inBuf.rewind();
+
+                int[] outShape = outTensor.shape();
+                DataType outType = outTensor.dataType();
+                int outH = outShape[1];
+                int outW = outShape[2];
+                int outC = (outShape.length >= 4) ? outShape[3] : 1;
+                int elemBytes = (outType == DataType.FLOAT32 || outType == DataType.INT32) ? 4
+                        : (outType == DataType.INT64 ? 8 : 1);
+                ByteBuffer outBuf = ByteBuffer.allocateDirect(outH * outW * outC * elemBytes);
+                outBuf.order(ByteOrder.nativeOrder());
+                vocInterpreter.run(inBuf, outBuf);
+                outBuf.rewind();
+
+                int[] vocCls = new int[outH * outW];
+                if (outC == 1) {
+                    if (outType == DataType.UINT8) {
+                        for (int i = 0; i < vocCls.length; i++) vocCls[i] = outBuf.get() & 0xFF;
+                    } else if (outType == DataType.INT32) {
+                        for (int i = 0; i < vocCls.length; i++) vocCls[i] = outBuf.getInt();
+                    } else if (outType == DataType.INT64) {
+                        for (int i = 0; i < vocCls.length; i++) vocCls[i] = (int) outBuf.getLong();
+                    }
+                } else {
+                    for (int i = 0; i < vocCls.length; i++) {
+                        int bestC = 0;
+                        float bestV = -1e30f;
+                        for (int c = 0; c < outC; c++) {
+                            float v = (outType == DataType.FLOAT32) ? outBuf.getFloat() : (outBuf.get() & 0xFF);
+                            if (v > bestV) { bestV = v; bestC = c; }
+                        }
+                        vocCls[i] = bestC;
+                    }
+                }
+
+                float vScaleX = (float) outW / MASK_SIZE;
+                float vScaleY = (float) outH / MASK_SIZE;
+                int vBlockX = Math.max(1, Math.round(vScaleX));
+                int vBlockY = Math.max(1, Math.round(vScaleY));
+                for (int y = 0; y < MASK_SIZE; y++) {
+                    int sy0 = Math.min(outH - 1, (int) (y * vScaleY));
+                    for (int x = 0; x < MASK_SIZE; x++) {
+                        int sx0 = Math.min(outW - 1, (int) (x * vScaleX));
+                        int animC = 0, tot = 0;
+                        for (int dy = 0; dy < vBlockY; dy++) {
+                            int rowOff = Math.min(outH - 1, sy0 + dy) * outW;
+                            for (int dx = 0; dx < vBlockX; dx++) {
+                                int cls = vocCls[rowOff + Math.min(outW - 1, sx0 + dx)];
+                                tot++;
+                                for (int ac : VOC_ANIMAL_CLASSES) {
+                                    if (cls == ac) { animC++; break; }
+                                }
+                            }
+                        }
+                        float prob = (float) animC / Math.max(1, tot);
+                        int idx = y * MASK_SIZE + x;
+                        animalMask[idx] = (byte) Math.round(prob * 255f);
+                        animalSum += prob;
+                    }
+                }
+            } catch (Throwable e) {
+                Log.w(TAG, "On-demand VOC animal inference failed: " + e.getMessage());
+                return existing;
+            } finally {
+                if (scaled != null && scaled != sourceBitmap) scaled.recycle();
+            }
+            double addMs = (System.nanoTime() - t0) / 1_000_000.0;
+            return new SceneMasks(
+                    existing.width, existing.height,
+                    existing.skyMask, existing.vegMask, existing.waterMask,
+                    existing.earthMask, existing.archMask, animalMask,
+                    existing.skyCoverage, existing.vegCoverage, existing.waterCoverage,
+                    existing.earthCoverage, existing.archCoverage, (float) (animalSum / M),
+                    existing.inferMs + addMs, adeDelegateName + "/" + vocDelegateName);
         }
     }
 }

@@ -1337,12 +1337,20 @@ public class MainUI {
     /** True if (rawX, rawY) is on the zoom pill / EV / 4-dot row at the bottom of the viewfinder. */
     public boolean touchOnBottomControls(float rawX, float rawY) {
         VivoZoomDialView dial = main_activity.findViewById(R.id.vivo_zoom_dial);
-        if (dial == null || dial.getVisibility() != View.VISIBLE)
-            return false;
-        int[] loc = new int[2];
-        dial.getLocationOnScreen(loc);
-        float rowTop = loc[1] + dial.getHeight() - dp(64); // collapsed pill band sits at the bottom of the dial view
-        return rawY >= rowTop && rawY <= loc[1] + dial.getHeight();
+        if (dial != null && dial.getVisibility() == View.VISIBLE) {
+            if (dial.isRawTouchOnControl(rawX, rawY))
+                return true;
+            // Collapsed pill sits at the TOP of VivoZoomDialView (0..58dp) because collapse translates the view downward.
+            int[] loc = new int[2];
+            dial.getLocationOnScreen(loc);
+            if (rawY >= loc[1] - dp(8) && rawY <= loc[1] + dp(64))
+                return true;
+        }
+        for (int id : new int[]{R.id.oneui_zoom_pill_scroll, R.id.exposure, R.id.oneui_quick_drawer_toggle}) {
+            if (hitVisible(main_activity.findViewById(id), rawX, rawY))
+                return true;
+        }
+        return false;
     }
 
     private String ios_focus_before_lock;
@@ -1382,14 +1390,14 @@ public class MainUI {
 
     /** True if (rawX, rawY) lands on an open control that handles its own horizontal drags. */
     public boolean touchOnInteractiveOverlay(float rawX, float rawY) {
-        int[] ids = {R.id.sliders_container, R.id.popup_container, R.id.focus_seekbar};
+        int[] ids = {R.id.sliders_container, R.id.popup_container, R.id.focus_seekbar, R.id.oneui_zoom_pill_scroll};
         for (int id : ids) {
             View v = main_activity.findViewById(id);
             if (hitVisible(v, rawX, rawY))
                 return true;
         }
         VivoZoomDialView dial = main_activity.findViewById(R.id.vivo_zoom_dial);
-        if (dial != null && dial.isExpanded() && hitVisible(dial, rawX, rawY))
+        if (dial != null && (dial.isRawTouchOnControl(rawX, rawY) || (dial.isExpanded() && hitVisible(dial, rawX, rawY))))
             return true;
         return hitVisible(ios_drawer, rawX, rawY);
     }

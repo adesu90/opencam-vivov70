@@ -1185,17 +1185,18 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                                     + 1.6f * backlightExtraEv
                             : shadowLiftEv)));
 
-    // iPhone Smart HDR 5 local shadow lift strength (driven by broad macro pyramid luminance in Step 4):
-    // - Well-lit low-DR scenes: gentle lift (~0.30-0.45 EV) so shadows stay punchy and 3D
-    // - Backlit / high-DR scenes (dark foreground under bright sky): strong lift (+0.95 to +1.40 EV)
-    // - Genuinely dark moody scenes (no bright sky/highlights): minimal lift (~0.12 EV) to preserve mood
+    // Smart HDR halo-free regional shadow lift for BOTH iPhone and ZEISS Natural HDR:
+    // - Well-lit low-DR scenes: gentle lift so shadows stay crisp and 3D (ZEISS slightly gentler)
+    // - Backlit / high-DR scenes: strong natural lift so dark areas aren't crushed black
     const float iphoneLitScene = std::max(
             smoothstep(0.025f, 0.10f, p50Lum * autoExpGain),
             smoothstep(0.25f, 0.60f, p98Lum * autoExpGain));
     const float iphoneBacklitNeed = smoothstep(4.5f, 14.0f, drRatio)
             * (1.0f - smoothstep(0.14f, 0.28f, p50Lum * autoExpGain));
-    const float iphoneLocalShadowEv = (colorProfile == COLOR_PROFILE_IPHONE)
-            ? (0.12f + (0.28f + 0.78f * iphoneBacklitNeed) * iphoneLitScene + 1.10f * backlightExtraEv)
+    const bool useRegionalHdrShadow = (colorProfile == COLOR_PROFILE_IPHONE || colorProfile == COLOR_PROFILE_ZEISS);
+    const float regionalHdrScale = (colorProfile == COLOR_PROFILE_ZEISS) ? 0.85f : 1.0f;
+    const float iphoneLocalShadowEv = useRegionalHdrShadow
+            ? regionalHdrScale * (0.12f + (0.28f + 0.78f * iphoneBacklitNeed) * iphoneLitScene + 1.10f * backlightExtraEv)
             : 0.0f;
 
     // iPhone 16 highlight density: keep p95 calm & rich (~0.72 linear = ~0.865 sRGB) like the 7 iPhone 16 samples
@@ -1279,7 +1280,7 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                 float totalLogBoost = 0.0f;
                 // Natural mirrorless shadow recovery (Sony DRO / Fujifilm DR style) or iPhone Smart HDR
                 // multi-scale regional tone lift (driven by broad macro luminance so shadow contrast stays crisp!)
-                if (colorProfile == COLOR_PROFILE_IPHONE && iphoneLocalShadowEv > 0.0f && w5 >= 2 && h5 >= 2) {
+                if (useRegionalHdrShadow && iphoneLocalShadowEv > 0.0f && w5 >= 2 && h5 >= 2) {
                     const float fx4s = (static_cast<float>(x) + 0.5f) * 0.0625f - 0.5f;
                     const float fx5s = (static_cast<float>(x) + 0.5f) * 0.03125f - 0.5f;
                     const float b4s = sampleBilinearFloat(l4, w4, h4, fx4s, fy4);
@@ -1315,9 +1316,8 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                     const float base2 = sampleBilinearFloat(l2, w2, h2, fx2, fy2);
                     const float base3 = sampleBilinearFloat(l3, w3, h3, fx3, fy3);
                     const float midDetail = logLuma[i] - (0.55f * base2 + 0.45f * base3);
-                    // Edge-preserving halo guard for iPhone profile: suppress boost on large step edges
-                    // (mattress/door/roofline against bright sky) while keeping surface texture crisp!
-                    const float edgeDamp = (colorProfile == COLOR_PROFILE_IPHONE)
+                    // Edge-preserving halo guard for iPhone & ZEISS HDR: suppress boost on large step edges
+                    const float edgeDamp = useRegionalHdrShadow
                             ? (1.0f / (1.0f + (midDetail * midDetail) / (0.42f * 0.42f)))
                             : 1.0f;
                     totalLogBoost += std::max(-0.28f, std::min(0.28f, midDetail * lc * scaleGate * edgeDamp));
@@ -1329,7 +1329,7 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                     const float base5 = sampleBilinearFloat(l5, w5, h5, fx5, fy5);
                     const float macroDetail = (0.5f * (base4 + base5));
                     const float depthDiff = logLuma[i] - macroDetail;
-                    const float edgeDampG = (colorProfile == COLOR_PROFILE_IPHONE)
+                    const float edgeDampG = useRegionalHdrShadow
                             ? (1.0f / (1.0f + (depthDiff * depthDiff) / (0.45f * 0.45f)))
                             : 1.0f;
                     totalLogBoost += std::max(-0.14f, std::min(0.14f, depthDiff * gd * scaleGate * edgeDampG));
@@ -1363,6 +1363,14 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                     float mm = mappedLum * (1.0f + 0.03f * midLift - 0.14f * deepAnchor) * effWhiteGain;
                     if (mm > 0.78f) mm = 0.78f + 0.22f * (1.0f - std::exp(-(mm - 0.78f) / 0.22f)); // calm silky highlight shoulder
                     mappedLum = std::max(0.0f, std::min(1.0f, mm));
+                } else if (colorProfile == COLOR_PROFILE_ZEISS) {
+                    // ZEISS Natural HDR: keep authentic ZEISS color science while lifting darks/midtones
+                    // gently and naturally so shadows aren't crushed dark and highlights roll off smoothly.
+                    const float midOpen = smoothstep(0.02f, 0.28f, mappedLum)
+                                        * (1.0f - smoothstep(0.58f, 0.88f, mappedLum));
+                    const float deepAnchor = 1.0f - smoothstep(0.003f, 0.045f, mappedLum);
+                    mappedLum = std::max(0.0f, std::min(1.0f,
+                            mappedLum * (1.0f + 0.08f * midOpen - 0.05f * deepAnchor)));
                 } else if (colorProfile == COLOR_PROFILE_A6000_VIVID) {
                     // Sony A6000 Vivid (calibrated to daylight APS-C reference samples):
                     // Grounded shadow depth + clean sunlit midtone pop without blowing out highlights
@@ -1500,6 +1508,14 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                         g = std::max(0.0f, curLum + (g - curLum) * (1.0f + vib));
                         b = std::max(0.0f, curLum + (b - curLum) * (1.0f + vib));
                     }
+                } else if (colorProfile == COLOR_PROFILE_ZEISS) {
+                    // ZEISS Natural HDR: keep authentic ZEISS color science while lifting darks/midtones
+                    // gently and naturally so shadows aren't crushed dark and highlights roll off smoothly.
+                    const float midOpen = smoothstep(0.02f, 0.28f, mappedLum)
+                                        * (1.0f - smoothstep(0.58f, 0.88f, mappedLum));
+                    const float deepAnchor = 1.0f - smoothstep(0.003f, 0.045f, mappedLum);
+                    mappedLum = std::max(0.0f, std::min(1.0f,
+                            mappedLum * (1.0f + 0.08f * midOpen - 0.05f * deepAnchor)));
                 } else if (colorProfile == COLOR_PROFILE_A6000_VIVID) {
                     // Sony A6000 Vivid (Natural Pop) — calibrated to Sony A6000 daylight reference samples:
                     // - Deep cobalt-cerulean skies & blue accents with polarizer-like density (non-cyan)

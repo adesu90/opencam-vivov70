@@ -9534,14 +9534,15 @@ public class CameraController2 extends CameraController {
                         // Medium long exposure (1s..3.9s): capture 3 clean RAW frames
                         n_burst = 3;
                     } else {
-                        boolean highZoomLuckyBurst = (zoom_ratios != null
+                        boolean highZoomTele = (zoom_ratios != null
                                 && current_zoom_value >= 0
                                 && current_zoom_value < zoom_ratios.size()
-                                && zoom_ratios.get(current_zoom_value) >= 300);
-                        int baseFrames = Math.max(8, Math.min(16, ultra_detail_raw_frames));
-                        // Lucky-Frame burst on 10x/20x/50x telephoto: capture 18 RAW frames so native
-                        // ROI sharpness ranking can discard hand-shaken frames & fuse the sharpest ~10.
-                        n_burst = highZoomLuckyBurst ? Math.max(18, baseFrames) : baseFrames;
+                                && zoom_ratios.get(current_zoom_value) >= 1000); // >= 10x telephoto
+                        boolean lowLight = (capture_result_has_iso && capture_result_iso >= 400);
+                        // Adaptive burst count: 8 frames in daylight/normal zoom (fast, minimal ghosting),
+                        // 10 frames in low-light (ISO >= 400), and 12 frames on >= 10x telephoto lucky-frame burst.
+                        int targetFrames = highZoomTele ? 12 : (lowLight ? 10 : 8);
+                        n_burst = Math.max(6, Math.min(targetFrames, Math.max(8, ultra_detail_raw_frames)));
                     }
                     n_burst_taken = 0;
                     ultra_detail_burst_gen++;

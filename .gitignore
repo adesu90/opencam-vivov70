@@ -51,3 +51,8 @@ app/src/main/res/drawable/test_pattern_1080p.png
 # --- Personal / Development Files (Do not push) ---
 LOGBOOK.md
 libomt/LOGBOOK.md
+sample_img/
+
+# --- Large NPU TFLite Models (>100MB GitHub limit; download from Qualcomm AI Hub v0.68.0) ---
+app/src/main/assets/models/convnext_base_float.tflite
+app/src/main/assets/models/fcn_resnet50_float.tflite

@@ -244,6 +244,17 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
         cfg.localContrastStrength = std::max(cfg.localContrastStrength, 0.14f);
         cfg.highlightWhitePoint = 7.0f;
     }
+    if (cfg.colorProfile == ultraraw::COLOR_PROFILE_ZEISS && !honorManualExposure) {
+        // ZEISS Natural HDR + Optical Detail: keeps 100% authentic vivo ZEISS CCM colors,
+        // adds halo-free regional shadow openness (dark areas slightly brighter naturally),
+        // crisp optical micro-detail, and a long highlight shoulder for HDR skies.
+        cfg.naturalHdr = true;
+        cfg.targetMidtoneLinear = 0.135f;
+        cfg.shadowRecoveryStrength = std::max(cfg.shadowRecoveryStrength, 0.48f);
+        cfg.localContrastStrength = 0.11f;
+        cfg.fineTextureStrength = 0.18f;
+        cfg.highlightWhitePoint = std::max(cfg.highlightWhitePoint, 6.0f);
+    }
     if (cfg.colorProfile == ultraraw::COLOR_PROFILE_IPHONE && !honorManualExposure) {
         // iPhone 16 Photonic Engine + Smart HDR 5 look: crisp optical 1-2px micro-texture
         // (eliminates watercolor look), restrained mid-scale contrast, natural color depth,
@@ -1452,7 +1463,8 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
         jbyteArray archMaskArr,
         jbyteArray animalMaskArr,
         jint maskW,
-        jint maskH) {
+        jint maskH,
+        jboolean neutralColorOnly) {
     if (argbPixelsArr == nullptr || width <= 16 || height <= 16 || maskW <= 1 || maskH <= 1) return;
     const size_t N = static_cast<size_t>(width) * height;
     const size_t M = static_cast<size_t>(maskW) * maskH;
@@ -1597,6 +1609,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
             }
     }
 
+    const bool keepOrigColor = (neutralColorOnly == JNI_TRUE);
     const int numThreads = ultraraw::clampNumThreads(0);
     ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
         for (int y = yBegin; y < yEnd; ++y) {
@@ -1650,15 +1663,14 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
                                       + (baseLum[bRow1 + bx0] * (1.0f - btx) + baseLum[bRow1 + bx1] * btx) * bty;
                 const float detail = lum - localBase;
 
-                // 1. SKY: ultra-subtle highlight roll-off & clean natural sky blue (zero synthetic look;
-                // lum > 0.42 guard ensures thin dark cables inside skyMask never get blue-boosted!)
+                // 1. SKY: ultra-subtle highlight roll-off & (iPhone only) clean natural sky blue
                 if (wSky > 0.03f && lum > 0.42f) {
                     const float brightGate = smoothstep(0.65f, 0.96f, lum);
                     const float blueGate = smoothstep(1.00f, 1.22f, b / std::max(1e-4f, r));
                     const float skyPull = std::exp2(-0.05f * wSky * brightGate);
                     r *= skyPull; g *= skyPull; b *= skyPull;
                     lum *= skyPull;
-                    if (blueGate > 0.05f) {
+                    if (!keepOrigColor && blueGate > 0.05f) {
                         const float satBoost = 1.0f + 0.06f * wSky * blueGate * (1.0f - smoothstep(0.68f, 0.92f, lum));
                         const float y = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
                         r = std::max(0.0f, y + (r - y) * satBoost);
@@ -1667,9 +1679,8 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
                     }
                 }
 
-                // 2. VEGETATION: subtle natural green depth ONLY on shaded/midtone leaves
-                // (no blob clarity -> zero watercolor look; bright sunlit leaf tips stay 100% natural!)
-                if (wVeg > 0.03f && lum > 0.01f && lum < 0.55f) {
+                // 2. VEGETATION (iPhone color profile only; ZEISS keeps authentic CCM greens)
+                if (!keepOrigColor && wVeg > 0.03f && lum > 0.01f && lum < 0.55f) {
                     const float greenGate = smoothstep(0.95f, 1.15f, g / std::max(1e-4f, std::min(r, b)));
                     const float shadeGate = 1.0f - smoothstep(0.28f, 0.55f, lum);
                     if (greenGate > 0.05f && shadeGate > 0.02f) {
@@ -1683,8 +1694,8 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
                     }
                 }
 
-                // 3. WATER & SEA: clean natural turquoise/azure clarity (no blob sharpening)
-                if (wWat > 0.03f && lum > 0.01f && lum < 0.94f) {
+                // 3. WATER & SEA (iPhone color profile only; ZEISS keeps authentic CCM water)
+                if (!keepOrigColor && wWat > 0.03f && lum > 0.01f && lum < 0.94f) {
                     const float coolWater = smoothstep(0.88f, 1.12f, std::max(g, b) / std::max(1e-4f, r));
                     if (coolWater > 0.05f) {
                         const float w = wWat * coolWater;
@@ -1697,15 +1708,15 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
                     }
                 }
 
-                // 4. MOUNTAIN / EARTH: subtle atmospheric haze anchor only (zero watercolor sharpening)
+                // 4. MOUNTAIN / EARTH: subtle atmospheric haze anchor (pure luminance, safe for ZEISS & iPhone)
                 if (wEar > 0.03f && lum > 0.03f && lum < 0.78f) {
                     const float hazePull = 1.0f - 0.030f * wEar * smoothstep(0.06f, 0.35f, lum) * (1.0f - smoothstep(0.45f, 0.78f, lum));
                     r *= hazePull; g *= hazePull; b *= hazePull;
                     lum *= hazePull;
                 }
 
-                // 5. ARCHITECTURE / BUILDING / ROAD: clean neutral whites & concrete (zero blob sharpening)
-                if (wArc > 0.03f && lum > 0.18f && lum < 0.94f) {
+                // 5. ARCHITECTURE (iPhone color profile only; ZEISS keeps authentic white balance)
+                if (!keepOrigColor && wArc > 0.03f && lum > 0.18f && lum < 0.94f) {
                     const float maxC = std::max(r, std::max(g, b));
                     const float minC = std::min(r, std::min(g, b));
                     const float s = (maxC > 1e-4f) ? (maxC - minC) / maxC : 0.0f;
@@ -1717,17 +1728,19 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
                     }
                 }
 
-                // 6. ANIMALS / PETS: gentle dark fur lift + clean natural color (zero blob sharpening)
+                // 6. ANIMALS / PETS: gentle dark fur lift (pure luminance) + iPhone-only subtle saturation
                 if (wAni > 0.03f && lum > 0.006f && lum < 0.92f) {
                     const float darkFur = (1.0f - smoothstep(0.04f, 0.22f, lum)) * smoothstep(0.004f, 0.02f, lum);
                     const float furLift = std::exp2(0.14f * wAni * darkFur);
                     r *= furLift; g *= furLift; b *= furLift;
                     lum *= furLift;
-                    const float y = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                    const float satBoost = 1.0f + 0.06f * wAni * (1.0f - smoothstep(0.65f, 0.90f, lum));
-                    r = std::max(0.0f, y + (r - y) * satBoost);
-                    g = std::max(0.0f, y + (g - y) * satBoost);
-                    b = std::max(0.0f, y + (b - y) * satBoost);
+                    if (!keepOrigColor) {
+                        const float y = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                        const float satBoost = 1.0f + 0.06f * wAni * (1.0f - smoothstep(0.65f, 0.90f, lum));
+                        r = std::max(0.0f, y + (r - y) * satBoost);
+                        g = std::max(0.0f, y + (g - y) * satBoost);
+                        b = std::max(0.0f, y + (b - y) * satBoost);
+                    }
                 }
 
                 auto toSrgb8 = [](float v) -> uint32_t {
@@ -1760,7 +1773,8 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuIntelli
         jfloat mX0, jfloat mY0, jfloat mX1, jfloat mY1,
         jbyteArray depthMapArr,
         jint depthW,
-        jint depthH) {
+        jint depthH,
+        jboolean neutralColorOnly) {
     if (argbPixelsArr == nullptr || width <= 16 || height <= 16) return;
     const size_t N = static_cast<size_t>(width) * height;
     if (static_cast<size_t>(env->GetArrayLength(argbPixelsArr)) < N) return;
@@ -1830,9 +1844,10 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuIntelli
     const float mRx = std::max(6.0f, 0.55f * (mX1 - mX0) * width);
     const float mRy = std::max(4.0f, 0.65f * (mY1 - mY0) * height);
 
-    const float wFood = doFood ? std::min(1.0f, (foodScore - 0.25f) / 0.45f) : 0.0f;
-    const float wFlower = doFlower ? std::min(1.0f, (flowerScore - 0.25f) / 0.45f) : 0.0f;
-    const float wSunset = doSunset ? std::min(1.0f, (sunsetScore - 0.25f) / 0.45f) : 0.0f;
+    const bool keepOrigColor = (neutralColorOnly == JNI_TRUE);
+    const float wFood = (!keepOrigColor && doFood) ? std::min(1.0f, (foodScore - 0.25f) / 0.45f) : 0.0f;
+    const float wFlower = (!keepOrigColor && doFlower) ? std::min(1.0f, (flowerScore - 0.25f) / 0.45f) : 0.0f;
+    const float wSunset = (!keepOrigColor && doSunset) ? std::min(1.0f, (sunsetScore - 0.25f) / 0.45f) : 0.0f;
     const float wNight = doNight ? std::min(1.0f, (nightScore - 0.25f) / 0.45f) : 0.0f;
 
     const int numThreads = ultraraw::clampNumThreads(0);
@@ -1926,7 +1941,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuIntelli
                     if (lum < 0.035f) {
                         const float blk = 1.0f - 0.10f * wNight * (1.0f - smoothstep(0.004f, 0.035f, lum));
                         r *= blk; g *= blk; b *= blk; lum *= blk;
-                    } else if (lum > 0.35f && lum < 0.94f) {
+                    } else if (!keepOrigColor && lum > 0.35f && lum < 0.94f) {
                         const float litPop = 1.0f + 0.14f * wNight * smoothstep(0.35f, 0.70f, lum);
                         r = std::max(0.0f, lum + (r - lum) * litPop);
                         g = std::max(0.0f, lum + (g - lum) * litPop);
@@ -1953,25 +1968,27 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuIntelli
                         lum *= k;
                     }
 
-                    // Mouth / Lip & Teeth ellipse
-                    const float mdx = (fx - mCx) / mRx;
-                    const float mdy = (fy - mCy) / mRy;
-                    const float dMouth2 = mdx * mdx + mdy * mdy;
-                    if (dMouth2 < 1.15f && lum > 0.02f) {
-                        const float mouthW = 1.0f - smoothstep(0.45f, 1.15f, dMouth2);
-                        const float maxC = std::max(r, std::max(g, b));
-                        const float minC = std::min(r, std::min(g, b));
-                        const float sat = (maxC > 1e-4f) ? (maxC - minC) / maxC : 0.0f;
-                        if (r > g * 1.12f && sat > 0.16f) {
-                            // Natural healthy lip vitality
-                            const float lipW = mouthW * smoothstep(0.16f, 0.35f, sat);
-                            r *= 1.0f + 0.025f * lipW;
-                            g *= 1.0f - 0.015f * lipW;
-                        } else if (lum > 0.32f && sat < 0.22f) {
-                            // Subtle anti-yellow brightening on teeth under warm light
-                            const float teethW = mouthW * (1.0f - smoothstep(0.10f, 0.22f, sat)) * smoothstep(0.32f, 0.55f, lum);
-                            b *= 1.0f + 0.032f * teethW;
-                            g *= 1.0f + 0.010f * teethW;
+                    // Mouth / Lip & Teeth ellipse (iPhone color profile only; ZEISS preserves original colors)
+                    if (!keepOrigColor) {
+                        const float mdx = (fx - mCx) / mRx;
+                        const float mdy = (fy - mCy) / mRy;
+                        const float dMouth2 = mdx * mdx + mdy * mdy;
+                        if (dMouth2 < 1.15f && lum > 0.02f) {
+                            const float mouthW = 1.0f - smoothstep(0.45f, 1.15f, dMouth2);
+                            const float maxC = std::max(r, std::max(g, b));
+                            const float minC = std::min(r, std::min(g, b));
+                            const float sat = (maxC > 1e-4f) ? (maxC - minC) / maxC : 0.0f;
+                            if (r > g * 1.12f && sat > 0.16f) {
+                                // Natural healthy lip vitality
+                                const float lipW = mouthW * smoothstep(0.16f, 0.35f, sat);
+                                r *= 1.0f + 0.025f * lipW;
+                                g *= 1.0f - 0.015f * lipW;
+                            } else if (lum > 0.32f && sat < 0.22f) {
+                                // Subtle anti-yellow brightening on teeth under warm light
+                                const float teethW = mouthW * (1.0f - smoothstep(0.10f, 0.22f, sat)) * smoothstep(0.32f, 0.55f, lum);
+                                b *= 1.0f + 0.032f * teethW;
+                                g *= 1.0f + 0.010f * teethW;
+                            }
                         }
                     }
                 }

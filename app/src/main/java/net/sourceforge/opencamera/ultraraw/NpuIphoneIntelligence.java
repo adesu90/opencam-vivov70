@@ -36,10 +36,10 @@ import java.util.Map;
 public final class NpuIphoneIntelligence {
     private static final String TAG = "NpuIphoneIntel";
 
-    private static final String CLASSIFIER_ASSET = "models/efficientnet_lite2.tflite";
+    private static final String CLASSIFIER_ASSET = "models/convnext_base_float.tflite";
     private static final String LANDMARK_ASSET   = "models/face_landmark_with_attention.tflite";
-    private static final String DEPTH_ASSET      = "models/midas_v2_1_small_256.tflite";
-    private static final String ESRGAN_ASSET     = "models/esrgan_sr.tflite";
+    private static final String DEPTH_ASSET      = "models/depth_anything_v2_float.tflite";
+    private static final String ESRGAN_ASSET     = "models/real_esrgan_x4plus_float.tflite";
 
     public static final int DEPTH_SIZE = 256;
 
@@ -50,17 +50,19 @@ public final class NpuIphoneIntelligence {
         public final float flowerScore;
         public final float sunsetScore;
         public final float nightScore;
+        public final float animalScore;
         public final int topClassId;
         public final float topProb;
         public final double inferMs;
         public final String delegateName;
 
         SceneContext(float foodScore, float flowerScore, float sunsetScore, float nightScore,
-                     int topClassId, float topProb, double inferMs, String delegateName) {
+                     float animalScore, int topClassId, float topProb, double inferMs, String delegateName) {
             this.foodScore = foodScore;
             this.flowerScore = flowerScore;
             this.sunsetScore = sunsetScore;
             this.nightScore = nightScore;
+            this.animalScore = animalScore;
             this.topClassId = topClassId;
             this.topProb = topProb;
             this.inferMs = inferMs;
@@ -191,7 +193,7 @@ public final class NpuIphoneIntelligence {
                     if (buf != null) {
                         String[] n = new String[1];
                         Delegate[] d = new Delegate[1];
-                        classifierInterp = createInterpreter(buf, "EFFICIENTNET_SCENE", n, d);
+                        classifierInterp = createInterpreter(buf, "CONVNEXT_BASE_SCENE", n, d);
                         classifierDelegateName = n[0];
                         classifierDelegate = d[0];
                     }
@@ -231,14 +233,16 @@ public final class NpuIphoneIntelligence {
                         if (i < upperCount && r > b + 20 && lum > 90) upperWarm++;
                     }
                 } else {
+                    // Qualcomm AI Hub ConvNeXt-Base expects RGB float32 in [0.0, 1.0]
                     inBuf = ByteBuffer.allocateDirect(inW * inH * 3 * 4);
                     inBuf.order(ByteOrder.nativeOrder());
+                    final float inv255 = 1.0f / 255.0f;
                     for (int i = 0; i < px.length; i++) {
                         int p = px[i];
                         int r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
-                        inBuf.putFloat((r - 127.5f) / 127.5f);
-                        inBuf.putFloat((g - 127.5f) / 127.5f);
-                        inBuf.putFloat((b - 127.5f) / 127.5f);
+                        inBuf.putFloat(r * inv255);
+                        inBuf.putFloat(g * inv255);
+                        inBuf.putFloat(b * inv255);
                         int lum = (r * 54 + g * 183 + b * 19) >> 8;
                         if (lum < 45) darkPx++;
                         if (lum > 215) brightPx++;
@@ -304,12 +308,17 @@ public final class NpuIphoneIntelligence {
                         ? Math.min(1f, ((darkFrac - 0.42f) / 0.30f) * (0.65f + 0.35f * Math.min(1f, brightFrac * 15f + nightCue)))
                         : 0f;
 
+                // ImageNet-1000 animal/pet/bird/wildlife classes (0..397) for on-demand FCN-ResNet50 gating
+                float animalP = 0f;
+                for (int c = 0; c <= Math.min(397, numClasses - 1); c++) animalP += scores[c];
+
                 double ms = (System.nanoTime() - t0) / 1_000_000.0;
                 return new SceneContext(
                         Math.min(1f, foodP * 1.4f),
                         Math.min(1f, flowerP * 1.6f),
                         sunsetScore,
                         nightScore,
+                        Math.min(1f, animalP),
                         topIdx, scores[topIdx], ms, classifierDelegateName);
             } catch (Throwable e) {
                 Log.w(TAG, "Scene classification failed: " + e.getMessage());
@@ -471,7 +480,7 @@ public final class NpuIphoneIntelligence {
                     if (buf != null) {
                         String[] n = new String[1];
                         Delegate[] d = new Delegate[1];
-                        depthInterp = createInterpreter(buf, "MIDAS_DEPTH", n, d);
+                        depthInterp = createInterpreter(buf, "DEPTH_ANYTHING_V2", n, d);
                         depthDelegateName = n[0];
                         depthDelegate = d[0];
                     }
@@ -492,16 +501,14 @@ public final class NpuIphoneIntelligence {
                 int[] px = new int[inW * inH];
                 scaled.getPixels(px, 0, inW, 0, 0, inW, inH);
 
-                // MiDaS v2.1 ImageNet mean/std normalization
+                // Qualcomm AI Hub Depth-Anything-V2 expects RGB float32 in [0.0, 1.0] (internal ImageNet norm)
                 ByteBuffer inBuf = ByteBuffer.allocateDirect(inW * inH * 3 * 4);
                 inBuf.order(ByteOrder.nativeOrder());
+                final float inv255 = 1.0f / 255.0f;
                 for (int p : px) {
-                    float r = ((p >> 16) & 0xFF) / 255.0f;
-                    float g = ((p >> 8) & 0xFF) / 255.0f;
-                    float b = (p & 0xFF) / 255.0f;
-                    inBuf.putFloat((r - 0.485f) / 0.229f);
-                    inBuf.putFloat((g - 0.456f) / 0.224f);
-                    inBuf.putFloat((b - 0.406f) / 0.225f);
+                    inBuf.putFloat(((p >> 16) & 0xFF) * inv255);
+                    inBuf.putFloat(((p >> 8) & 0xFF) * inv255);
+                    inBuf.putFloat((p & 0xFF) * inv255);
                 }
                 inBuf.rewind();
 
@@ -560,7 +567,7 @@ public final class NpuIphoneIntelligence {
                     if (buf != null) {
                         String[] n = new String[1];
                         Delegate[] d = new Delegate[1];
-                        srInterp = createInterpreter(buf, "ESRGAN_SR", n, d);
+                        srInterp = createInterpreter(buf, "REAL_ESRGAN_X4PLUS", n, d);
                         srDelegateName = n[0];
                         srDelegate = d[0];
                     }
@@ -583,9 +590,10 @@ public final class NpuIphoneIntelligence {
                 int srScale = Math.max(1, tileOutW / Math.max(1, tileInW));
 
                 int W = bitmap.getWidth(), H = bitmap.getHeight();
-                // Process at a clean grid of <= 6x6 tiles (e.g. 300x300 -> 1200x1200 SR) to keep NPU time < 1.2s
-                int gridX = Math.max(2, Math.min(6, (W / tileOutW)));
-                int gridY = Math.max(2, Math.min(6, (H / tileOutH)));
+                // Real-ESRGAN-x4plus uses 128x128 -> 512x512 tiles: a 3x4 or 4x3 grid yields 1536x2048 SR
+                int maxGrid = (tileOutW >= 400) ? 4 : 6;
+                int gridX = Math.max(2, Math.min(maxGrid, (W / tileOutW)));
+                int gridY = Math.max(2, Math.min(maxGrid, (H / tileOutH)));
                 int lrW = gridX * tileInW;
                 int lrH = gridY * tileInH;
                 int hrW = gridX * tileOutW;
@@ -600,6 +608,7 @@ public final class NpuIphoneIntelligence {
                 inBuf.order(ByteOrder.nativeOrder());
                 ByteBuffer outBuf = ByteBuffer.allocateDirect(tileOutW * tileOutH * 3 * 4);
                 outBuf.order(ByteOrder.nativeOrder());
+                final float inv255 = 1.0f / 255.0f;
 
                 for (int ty = 0; ty < gridY; ty++) {
                     for (int tx = 0; tx < gridX; tx++) {
@@ -609,9 +618,9 @@ public final class NpuIphoneIntelligence {
                             int row = (sy0 + y) * lrW + sx0;
                             for (int x = 0; x < tileInW; x++) {
                                 int p = lrPx[row + x];
-                                inBuf.putFloat((float) ((p >> 16) & 0xFF));
-                                inBuf.putFloat((float) ((p >> 8) & 0xFF));
-                                inBuf.putFloat((float) (p & 0xFF));
+                                inBuf.putFloat(((p >> 16) & 0xFF) * inv255);
+                                inBuf.putFloat(((p >> 8) & 0xFF) * inv255);
+                                inBuf.putFloat((p & 0xFF) * inv255);
                             }
                         }
                         inBuf.rewind();
@@ -623,9 +632,9 @@ public final class NpuIphoneIntelligence {
                         for (int y = 0; y < tileOutH; y++) {
                             int dstRow = (dy0 + y) * hrW + dx0;
                             for (int x = 0; x < tileOutW; x++) {
-                                int r = Math.max(0, Math.min(255, Math.round(outBuf.getFloat())));
-                                int g = Math.max(0, Math.min(255, Math.round(outBuf.getFloat())));
-                                int b = Math.max(0, Math.min(255, Math.round(outBuf.getFloat())));
+                                int r = Math.max(0, Math.min(255, Math.round(outBuf.getFloat() * 255.0f)));
+                                int g = Math.max(0, Math.min(255, Math.round(outBuf.getFloat() * 255.0f)));
+                                int b = Math.max(0, Math.min(255, Math.round(outBuf.getFloat() * 255.0f)));
                                 hrPx[dstRow + x] = 0xFF000000 | (r << 16) | (g << 8) | b;
                             }
                         }
@@ -636,16 +645,16 @@ public final class NpuIphoneIntelligence {
                 srFull = (hrW == W && hrH == H) ? hrBmp : Bitmap.createScaledBitmap(hrBmp, W, H, true);
                 if (srFull != hrBmp) hrBmp.recycle();
 
-                // Blend 35% ESRGAN SR detail with 65% optical Lanczos-3 (zero plastic/AI artifacts!)
+                // Blend 45% Real-ESRGAN-x4plus SR detail with 55% optical Lanczos-3 (crisp natural zoom, zero AI artifacts)
                 int[] origPx = new int[W * H];
                 int[] srPx = new int[W * H];
                 bitmap.getPixels(origPx, 0, W, 0, 0, W, H);
                 srFull.getPixels(srPx, 0, W, 0, 0, W, H);
                 for (int i = 0; i < origPx.length; i++) {
                     int a = origPx[i], b = srPx[i];
-                    int r = (((a >> 16) & 0xFF) * 166 + ((b >> 16) & 0xFF) * 90) >> 8;
-                    int g = (((a >> 8) & 0xFF) * 166 + ((b >> 8) & 0xFF) * 90) >> 8;
-                    int bl = ((a & 0xFF) * 166 + (b & 0xFF) * 90) >> 8;
+                    int r = (((a >> 16) & 0xFF) * 141 + ((b >> 16) & 0xFF) * 115) >> 8;
+                    int g = (((a >> 8) & 0xFF) * 141 + ((b >> 8) & 0xFF) * 115) >> 8;
+                    int bl = ((a & 0xFF) * 141 + (b & 0xFF) * 115) >> 8;
                     origPx[i] = 0xFF000000 | (r << 16) | (g << 8) | bl;
                 }
                 bitmap.setPixels(origPx, 0, W, 0, 0, W, H);

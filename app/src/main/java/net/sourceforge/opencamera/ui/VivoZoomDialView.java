@@ -737,11 +737,13 @@ public class VivoZoomDialView extends View {
         float[] pr = visiblePillRatios();
         if (pr.length == 0) return -1f;
         pillGeometry(getWidth(), pr.length, tmpRect);
-        if (y < tmpRect.top - dp(10) || y > tmpRect.bottom + dp(10)) return -1f;
+        if (y < tmpRect.top - dp(14) || y > tmpRect.bottom + dp(12)) return -1f;
+        if (x < tmpRect.left - dp(8) || x > tmpRect.right + dp(8)) return -1f;
         float inner = tmpRect.width() - 2 * dp(PILL_PAD_DP);
         float slot = inner / pr.length;
         int idx = (int) Math.floor((x - tmpRect.left - dp(PILL_PAD_DP)) / slot);
-        return (idx >= 0 && idx < pr.length) ? pr[idx] : -1f;
+        idx = Math.max(0, Math.min(pr.length - 1, idx));
+        return pr[idx];
     }
 
     private float presetForDialTouch(float x, float y) {
