@@ -1207,6 +1207,236 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
 }
 
 JNIEXPORT void JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyIphoneJpegLook(
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jintArray argbPixelsArr,
+        jint width,
+        jint height) {
+    if (argbPixelsArr == nullptr || width <= 16 || height <= 16) return;
+    const size_t N = static_cast<size_t>(width) * height;
+    if (static_cast<size_t>(env->GetArrayLength(argbPixelsArr)) < N) return;
+
+    std::vector<uint32_t> pixels(N);
+    env->GetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(pixels.data()));
+
+    float srgbToLin[256];
+    for (int i = 0; i < 256; ++i) {
+        const float s = static_cast<float>(i) / 255.0f;
+        srgbToLin[i] = (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
+    }
+
+    auto smoothstep = [](float e0, float e1, float x) -> float {
+        float t = std::max(0.0f, std::min(1.0f, (x - e0) / std::max(1e-5f, e1 - e0)));
+        return t * t * (3.0f - 2.0f * t);
+    };
+    auto hueBand = [](float h, float lo, float hi, float feather) -> float {
+        float c = 0.5f * (lo + hi);
+        float half = 0.5f * (hi - lo);
+        float d = std::fabs(h - c);
+        if (d > 180.0f) d = 360.0f - d;
+        d -= half;
+        if (d <= 0.0f) return 1.0f;
+        return std::max(0.0f, 1.0f - d / std::max(1.0f, feather));
+    };
+
+    // 1. Subsample scene stats (p50, p98) and build coarse regional luminance map (BS=16)
+    const int BS = 16;
+    const int bw = (width + BS - 1) / BS;
+    const int bh = (height + BS - 1) / BS;
+    std::vector<float> baseLum(static_cast<size_t>(bw) * bh, 0.0f);
+    std::vector<int> cnt(static_cast<size_t>(bw) * bh, 0);
+    std::vector<float> lumSamples;
+    const int stepY = std::max(1, height / 160);
+    const int stepX = std::max(1, width / 160);
+    lumSamples.reserve(static_cast<size_t>((height / stepY + 1) * (width / stepX + 1)));
+
+    for (int y = 0; y < height; ++y) {
+        const uint32_t* pRow = pixels.data() + static_cast<size_t>(y) * width;
+        float* bRow = baseLum.data() + static_cast<size_t>(y / BS) * bw;
+        int* cRow = cnt.data() + static_cast<size_t>(y / BS) * bw;
+        const bool sampleRow = ((y % stepY) == 0);
+        for (int x = 0; x < width; ++x) {
+            const uint32_t p = pRow[x];
+            const float ly = 0.2126f * srgbToLin[(p >> 16) & 0xFF]
+                           + 0.7152f * srgbToLin[(p >> 8) & 0xFF]
+                           + 0.0722f * srgbToLin[p & 0xFF];
+            bRow[x / BS] += ly;
+            cRow[x / BS]++;
+            if (sampleRow && (x % stepX) == 0) {
+                lumSamples.push_back(ly);
+            }
+        }
+    }
+    for (size_t i = 0; i < baseLum.size(); ++i) {
+        baseLum[i] = baseLum[i] / std::max(1, cnt[i]);
+    }
+    // 2 passes of 3x3 box blur on BS=16 grid -> smooth ~80px regional luminance (zero halo)
+    {
+        std::vector<float> tmp(baseLum.size());
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int y = 0; y < bh; ++y) {
+                for (int x = 0; x < bw; ++x) {
+                    float s3 = 0.0f;
+                    for (int d = -1; d <= 1; ++d)
+                        s3 += baseLum[static_cast<size_t>(y) * bw + std::max(0, std::min(bw - 1, x + d))];
+                    tmp[static_cast<size_t>(y) * bw + x] = s3 / 3.0f;
+                }
+            }
+            for (int y = 0; y < bh; ++y) {
+                for (int x = 0; x < bw; ++x) {
+                    float s3 = 0.0f;
+                    for (int d = -1; d <= 1; ++d)
+                        s3 += tmp[static_cast<size_t>(std::max(0, std::min(bh - 1, y + d))) * bw + x];
+                    baseLum[static_cast<size_t>(y) * bw + x] = s3 / 3.0f;
+                }
+            }
+        }
+    }
+
+    float p50Lum = 0.18f, p98Lum = 0.85f;
+    if (lumSamples.size() >= 16) {
+        const size_t midIdx = lumSamples.size() / 2;
+        std::nth_element(lumSamples.begin(), lumSamples.begin() + midIdx, lumSamples.end());
+        p50Lum = lumSamples[midIdx];
+        const size_t hiIdx = (lumSamples.size() * 98) / 100;
+        std::nth_element(lumSamples.begin() + midIdx, lumSamples.begin() + hiIdx, lumSamples.end());
+        p98Lum = lumSamples[hiIdx];
+    }
+
+    // Smart HDR regional shadow lift calibrated for already-tonemapped front ISP JPEG:
+    // Opens shaded/backlit selfie foregrounds while keeping dark night scenes moody & blacks crisp.
+    const float drRatio = p98Lum / std::max(0.015f, p50Lum);
+    const float litScene = std::max(smoothstep(0.03f, 0.12f, p50Lum), smoothstep(0.28f, 0.65f, p98Lum));
+    const float backlitNeed = smoothstep(3.5f, 11.0f, drRatio) * (1.0f - smoothstep(0.16f, 0.30f, p50Lum));
+    const float localShadowEv = 0.08f + (0.20f + 0.58f * backlitNeed) * litScene;
+
+    // Gentle highlight-safe global exposure lift if the whole selfie is underexposed
+    float globalGain = 1.0f;
+    if (p50Lum > 0.01f && p50Lum < 0.16f) {
+        const float want = std::pow(0.16f / p50Lum, 0.40f);
+        const float hlCap = (p98Lum > 0.60f) ? std::max(1.0f, std::min(1.20f, 0.94f / p98Lum)) : 1.32f;
+        globalGain = std::max(1.0f, std::min(hlCap, want));
+    }
+
+    const int numThreads = ultraraw::clampNumThreads(0);
+    ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            uint32_t* pRow = pixels.data() + static_cast<size_t>(y) * width;
+            const float byf = std::max(0.0f, std::min(static_cast<float>(bh - 1), (y + 0.5f) / BS - 0.5f));
+            const int by0 = static_cast<int>(byf);
+            const int by1 = std::min(bh - 1, by0 + 1);
+            const float bty = byf - by0;
+            const size_t bRow0 = static_cast<size_t>(by0) * bw;
+            const size_t bRow1 = static_cast<size_t>(by1) * bw;
+
+            for (int x = 0; x < width; ++x) {
+                const uint32_t p = pRow[x];
+                float r = srgbToLin[(p >> 16) & 0xFF] * globalGain;
+                float g = srgbToLin[(p >> 8) & 0xFF] * globalGain;
+                float b = srgbToLin[p & 0xFF] * globalGain;
+                float lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+
+                // Regional Smart HDR lift (preserves micro-contrast & true blacks)
+                const float bxf = std::max(0.0f, std::min(static_cast<float>(bw - 1), (x + 0.5f) / BS - 0.5f));
+                const int bx0 = static_cast<int>(bxf);
+                const int bx1 = std::min(bw - 1, bx0 + 1);
+                const float btx = bxf - bx0;
+                const float localLum = ((baseLum[bRow0 + bx0] * (1.0f - btx) + baseLum[bRow0 + bx1] * btx) * (1.0f - bty)
+                                      + (baseLum[bRow1 + bx0] * (1.0f - btx) + baseLum[bRow1 + bx1] * btx) * bty) * globalGain;
+
+                const float regionMask = 1.0f - smoothstep(0.03f, 0.26f, localLum);
+                const float hlGuard = 1.0f - smoothstep(0.26f, 0.62f, lum);
+                const float blackAnchor = smoothstep(0.005f, 0.030f, lum);
+                const float liftGain = std::exp2(localShadowEv * regionMask * hlGuard * blackAnchor);
+
+                // Grounded black anchor + luminous midtone pop + silky highlight roll-off
+                const float midLift = smoothstep(0.08f, 0.32f, lum) * (1.0f - smoothstep(0.65f, 0.92f, lum));
+                const float deepAnchor = 1.0f - smoothstep(0.006f, 0.070f, lum);
+                float targetLum = lum * liftGain * (1.0f + 0.05f * midLift - 0.10f * deepAnchor);
+                if (targetLum > 0.84f) {
+                    targetLum = 0.84f + 0.16f * (1.0f - std::exp(-(targetLum - 0.84f) / 0.16f));
+                }
+                const float kLum = targetLum / lum;
+                r *= kLum;
+                g *= kLum;
+                b *= kLum;
+                lum = targetLum;
+
+                if (lum > 0.003f) {
+                    // Clean anti-green neutral-warm base (luminance-preserving)
+                    const float preL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                    r *= 1.014f;
+                    g *= 0.990f;
+                    b *= 1.006f;
+                    const float postL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                    const float ln = preL / postL;
+                    r *= ln;
+                    g *= ln;
+                    b *= ln;
+
+                    // Perceptual hue/sat for iPhone 16 color sculpt
+                    const float pr = std::sqrt(std::max(0.0f, r));
+                    const float pg = std::sqrt(std::max(0.0f, g));
+                    const float pb = std::sqrt(std::max(0.0f, b));
+                    const float mx = std::max(pr, std::max(pg, pb));
+                    const float mn = std::min(pr, std::min(pg, pb));
+                    const float d = mx - mn;
+                    const float s = (mx > 1e-5f) ? d / mx : 0.0f;
+                    float h = 0.0f;
+                    if (d >= 1e-6f) {
+                        if (mx == pr) h = 60.0f * std::fmod((pg - pb) / d + 6.0f, 6.0f);
+                        else if (mx == pg) h = 60.0f * ((pb - pr) / d + 2.0f);
+                        else h = 60.0f * ((pr - pg) / d + 4.0f);
+                    }
+
+                    const float midMask = smoothstep(0.015f, 0.10f, lum) * (1.0f - smoothstep(0.75f, 0.95f, lum));
+                    const float skyW = hueBand(h, 198.0f, 236.0f, 18.0f) * smoothstep(0.06f, 0.22f, s) * smoothstep(0.10f, 0.35f, lum);
+                    const float folW = hueBand(h, 84.0f, 154.0f, 14.0f) * smoothstep(0.08f, 0.24f, s);
+                    const float skinW = hueBand(h, 8.0f, 36.0f, 10.0f) * smoothstep(0.08f, 0.20f, s)
+                            * (1.0f - smoothstep(0.50f, 0.66f, s)) * smoothstep(0.02f, 0.12f, lum);
+
+                    float satScale = 1.0f + 0.10f * midMask * (1.0f - 0.55f * s) * (1.0f - 0.80f * skinW);
+                    satScale *= 1.0f
+                            + 0.24f * skyW * (1.0f - smoothstep(0.52f, 0.80f, s))
+                            + 0.14f * folW * (1.0f - smoothstep(0.48f, 0.78f, s));
+
+                    const float curL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                    r = std::max(0.0f, curL + (r - curL) * satScale);
+                    g = std::max(0.0f, curL + (g - curL) * satScale);
+                    b = std::max(0.0f, curL + (b - curL) * satScale);
+
+                    if (skyW > 0.0f) {
+                        const float den = 1.0f - 0.08f * skyW;
+                        r *= den * (1.0f - 0.03f * skyW);
+                        g *= den * (1.0f - 0.02f * skyW);
+                        b *= den * (1.0f + 0.025f * skyW);
+                    }
+                    if (folW > 0.0f) {
+                        r *= 1.0f - 0.030f * folW;
+                        g *= 1.0f + 0.035f * folW;
+                    }
+                    if (skinW > 0.0f) {
+                        r *= 1.0f + 0.018f * skinW;
+                        g *= 1.0f - 0.022f * skinW;
+                        b *= 1.0f + 0.010f * skinW;
+                    }
+                }
+
+                auto toSrgb8 = [](float v) -> uint32_t {
+                    float c = std::max(0.0f, std::min(1.0f, v));
+                    float s = (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
+                    return static_cast<uint32_t>(std::max(0, std::min(255, static_cast<int>(s * 255.0f + 0.5f))));
+                };
+                pRow[x] = 0xFF000000u | (toSrgb8(r) << 16) | (toSrgb8(g) << 8) | toSrgb8(b);
+            }
+        }
+    });
+
+    env->SetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(pixels.data()));
+}
+
+JNIEXPORT void JNICALL
 Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeReleaseBatch(
         JNIEnv* /*env*/, jclass /*clazz*/, jlong handle) {
     if (handle == 0) return;

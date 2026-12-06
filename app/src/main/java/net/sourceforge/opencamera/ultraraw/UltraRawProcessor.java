@@ -175,6 +175,23 @@ public final class UltraRawProcessor {
         return fillEv;
     }
 
+    /**
+     * Fast native iPhone 16 Smart HDR 5 lighting & color science pass for front-camera ISP JPEGs
+     * (runs before Hexagon NPU face/skin refinement for instant, corruption-free selfies).
+     */
+    public static boolean applyIphoneJpegLook(Bitmap bitmap) {
+        if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()) {
+            return false;
+        }
+        int w = bitmap.getWidth();
+        int h = bitmap.getHeight();
+        int[] pixels = new int[w * h];
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
+        nativeApplyIphoneJpegLook(pixels, w, h);
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
+        return true;
+    }
+
     public static void releaseBatch(long handle) {
         if (handle == 0L || !nativeLoaded) return;
         nativeReleaseBatch(handle);
@@ -221,5 +238,7 @@ public final class UltraRawProcessor {
             int[] argbPixels, int width, int height,
             byte[] subjectMask, byte[] skinMask, byte[] faceMask, int maskW, int maskH,
             int colorProfile);
+    private static native void nativeApplyIphoneJpegLook(
+            int[] argbPixels, int width, int height);
     private static native void nativeReleaseBatch(long handle);
 }

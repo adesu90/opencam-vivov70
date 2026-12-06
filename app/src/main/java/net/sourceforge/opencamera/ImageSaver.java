@@ -757,6 +757,9 @@ public class ImageSaver extends Thread {
         // so OriginOS/Android keeps full big-core CPU clocks if user minimizes or locks screen.
         final android.content.Context appContext = main_activity.getApplicationContext();
         net.sourceforge.opencamera.ultraraw.UltraRawProcessingService.acquire(appContext);
+        final Preview capturePreview = main_activity.getPreview();
+        final boolean isFrontCamera = (capturePreview != null && capturePreview.getCameraController() != null
+                && capturePreview.getCameraController().getFacing() == CameraController.Facing.FACING_FRONT);
 
         ultraDetailExecutor.execute(new Runnable() {
             @Override
@@ -831,12 +834,20 @@ public class ImageSaver extends Thread {
 
                     final long tSaveStart = System.currentTimeMillis();
                     // Physically rotate bitmap upright (e.g., 4096x3072 -> 3072x4096 for portrait)
-                    // so every gallery, messenger, desktop viewer, and thumbnail displays upright
-                    // without relying on EXIF orientation tags.
+                    // and apply front-camera mirror if enabled, so every gallery, messenger,
+                    // desktop viewer, and NPU masker sees the final upright orientation.
+                    boolean mirrorFront = isFrontCamera && sharedPreferences.getString(
+                            PreferenceKeys.FrontCameraMirrorKey, "preference_front_camera_mirror_no")
+                            .equals("preference_front_camera_mirror_photo");
                     Bitmap outputBitmap = bitmap;
-                    if (rotDeg != 0) {
+                    if (rotDeg != 0 || mirrorFront) {
                         Matrix m = new Matrix();
-                        m.postRotate(rotDeg);
+                        if (rotDeg != 0) {
+                            m.postRotate(rotDeg);
+                        }
+                        if (mirrorFront) {
+                            m.postScale(-1.0f, 1.0f);
+                        }
                         rotatedBitmap = Bitmap.createBitmap(
                                 bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), m, false);
                         if (rotatedBitmap != null && rotatedBitmap != bitmap) {
@@ -3393,6 +3404,55 @@ public class ImageSaver extends Thread {
         }
         if( request.mirror ) {
             bitmap = mirrorImage(data, bitmap);
+        }
+        // Front camera iPhone 16 Smart HDR 5 + Hexagon NPU Photonic Engine selfie pipeline:
+        // Runs cleanly on the upright front-camera ISP JPEG (~0.7s total) whenever the iPhone
+        // profile is selected, giving the front camera the exact same luminous skin, rosy tone,
+        // bilateral skin polish, and Smart HDR contrast as the rear Ultra Detail pipeline.
+        if( request.is_front_facing ) {
+            android.content.SharedPreferences sp =
+                    android.preference.PreferenceManager.getDefaultSharedPreferences(main_activity);
+            String profilePref = sp.getString(
+                    PreferenceKeys.UltraDetailColorProfilePreferenceKey, "zeiss");
+            int frontProfile = net.sourceforge.opencamera.ultraraw.UltraRawProcessor
+                    .colorProfileFromPreference(profilePref);
+            if( frontProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_IPHONE
+                    && net.sourceforge.opencamera.ultraraw.UltraRawProcessor.ensureNativeLoaded() ) {
+                if( bitmap == null ) {
+                    bitmap = loadBitmapWithRotation(data, true);
+                }
+                if( bitmap != null ) {
+                    if( !bitmap.isMutable() ) {
+                        Bitmap mutableCopy = bitmap.copy(Bitmap.Config.ARGB_8888, true);
+                        if( mutableCopy != null ) {
+                            bitmap.recycle();
+                            bitmap = mutableCopy;
+                        }
+                    }
+                    long tFrontStart = System.nanoTime();
+                    net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyIphoneJpegLook(bitmap);
+                    double lookMs = (System.nanoTime() - tFrontStart) / 1_000_000.0;
+                    try {
+                        net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks masks =
+                                net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.analyze(
+                                        main_activity.getApplicationContext(), bitmap);
+                        if( masks != null && (masks.subjectCoverage >= 0.008f || masks.skinCoverage >= 0.0005f) ) {
+                            long tNpu = System.nanoTime();
+                            float fillEv = net.sourceforge.opencamera.ultraraw.UltraRawProcessor
+                                    .applyNpuNaturalRefinement(
+                                            bitmap, masks.subjectMask, masks.skinMask, masks.faceMask,
+                                            masks.width, masks.height, frontProfile);
+                            double npuApplyMs = (System.nanoTime() - tNpu) / 1_000_000.0;
+                            Log.i(TAG, String.format(Locale.US,
+                                    "FRONT_IPHONE_NPU [look=%.1fms delegate=%s infer=%.1fms apply=%.1fms subj=%.1f%% skin=%.1f%% fill=+%.2fEV]",
+                                    lookMs, masks.delegateName, masks.inferMs, npuApplyMs,
+                                    masks.subjectCoverage * 100f, masks.skinCoverage * 100f, fillEv));
+                        }
+                    } catch (Throwable npuErr) {
+                        Log.w(TAG, "Front NPU semantic refinement skipped: " + npuErr.getMessage());
+                    }
+                }
+            }
         }
         if( request.image_format != Request.ImageFormat.STD && bitmap == null ) {
             if( MyDebug.LOG )
