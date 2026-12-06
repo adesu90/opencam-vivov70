@@ -906,9 +906,12 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
         }
         if (fW >= 2.0 && subjCoverage >= 0.008f) {
             const float faceLum = static_cast<float>(fLum / fW);
-            const float targetLum = 0.35f; // ~0.63 sRGB (luminous iPhone 16 portrait skin)
+            // Very subtle, physically coherent fill light: Multi-Scale Smart HDR already lifts
+            // backlit foregrounds harmoniously with the background. Keeping NPU faceEv <= +0.28 EV
+            // prevents the "pasted sticker / detached from background" look!
+            const float targetLum = 0.21f;
             if (faceLum < targetLum * 0.92f) {
-                faceEv = std::max(0.0f, std::min(1.45f, 0.78f * std::log2(targetLum / std::max(0.01f, faceLum))));
+                faceEv = std::max(0.0f, std::min(0.28f, 0.32f * std::log2(targetLum / std::max(0.01f, faceLum))));
             }
         }
         if (faceEv > 0.02f) {
@@ -940,14 +943,14 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                 face[i] = rawFace[i] * (1.0f / 255.0f) * (subjMask[i] > 0.3f ? 1.0f : 0.0f);
                 body[i] = subjMask[i];
             }
-            boxBlur(face, 4, 2);       // soft face edge (no spill onto the background: that made a halo)
-            boxBlur(body, 6, 3);       // body: very soft, no visible outline
+            // Wide, ultra-soft feather across head, neck, shoulders & immediate lighting envelope
+            // (no hard binary cutout on subjMask!) so subject blends 100% seamlessly into background.
+            boxBlur(face, 10, 3);
+            boxBlur(body, 10, 3);
             fillMask.resize(M);
             for (size_t i = 0; i < M; ++i) {
-                // only inside the person: kills the glow on leaves/wall next to the head
-                const float inside = std::min(1.0f, subjMask[i] / 0.5f);
-                const float f = std::min(1.0f, face[i] / 0.55f) * inside;
-                const float rest = 0.30f * body[i];
+                const float f = std::min(1.0f, face[i] / 0.45f);
+                const float rest = 0.62f * body[i];
                 fillMask[i] = std::max(f, rest);
             }
         }
@@ -1089,8 +1092,9 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                     const float btx = bxf - bx0, bty = byf - by0;
                     const float base = (baseLum[static_cast<size_t>(by0) * bw + bx0] * (1 - btx) + baseLum[static_cast<size_t>(by0) * bw + bx1] * btx) * (1 - bty)
                                      + (baseLum[static_cast<size_t>(by1) * bw + bx0] * (1 - btx) + baseLum[static_cast<size_t>(by1) * bw + bx1] * btx) * bty;
-                    // out = base*gain + (lum-base)*sqrt(gain), applied as a ratio to keep the hue
-                    const float gd = std::sqrt(gain);
+                    // Keep natural 3D facial shading & contrast (0.85 detail scaling instead of 0.50)
+                    // so the face shares the exact same physical contrast as the surrounding scene.
+                    const float gd = std::pow(gain, 0.85f);
                     const float newLum = std::max(0.0f, base * gain + (lum - base) * gd);
                     const float k = (lum > 1e-5f) ? std::min(gain * 1.15f, newLum / lum) : gain;
                     r *= k;
@@ -1111,12 +1115,11 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                     // Softens pore/noise micro-contrast while keeping eyes, brows, lips & hair 100% crisp.
                     if (applyIphoneSkinPolish && kp > 0.16f && litGate > 0.15f) {
                         const float cP = percLuma[static_cast<size_t>(y) * width + x];
-                        // Range sigma = 0.042 in perceptual luma -> smooths subtle pore contrast, stops hard at edges
-                        const float inv2SigmaR2 = 1.0f / (2.0f * 0.042f * 0.042f);
+                        // Range sigma = 0.036 in perceptual luma -> gentle natural skin polish, 100% crisp edges
+                        const float inv2SigmaR2 = 1.0f / (2.0f * 0.036f * 0.036f);
                         static constexpr float kSpatial[5] = {0.368f, 0.779f, 1.0f, 0.779f, 0.368f};
                         float wSum = 0.0f;
                         float vSum = 0.0f;
-                        // Stride 2x on 12MP (covers ~9px optical neighborhood for silky skin without blur)
                         for (int dy = -2; dy <= 2; ++dy) {
                             const int sy = std::max(0, std::min(height - 1, y + dy * 2));
                             const float* lRow = percLuma.data() + static_cast<size_t>(sy) * width;
@@ -1132,9 +1135,9 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                         }
                         if (wSum > 1e-4f && cP > 1e-4f) {
                             const float smoothP = vSum / wSum;
-                            const float polishBlend = (0.20f + 0.24f * faceWeight) * kp * litGate;
+                            const float polishBlend = (0.12f + 0.16f * faceWeight) * kp * litGate;
                             const float targetP = cP + polishBlend * (smoothP - cP);
-                            const float ratio = std::max(0.82f, std::min(1.18f, (targetP * targetP) / std::max(1e-5f, cP * cP)));
+                            const float ratio = std::max(0.86f, std::min(1.14f, (targetP * targetP) / std::max(1e-5f, cP * cP)));
                             r *= ratio;
                             g *= ratio;
                             b *= ratio;
@@ -1153,26 +1156,26 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                         lum = softLum;
                     }
 
-                    // 2c. iPhone 16 rosy-warm skin calibration:
-                    // Steer saturation cleanly into ~0.31-0.35 sRGB and shift purely along the
-                    // Green->Magenta axis (R+, G-, B+) to move 19-20 deg warm-tan cleanly into
-                    // 14-16 deg rosy-luminous iPhone 16 skin with zero yellow cast!
+                    // 2c. Healthy natural iPhone 16 skin protection:
+                    // Restore gentle warmth on pale/cool backlit skin (sat < 0.28) and only tame
+                    // genuinely oversaturated skin (sat > 0.45). Zero blue boost so shaded faces
+                    // NEVER turn purple/ashy!
                     kp *= (0.48f + 0.52f * faceWeight) * litGate;
                     const float pr = std::sqrt(r), pg = std::sqrt(g), pb = std::sqrt(b);
                     const float mx = std::max(pr, std::max(pg, pb));
                     const float mn = std::min(pr, std::min(pg, pb));
                     const float sat = (mx > 1e-4f) ? (mx - mn) / mx : 0.0f;
                     float scale = 1.0f;
-                    if (sat < 0.25f) scale = 1.0f + 0.20f * kp * (0.25f - sat) / 0.25f;
-                    else if (sat > 0.34f) scale = 1.0f - 0.34f * kp * std::min(1.0f, (sat - 0.34f) / 0.22f);
+                    if (sat < 0.28f) scale = 1.0f + 0.22f * kp * (0.28f - sat) / 0.28f;
+                    else if (sat > 0.45f) scale = 1.0f - 0.26f * kp * std::min(1.0f, (sat - 0.45f) / 0.25f);
                     r = std::max(0.0f, lum + (r - lum) * scale);
                     g = std::max(0.0f, lum + (g - lum) * scale);
                     b = std::max(0.0f, lum + (b - lum) * scale);
-                    // Pure luminance-preserving anti-green rosy shift (iPhone 16 signature skin glow)
+                    // Subtle warm-neutral skin balance (luminance-preserving, zero purple/magenta cast)
                     const float preL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                    r *= 1.0f + 0.026f * kp;
-                    g *= 1.0f - 0.042f * kp;
-                    b *= 1.0f + 0.026f * kp;
+                    r *= 1.0f + 0.016f * kp;
+                    g *= 1.0f - 0.008f * kp;
+                    b *= 1.0f - 0.010f * kp;
                     const float postL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
                     const float lNorm = preL / postL;
                     r *= lNorm;
@@ -1364,11 +1367,11 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyIphoneJpeg
                 lum = targetLum;
 
                 if (lum > 0.003f) {
-                    // Clean anti-green neutral-warm base (luminance-preserving)
+                    // Subtle anti-green neutral-warm base (luminance-preserving, zero purple cast)
                     const float preL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                    r *= 1.014f;
-                    g *= 0.990f;
-                    b *= 1.006f;
+                    r *= 1.008f;
+                    g *= 0.994f;
+                    b *= 1.000f;
                     const float postL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
                     const float ln = preL / postL;
                     r *= ln;
@@ -1417,9 +1420,9 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyIphoneJpeg
                         g *= 1.0f + 0.035f * folW;
                     }
                     if (skinW > 0.0f) {
-                        r *= 1.0f + 0.018f * skinW;
-                        g *= 1.0f - 0.022f * skinW;
-                        b *= 1.0f + 0.010f * skinW;
+                        r *= 1.0f + 0.015f * skinW;
+                        g *= 1.0f - 0.008f * skinW;
+                        b *= 1.0f - 0.005f * skinW;
                     }
                 }
 

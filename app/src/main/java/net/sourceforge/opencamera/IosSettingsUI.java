@@ -150,6 +150,7 @@ class IosSettingsUI {
                 "volume_take_photo", volValues, volLabels, activity.getString(R.string.settings_ios_volume_footer), true);
 
         addMirrorRow(card, true);
+        addSwitchRow(card, R.string.settings_ios_face_detection, PreferenceKeys.FaceDetectionPreferenceKey, false, true);
         addSwitchRow(card, R.string.settings_ios_location, PreferenceKeys.LocationPreferenceKey, false, false);
         page.footer(activity.getString(R.string.settings_ios_location_footer));
 

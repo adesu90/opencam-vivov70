@@ -1122,6 +1122,10 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             // if using camera extensions, we could never have set focus and metering in the
             // first place
             camera_controller.clearFocusAndMetering();
+            if (using_face_detection && tap_focus_over_faces) {
+                tap_focus_over_faces = false;
+                camera_controller.setFacePrioritySuspended(false);
+            }
         }
         has_focus_area = false;
         focus_area_time = -1;

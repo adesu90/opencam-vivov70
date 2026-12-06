@@ -750,13 +750,13 @@ static inline float iphoneSmartHdrTonemap(float x) {
 static inline void applyIphoneColor(float& r, float& g, float& b, float lum, float cd) {
     if (lum <= 0.002f) return;
 
-    // 1. Gentle global anti-green / clean neutral-warm balance (removes IMX/Vivo greenish cast
-    //    on concrete, skin, and bright neutrals while strictly preserving luminance)
+    // 1. Subtle global anti-green clean balance (removes greenish cast without introducing
+    //    any purple/magenta tint on neutral greys or shaded surfaces)
     {
         const float preLum = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-        r *= 1.016f;
-        g *= 0.988f;
-        b *= 1.008f;
+        r *= 1.008f;
+        g *= 0.994f;
+        b *= 1.000f;
         const float postLum = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
         const float norm = preLum / postLum;
         r *= norm;
@@ -832,10 +832,11 @@ static inline void applyIphoneColor(float& r, float& g, float& b, float lum, flo
         g *= 1.0f - 0.038f * yelW;
     }
     if (skinW > 0.0f) {
-        // Rosy-warm iPhone skin: trim green slightly & keep red/blue clean (shifts 26 deg olive -> 16 deg peach-rose)
-        r *= 1.0f + 0.032f * skinW;
-        g *= 1.0f - 0.034f * skinW;
-        b *= 1.0f + 0.014f * skinW;
+        // Warm, healthy natural iPhone skin (gentle red warmth + tiny green trim; never boost blue
+        // or shaded skin turns purple/ashy!)
+        r *= 1.0f + 0.022f * skinW;
+        g *= 1.0f - 0.012f * skinW;
+        b *= 1.0f - 0.006f * skinW;
     }
     if (redW > 0.0f) {
         // Crisp, clean crimson & rose pinks

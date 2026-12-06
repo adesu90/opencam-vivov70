@@ -1366,7 +1366,7 @@ public class CameraController2 extends CameraController {
         private void setFaceDetectMode(CaptureRequest.Builder builder) {
             if (sessionType == SessionType.SESSIONTYPE_EXTENSION) {
                 // don't set for extensions
-            } else if (has_face_detect_mode)
+            } else if (has_face_detect_mode && !face_priority_suspended)
                 builder.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, face_detect_mode);
             else
                 builder.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF);
@@ -7046,11 +7046,13 @@ public class CameraController2 extends CameraController {
         if (camera_settings.face_priority_suspended == suspended)
             return;
         camera_settings.face_priority_suspended = suspended;
-        if (previewBuilder != null && camera_settings.setSceneMode(previewBuilder)) {
+        if (previewBuilder != null) {
+            camera_settings.setSceneMode(previewBuilder);
+            camera_settings.setFaceDetectMode(previewBuilder);
             try {
                 setRepeatingRequest();
             } catch (CameraAccessException e) {
-                MyDebug.logStackTrace(TAG, "failed to update scene mode for face priority", e);
+                MyDebug.logStackTrace(TAG, "failed to update face priority state", e);
             }
         }
     }
