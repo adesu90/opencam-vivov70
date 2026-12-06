@@ -1171,11 +1171,10 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                     r = std::max(0.0f, lum + (r - lum) * scale);
                     g = std::max(0.0f, lum + (g - lum) * scale);
                     b = std::max(0.0f, lum + (b - lum) * scale);
-                    // Subtle warm-neutral skin balance (luminance-preserving, zero purple/magenta cast)
+                    // Clean neutral-peach skin balance (zero purple AND zero yellow shift under sunlight)
                     const float preL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                    r *= 1.0f + 0.016f * kp;
-                    g *= 1.0f - 0.008f * kp;
-                    b *= 1.0f - 0.010f * kp;
+                    r *= 1.0f + 0.012f * kp;
+                    g *= 1.0f - 0.006f * kp;
                     const float postL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
                     const float lNorm = preL / postL;
                     r *= lNorm;
@@ -1437,6 +1436,651 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyIphoneJpeg
     });
 
     env->SetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(pixels.data()));
+}
+
+JNIEXPORT void JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRefinement(
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jintArray argbPixelsArr,
+        jint width,
+        jint height,
+        jbyteArray skyMaskArr,
+        jbyteArray vegMaskArr,
+        jbyteArray waterMaskArr,
+        jbyteArray earthMaskArr,
+        jbyteArray archMaskArr,
+        jbyteArray animalMaskArr,
+        jint maskW,
+        jint maskH) {
+    if (argbPixelsArr == nullptr || width <= 16 || height <= 16 || maskW <= 1 || maskH <= 1) return;
+    const size_t N = static_cast<size_t>(width) * height;
+    const size_t M = static_cast<size_t>(maskW) * maskH;
+    if (static_cast<size_t>(env->GetArrayLength(argbPixelsArr)) < N) return;
+
+    std::vector<uint32_t> pixels(N);
+    env->GetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(pixels.data()));
+
+    auto loadMask = [&](jbyteArray arr, std::vector<float>& dst) -> bool {
+        if (arr == nullptr || static_cast<size_t>(env->GetArrayLength(arr)) < M) return false;
+        std::vector<uint8_t> raw(M);
+        env->GetByteArrayRegion(arr, 0, static_cast<jsize>(M), reinterpret_cast<jbyte*>(raw.data()));
+        dst.resize(M);
+        double sum = 0.0;
+        for (size_t i = 0; i < M; ++i) {
+            float v = raw[i] * (1.0f / 255.0f);
+            dst[i] = v;
+            sum += v;
+        }
+        if (sum / static_cast<double>(M) < 0.004) {
+            dst.clear();
+            return false;
+        }
+        return true;
+    };
+
+    std::vector<float> skyM, vegM, watM, earM, arcM, aniM;
+    const bool hasSky = loadMask(skyMaskArr, skyM);
+    const bool hasVeg = loadMask(vegMaskArr, vegM);
+    const bool hasWat = loadMask(waterMaskArr, watM);
+    const bool hasEar = loadMask(earthMaskArr, earM);
+    const bool hasArc = loadMask(archMaskArr, arcM);
+    const bool hasAni = loadMask(animalMaskArr, aniM);
+    if (!hasSky && !hasVeg && !hasWat && !hasEar && !hasArc && !hasAni) return;
+
+    float srgbToLin[256];
+    for (int i = 0; i < 256; ++i) {
+        const float s = static_cast<float>(i) / 255.0f;
+        srgbToLin[i] = (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
+    }
+
+    auto smoothstep = [](float e0, float e1, float x) -> float {
+        float t = std::max(0.0f, std::min(1.0f, (x - e0) / std::max(1e-5f, e1 - e0)));
+        return t * t * (3.0f - 2.0f * t);
+    };
+
+    // Build 256x256 perceptual luminance guide from the photo for edge-aware joint-bilateral
+    // mask refinement (snaps low-res NPU boundaries cleanly to tree branches, rooflines & fur -> zero halo!)
+    std::vector<float> guideL(M, 0.0f);
+    std::vector<int> guideCnt(M, 0);
+    for (int y = 0; y < height; ++y) {
+        const int my = std::min(maskH - 1, (y * maskH) / height);
+        const uint32_t* pRow = pixels.data() + static_cast<size_t>(y) * width;
+        float* gRow = guideL.data() + static_cast<size_t>(my) * maskW;
+        int* cRow = guideCnt.data() + static_cast<size_t>(my) * maskW;
+        for (int x = 0; x < width; ++x) {
+            const int mx = std::min(maskW - 1, (x * maskW) / width);
+            const uint32_t p = pRow[x];
+            const float ly = 0.2126f * srgbToLin[(p >> 16) & 0xFF]
+                           + 0.7152f * srgbToLin[(p >> 8) & 0xFF]
+                           + 0.0722f * srgbToLin[p & 0xFF];
+            gRow[mx] += std::sqrt(std::max(0.0f, ly));
+            cRow[mx]++;
+        }
+    }
+    for (size_t i = 0; i < M; ++i) {
+        guideL[i] /= static_cast<float>(std::max(1, guideCnt[i]));
+    }
+
+    auto jointBilateralRefine = [&](std::vector<float>& m) {
+        if (m.empty()) return;
+        std::vector<float> out(M, 0.0f);
+        const float inv2SigmaR2 = 1.0f / (2.0f * 0.09f * 0.09f);
+        static constexpr float kSp[5] = {0.368f, 0.779f, 1.0f, 0.779f, 0.368f};
+        for (int y = 0; y < maskH; ++y) {
+            for (int x = 0; x < maskW; ++x) {
+                const size_t ci = static_cast<size_t>(y) * maskW + x;
+                const float g0 = guideL[ci];
+                float wSum = 0.0f, vSum = 0.0f;
+                for (int dy = -2; dy <= 2; ++dy) {
+                    const int sy = std::max(0, std::min(maskH - 1, y + dy));
+                    const size_t sRow = static_cast<size_t>(sy) * maskW;
+                    const float wy = kSp[dy + 2];
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        const int sx = std::max(0, std::min(maskW - 1, x + dx));
+                        const float diff = guideL[sRow + sx] - g0;
+                        const float w = wy * kSp[dx + 2] * std::exp(-diff * diff * inv2SigmaR2);
+                        wSum += w;
+                        vSum += w * m[sRow + sx];
+                    }
+                }
+                out[ci] = (wSum > 1e-5f) ? (vSum / wSum) : m[ci];
+            }
+        }
+        m.swap(out);
+    };
+
+    jointBilateralRefine(skyM);
+    jointBilateralRefine(vegM);
+    jointBilateralRefine(watM);
+    jointBilateralRefine(earM);
+    jointBilateralRefine(arcM);
+    jointBilateralRefine(aniM);
+
+    // Coarse local luminance base (BS=12) for subtle semantic micro-clarity on clouds, foliage, water, mountains & fur
+    const int BS = 12;
+    const int bw = (width + BS - 1) / BS;
+    const int bh = (height + BS - 1) / BS;
+    std::vector<float> baseLum(static_cast<size_t>(bw) * bh, 0.0f);
+    std::vector<int> bCnt(static_cast<size_t>(bw) * bh, 0);
+    for (int y = 0; y < height; ++y) {
+        const uint32_t* pRow = pixels.data() + static_cast<size_t>(y) * width;
+        float* bRow = baseLum.data() + static_cast<size_t>(y / BS) * bw;
+        int* cRow = bCnt.data() + static_cast<size_t>(y / BS) * bw;
+        for (int x = 0; x < width; ++x) {
+            const uint32_t p = pRow[x];
+            bRow[x / BS] += 0.2126f * srgbToLin[(p >> 16) & 0xFF]
+                          + 0.7152f * srgbToLin[(p >> 8) & 0xFF]
+                          + 0.0722f * srgbToLin[p & 0xFF];
+            cRow[x / BS]++;
+        }
+    }
+    for (size_t i = 0; i < baseLum.size(); ++i) {
+        baseLum[i] /= static_cast<float>(std::max(1, bCnt[i]));
+    }
+    // 1 pass 3x3 box blur on BS=12 grid -> smooth ~36px clarity base
+    {
+        std::vector<float> tmp(baseLum.size());
+        for (int y = 0; y < bh; ++y)
+            for (int x = 0; x < bw; ++x) {
+                float s3 = 0.0f;
+                for (int d = -1; d <= 1; ++d)
+                    s3 += baseLum[static_cast<size_t>(y) * bw + std::max(0, std::min(bw - 1, x + d))];
+                tmp[static_cast<size_t>(y) * bw + x] = s3 / 3.0f;
+            }
+        for (int y = 0; y < bh; ++y)
+            for (int x = 0; x < bw; ++x) {
+                float s3 = 0.0f;
+                for (int d = -1; d <= 1; ++d)
+                    s3 += tmp[static_cast<size_t>(std::max(0, std::min(bh - 1, y + d))) * bw + x];
+                baseLum[static_cast<size_t>(y) * bw + x] = s3 / 3.0f;
+            }
+    }
+
+    const int numThreads = ultraraw::clampNumThreads(0);
+    ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            uint32_t* pRow = pixels.data() + static_cast<size_t>(y) * width;
+            const float myf = (static_cast<float>(y) + 0.5f) * static_cast<float>(maskH) / static_cast<float>(height) - 0.5f;
+            const int y0 = std::max(0, std::min(maskH - 1, static_cast<int>(std::floor(myf))));
+            const int y1 = std::min(maskH - 1, y0 + 1);
+            const float ty = std::max(0.0f, std::min(1.0f, myf - y0));
+            const size_t mRow0 = static_cast<size_t>(y0) * maskW;
+            const size_t mRow1 = static_cast<size_t>(y1) * maskW;
+
+            const float byf = std::max(0.0f, std::min(static_cast<float>(bh - 1), (y + 0.5f) / BS - 0.5f));
+            const int by0 = static_cast<int>(byf), by1 = std::min(bh - 1, by0 + 1);
+            const float bty = byf - by0;
+            const size_t bRow0 = static_cast<size_t>(by0) * bw;
+            const size_t bRow1 = static_cast<size_t>(by1) * bw;
+
+            for (int x = 0; x < width; ++x) {
+                const float mxf = (static_cast<float>(x) + 0.5f) * static_cast<float>(maskW) / static_cast<float>(width) - 0.5f;
+                const int x0 = std::max(0, std::min(maskW - 1, static_cast<int>(std::floor(mxf))));
+                const int x1 = std::min(maskW - 1, x0 + 1);
+                const float tx = std::max(0.0f, std::min(1.0f, mxf - x0));
+
+                auto sampleM = [&](const std::vector<float>& m) -> float {
+                    if (m.empty()) return 0.0f;
+                    return (m[mRow0 + x0] * (1.0f - tx) + m[mRow0 + x1] * tx) * (1.0f - ty)
+                         + (m[mRow1 + x0] * (1.0f - tx) + m[mRow1 + x1] * tx) * ty;
+                };
+
+                const float wSky = sampleM(skyM);
+                const float wVeg = sampleM(vegM);
+                const float wWat = sampleM(watM);
+                const float wEar = sampleM(earM);
+                const float wArc = sampleM(arcM);
+                const float wAni = sampleM(aniM);
+                if (wSky < 0.03f && wVeg < 0.03f && wWat < 0.03f
+                        && wEar < 0.03f && wArc < 0.03f && wAni < 0.03f) {
+                    continue;
+                }
+
+                const uint32_t p = pRow[x];
+                float r = srgbToLin[(p >> 16) & 0xFF];
+                float g = srgbToLin[(p >> 8) & 0xFF];
+                float b = srgbToLin[p & 0xFF];
+                float lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+
+                const float bxf = std::max(0.0f, std::min(static_cast<float>(bw - 1), (x + 0.5f) / BS - 0.5f));
+                const int bx0 = static_cast<int>(bxf), bx1 = std::min(bw - 1, bx0 + 1);
+                const float btx = bxf - bx0;
+                const float localBase = (baseLum[bRow0 + bx0] * (1.0f - btx) + baseLum[bRow0 + bx1] * btx) * (1.0f - bty)
+                                      + (baseLum[bRow1 + bx0] * (1.0f - btx) + baseLum[bRow1 + bx1] * btx) * bty;
+                const float detail = lum - localBase;
+
+                // 1. SKY: gentle highlight pull & azure sky clarity (never darkens non-sky blue objects!)
+                if (wSky > 0.03f && lum > 0.12f) {
+                    const float brightGate = smoothstep(0.25f, 0.78f, lum);
+                    const float blueGate = smoothstep(0.95f, 1.15f, b / std::max(1e-4f, r));
+                    // Gentle exposure pull on bright skies so clouds & blue retain rich gradation
+                    const float skyPull = std::exp2(-0.22f * wSky * brightGate * (0.45f + 0.55f * blueGate));
+                    // Subtle cloud micro-contrast
+                    const float cloudClar = 1.0f + std::max(-0.08f, std::min(0.08f, (detail / std::max(0.05f, lum)) * 0.14f * wSky));
+                    const float k = skyPull * cloudClar;
+                    r *= k; g *= k; b *= k;
+                    lum *= k;
+                    if (blueGate > 0.05f) {
+                        const float satBoost = 1.0f + 0.22f * wSky * blueGate * (1.0f - smoothstep(0.75f, 0.96f, lum));
+                        const float y = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                        r = std::max(0.0f, y + (r - y) * satBoost);
+                        g = std::max(0.0f, y + (g - y) * satBoost);
+                        b = std::max(0.0f, y + (b - y) * satBoost);
+                    }
+                }
+
+                // 2. VEGETATION (trees, grass, plants, rice fields): lush emerald depth & crisp leaf micro-clarity
+                if (wVeg > 0.03f && lum > 0.008f && lum < 0.90f) {
+                    const float greenGate = smoothstep(0.92f, 1.12f, g / std::max(1e-4f, std::min(r, b)));
+                    const float vegClar = 1.0f + std::max(-0.08f, std::min(0.08f, (detail / std::max(0.03f, lum)) * 0.12f * wVeg));
+                    r *= vegClar; g *= vegClar; b *= vegClar;
+                    lum *= vegClar;
+                    if (greenGate > 0.05f) {
+                        const float w = wVeg * greenGate;
+                        const float y = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                        const float satBoost = 1.0f + 0.14f * w;
+                        r = std::max(0.0f, y + (r - y) * satBoost) * (1.0f - 0.022f * w);
+                        g = std::max(0.0f, y + (g - y) * satBoost) * (1.0f + 0.036f * w);
+                        b = std::max(0.0f, y + (b - y) * satBoost);
+                        lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                    }
+                }
+
+                // 3. WATER & SEA: crisp turquoise/azure clarity + sparkle (preserves warm sunset reflections)
+                if (wWat > 0.03f && lum > 0.01f && lum < 0.94f) {
+                    const float watClar = 1.0f + std::max(-0.09f, std::min(0.09f, (detail / std::max(0.04f, lum)) * 0.14f * wWat));
+                    r *= watClar; g *= watClar; b *= watClar;
+                    lum *= watClar;
+                    const float coolWater = smoothstep(0.85f, 1.10f, std::max(g, b) / std::max(1e-4f, r));
+                    if (coolWater > 0.05f) {
+                        const float w = wWat * coolWater;
+                        const float y = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                        const float satBoost = 1.0f + 0.18f * w;
+                        r = std::max(0.0f, y + (r - y) * satBoost) * (1.0f - 0.018f * w);
+                        g = std::max(0.0f, y + (g - y) * satBoost) * (1.0f + 0.016f * w);
+                        b = std::max(0.0f, y + (b - y) * satBoost) * (1.0f + 0.028f * w);
+                        lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                    }
+                }
+
+                // 4. MOUNTAIN / EARTH: gentle atmospheric dehaze & layered depth
+                if (wEar > 0.03f && lum > 0.015f && lum < 0.85f) {
+                    const float earClar = 1.0f + std::max(-0.08f, std::min(0.08f, (detail / std::max(0.03f, lum)) * 0.14f * wEar));
+                    // Subtle haze anchor on washed-out distant hills
+                    const float hazePull = 1.0f - 0.045f * wEar * smoothstep(0.06f, 0.35f, lum) * (1.0f - smoothstep(0.45f, 0.78f, lum));
+                    const float k = earClar * hazePull;
+                    r *= k; g *= k; b *= k;
+                    lum *= k;
+                }
+
+                // 5. ARCHITECTURE / BUILDING / ROAD: clean neutral whites & concrete + subtle edge clarity
+                if (wArc > 0.03f && lum > 0.02f && lum < 0.94f) {
+                    const float arcClar = 1.0f + std::max(-0.06f, std::min(0.06f, (detail / std::max(0.04f, lum)) * 0.09f * wArc));
+                    r *= arcClar; g *= arcClar; b *= arcClar;
+                    lum *= arcClar;
+                    const float maxC = std::max(r, std::max(g, b));
+                    const float minC = std::min(r, std::min(g, b));
+                    const float s = (maxC > 1e-4f) ? (maxC - minC) / maxC : 0.0f;
+                    if (s < 0.16f && lum > 0.18f) {
+                        const float neut = (1.0f - smoothstep(0.05f, 0.16f, s)) * 0.22f * wArc;
+                        r = r + neut * (lum - r);
+                        g = g + neut * (lum - g);
+                        b = b + neut * (lum - b);
+                    }
+                }
+
+                // 6. ANIMALS / PETS: crisp fur/feather clarity + gentle backlit fur lift + rich natural color
+                if (wAni > 0.03f && lum > 0.006f && lum < 0.92f) {
+                    const float darkFur = (1.0f - smoothstep(0.04f, 0.22f, lum)) * smoothstep(0.004f, 0.02f, lum);
+                    const float furLift = std::exp2(0.18f * wAni * darkFur);
+                    const float furClar = 1.0f + std::max(-0.10f, std::min(0.10f, (detail / std::max(0.03f, lum)) * 0.18f * wAni));
+                    const float k = furLift * furClar;
+                    r *= k; g *= k; b *= k;
+                    lum *= k;
+                    const float y = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                    const float satBoost = 1.0f + 0.10f * wAni * (1.0f - smoothstep(0.65f, 0.90f, lum));
+                    r = std::max(0.0f, y + (r - y) * satBoost);
+                    g = std::max(0.0f, y + (g - y) * satBoost);
+                    b = std::max(0.0f, y + (b - y) * satBoost);
+                }
+
+                auto toSrgb8 = [](float v) -> uint32_t {
+                    float c = std::max(0.0f, std::min(1.0f, v));
+                    float s = (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
+                    return static_cast<uint32_t>(std::max(0, std::min(255, static_cast<int>(s * 255.0f + 0.5f))));
+                };
+                pRow[x] = 0xFF000000u | (toSrgb8(r) << 16) | (toSrgb8(g) << 8) | toSrgb8(b);
+            }
+        }
+    });
+
+    env->SetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(pixels.data()));
+}
+
+JNIEXPORT void JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuIntelligenceRefinement(
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jintArray argbPixelsArr,
+        jint width,
+        jint height,
+        jfloat foodScore,
+        jfloat flowerScore,
+        jfloat sunsetScore,
+        jfloat nightScore,
+        jboolean hasFaceFeatures,
+        jfloat lEx, jfloat lEy, jfloat lEr,
+        jfloat rEx, jfloat rEy, jfloat rEr,
+        jfloat mX0, jfloat mY0, jfloat mX1, jfloat mY1,
+        jbyteArray depthMapArr,
+        jint depthW,
+        jint depthH) {
+    if (argbPixelsArr == nullptr || width <= 16 || height <= 16) return;
+    const size_t N = static_cast<size_t>(width) * height;
+    if (static_cast<size_t>(env->GetArrayLength(argbPixelsArr)) < N) return;
+
+    const bool doFood = (foodScore > 0.25f);
+    const bool doFlower = (flowerScore > 0.25f);
+    const bool doSunset = (sunsetScore > 0.25f);
+    const bool doNight = (nightScore > 0.25f);
+    const bool doFace = (hasFaceFeatures == JNI_TRUE);
+    std::vector<float> depthM;
+    bool doDepth = false;
+    if (depthMapArr != nullptr && depthW > 1 && depthH > 1) {
+        const size_t D = static_cast<size_t>(depthW) * depthH;
+        if (static_cast<size_t>(env->GetArrayLength(depthMapArr)) >= D) {
+            std::vector<uint8_t> raw(D);
+            env->GetByteArrayRegion(depthMapArr, 0, static_cast<jsize>(D), reinterpret_cast<jbyte*>(raw.data()));
+            depthM.resize(D);
+            for (size_t i = 0; i < D; ++i) depthM[i] = raw[i] * (1.0f / 255.0f);
+            doDepth = true;
+        }
+    }
+    if (!doFood && !doFlower && !doSunset && !doNight && !doFace && !doDepth) return;
+
+    std::vector<uint32_t> pixels(N);
+    env->GetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(pixels.data()));
+
+    float srgbToLin[256];
+    for (int i = 0; i < 256; ++i) {
+        const float s = static_cast<float>(i) / 255.0f;
+        srgbToLin[i] = (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
+    }
+
+    auto smoothstep = [](float e0, float e1, float x) -> float {
+        float t = std::max(0.0f, std::min(1.0f, (x - e0) / std::max(1e-5f, e1 - e0)));
+        return t * t * (3.0f - 2.0f * t);
+    };
+
+    // Fast coarse base luma (BS=8) for eye catchlight clarity, food texture & 3D foreground depth pop
+    const int BS = 8;
+    const int bw = (width + BS - 1) / BS;
+    const int bh = (height + BS - 1) / BS;
+    std::vector<float> baseLum(static_cast<size_t>(bw) * bh, 0.0f);
+    std::vector<int> bCnt(static_cast<size_t>(bw) * bh, 0);
+    for (int y = 0; y < height; ++y) {
+        const uint32_t* pRow = pixels.data() + static_cast<size_t>(y) * width;
+        float* bRow = baseLum.data() + static_cast<size_t>(y / BS) * bw;
+        int* cRow = bCnt.data() + static_cast<size_t>(y / BS) * bw;
+        for (int x = 0; x < width; ++x) {
+            const uint32_t p = pRow[x];
+            bRow[x / BS] += 0.2126f * srgbToLin[(p >> 16) & 0xFF]
+                          + 0.7152f * srgbToLin[(p >> 8) & 0xFF]
+                          + 0.0722f * srgbToLin[p & 0xFF];
+            cRow[x / BS]++;
+        }
+    }
+    for (size_t i = 0; i < baseLum.size(); ++i) {
+        baseLum[i] /= static_cast<float>(std::max(1, bCnt[i]));
+    }
+
+    const float minDim = static_cast<float>(std::min(width, height));
+    const float invW = 1.0f / static_cast<float>(width);
+    const float invH = 1.0f / static_cast<float>(height);
+    const float lExPx = lEx * width, lEyPx = lEy * height, lErPx = std::max(4.0f, lEr * minDim);
+    const float rExPx = rEx * width, rEyPx = rEy * height, rErPx = std::max(4.0f, rEr * minDim);
+    const float mCx = 0.5f * (mX0 + mX1) * width;
+    const float mCy = 0.5f * (mY0 + mY1) * height;
+    const float mRx = std::max(6.0f, 0.55f * (mX1 - mX0) * width);
+    const float mRy = std::max(4.0f, 0.65f * (mY1 - mY0) * height);
+
+    const float wFood = doFood ? std::min(1.0f, (foodScore - 0.25f) / 0.45f) : 0.0f;
+    const float wFlower = doFlower ? std::min(1.0f, (flowerScore - 0.25f) / 0.45f) : 0.0f;
+    const float wSunset = doSunset ? std::min(1.0f, (sunsetScore - 0.25f) / 0.45f) : 0.0f;
+    const float wNight = doNight ? std::min(1.0f, (nightScore - 0.25f) / 0.45f) : 0.0f;
+
+    const int numThreads = ultraraw::clampNumThreads(0);
+    ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            uint32_t* pRow = pixels.data() + static_cast<size_t>(y) * width;
+            const float ny = static_cast<float>(y) * invH;
+            const float byf = std::max(0.0f, std::min(static_cast<float>(bh - 1), (y + 0.5f) / BS - 0.5f));
+            const int by0 = static_cast<int>(byf), by1 = std::min(bh - 1, by0 + 1);
+            const float bty = byf - by0;
+            const size_t bRow0 = static_cast<size_t>(by0) * bw;
+            const size_t bRow1 = static_cast<size_t>(by1) * bw;
+
+            float dyf = 0.0f, dty = 0.0f;
+            int dy0 = 0, dy1 = 0;
+            size_t dRow0 = 0, dRow1 = 0;
+            if (doDepth) {
+                dyf = std::max(0.0f, std::min(static_cast<float>(depthH - 1), (y + 0.5f) * depthH * invH - 0.5f));
+                dy0 = static_cast<int>(dyf);
+                dy1 = std::min(depthH - 1, dy0 + 1);
+                dty = dyf - dy0;
+                dRow0 = static_cast<size_t>(dy0) * depthW;
+                dRow1 = static_cast<size_t>(dy1) * depthW;
+            }
+
+            for (int x = 0; x < width; ++x) {
+                const uint32_t p = pRow[x];
+                float r = srgbToLin[(p >> 16) & 0xFF];
+                float g = srgbToLin[(p >> 8) & 0xFF];
+                float b = srgbToLin[p & 0xFF];
+                float lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+
+                const float bxf = std::max(0.0f, std::min(static_cast<float>(bw - 1), (x + 0.5f) / BS - 0.5f));
+                const int bx0 = static_cast<int>(bxf), bx1 = std::min(bw - 1, bx0 + 1);
+                const float btx = bxf - bx0;
+                const float localBase = (baseLum[bRow0 + bx0] * (1.0f - btx) + baseLum[bRow0 + bx1] * btx) * (1.0f - bty)
+                                      + (baseLum[bRow1 + bx0] * (1.0f - btx) + baseLum[bRow1 + bx1] * btx) * bty;
+                const float detail = lum - localBase;
+
+                // 1. 3D Monocular Depth micro-clarity (foreground crisper, far haze anchored)
+                if (doDepth && lum > 0.01f && lum < 0.92f) {
+                    const float dxf = std::max(0.0f, std::min(static_cast<float>(depthW - 1), (x + 0.5f) * depthW * invW - 0.5f));
+                    const int dx0 = static_cast<int>(dxf), dx1 = std::min(depthW - 1, dx0 + 1);
+                    const float dtx = dxf - dx0;
+                    const float depthVal = (depthM[dRow0 + dx0] * (1.0f - dtx) + depthM[dRow0 + dx1] * dtx) * (1.0f - dty)
+                                         + (depthM[dRow1 + dx0] * (1.0f - dtx) + depthM[dRow1 + dx1] * dtx) * dty;
+                    const float fgMask = smoothstep(0.55f, 0.90f, depthVal);
+                    if (fgMask > 0.02f) {
+                        const float k = 1.0f + std::max(-0.06f, std::min(0.06f, (detail / std::max(0.03f, lum)) * 0.10f * fgMask));
+                        r *= k; g *= k; b *= k; lum *= k;
+                    }
+                }
+
+                // 2. Scene Context Adjustments (Food, Flower, Sunset/Golden Hour, Night/City)
+                if (wFood > 0.01f && lum > 0.015f && lum < 0.92f) {
+                    // Warm appetizing food tone + gentle texture micro-clarity
+                    const float midM = smoothstep(0.03f, 0.20f, lum) * (1.0f - smoothstep(0.70f, 0.92f, lum));
+                    const float fClar = 1.0f + std::max(-0.07f, std::min(0.07f, (detail / std::max(0.04f, lum)) * 0.12f * wFood * midM));
+                    r *= fClar * (1.0f + 0.024f * wFood * midM);
+                    g *= fClar * (1.0f + 0.006f * wFood * midM);
+                    b *= fClar * (1.0f - 0.022f * wFood * midM);
+                    lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                }
+                if (wFlower > 0.01f && lum > 0.015f && lum < 0.92f) {
+                    const float maxC = std::max(r, std::max(g, b));
+                    const float minC = std::min(r, std::min(g, b));
+                    const float sat = (maxC > 1e-4f) ? (maxC - minC) / maxC : 0.0f;
+                    const float petalM = smoothstep(0.25f, 0.60f, sat) * (1.0f - smoothstep(0.75f, 0.94f, lum));
+                    if (petalM > 0.02f) {
+                        const float satB = 1.0f + 0.12f * wFlower * petalM;
+                        r = std::max(0.0f, lum + (r - lum) * satB);
+                        g = std::max(0.0f, lum + (g - lum) * satB);
+                        b = std::max(0.0f, lum + (b - lum) * satB);
+                    }
+                }
+                if (wSunset > 0.01f && ny < 0.65f && lum > 0.10f) {
+                    const float upperM = (1.0f - smoothstep(0.35f, 0.65f, ny)) * smoothstep(0.12f, 0.45f, lum);
+                    const float warmSky = smoothstep(0.98f, 1.25f, r / std::max(1e-4f, b));
+                    const float ws = wSunset * upperM * warmSky;
+                    if (ws > 0.02f) {
+                        r *= 1.0f + 0.032f * ws;
+                        g *= 1.0f + 0.008f * ws;
+                        b *= 1.0f - 0.025f * ws;
+                        lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                    }
+                }
+                if (wNight > 0.01f) {
+                    // Clean deep night blacks (no grey haze) + vibrant city/neon lights
+                    if (lum < 0.035f) {
+                        const float blk = 1.0f - 0.10f * wNight * (1.0f - smoothstep(0.004f, 0.035f, lum));
+                        r *= blk; g *= blk; b *= blk; lum *= blk;
+                    } else if (lum > 0.35f && lum < 0.94f) {
+                        const float litPop = 1.0f + 0.14f * wNight * smoothstep(0.35f, 0.70f, lum);
+                        r = std::max(0.0f, lum + (r - lum) * litPop);
+                        g = std::max(0.0f, lum + (g - lum) * litPop);
+                        b = std::max(0.0f, lum + (b - lum) * litPop);
+                    }
+                }
+
+                // 3. 478-Point Face Landmarker: Eye/Iris Catchlight & Clarity + Natural Lips & Teeth
+                if (doFace) {
+                    const float fx = static_cast<float>(x), fy = static_cast<float>(y);
+                    // Left & right eye ellipses (aspect 1.0 x 0.68 for natural eye shape)
+                    const float ldx = (fx - lExPx) / lErPx;
+                    const float ldy = (fy - lEyPx) / (lErPx * 0.68f);
+                    const float rdx = (fx - rExPx) / rErPx;
+                    const float rdy = (fy - rEyPx) / (rErPx * 0.68f);
+                    const float dEye2 = std::min(ldx * ldx + ldy * ldy, rdx * rdx + rdy * rdy);
+                    if (dEye2 < 1.25f) {
+                        const float eyeW = 1.0f - smoothstep(0.45f, 1.25f, dEye2);
+                        // Crisp iris micro-clarity + gentle catchlight sparkle
+                        const float eyeClar = 1.0f + std::max(-0.12f, std::min(0.16f, (detail / std::max(0.02f, lum)) * 0.24f * eyeW));
+                        const float catchBoost = (lum > 0.30f && detail > 0.03f) ? (1.0f + 0.08f * eyeW) : 1.0f;
+                        const float k = eyeClar * catchBoost;
+                        r *= k; g *= k; b *= k;
+                        lum *= k;
+                    }
+
+                    // Mouth / Lip & Teeth ellipse
+                    const float mdx = (fx - mCx) / mRx;
+                    const float mdy = (fy - mCy) / mRy;
+                    const float dMouth2 = mdx * mdx + mdy * mdy;
+                    if (dMouth2 < 1.15f && lum > 0.02f) {
+                        const float mouthW = 1.0f - smoothstep(0.45f, 1.15f, dMouth2);
+                        const float maxC = std::max(r, std::max(g, b));
+                        const float minC = std::min(r, std::min(g, b));
+                        const float sat = (maxC > 1e-4f) ? (maxC - minC) / maxC : 0.0f;
+                        if (r > g * 1.12f && sat > 0.16f) {
+                            // Natural healthy lip vitality
+                            const float lipW = mouthW * smoothstep(0.16f, 0.35f, sat);
+                            r *= 1.0f + 0.025f * lipW;
+                            g *= 1.0f - 0.015f * lipW;
+                        } else if (lum > 0.32f && sat < 0.22f) {
+                            // Subtle anti-yellow brightening on teeth under warm light
+                            const float teethW = mouthW * (1.0f - smoothstep(0.10f, 0.22f, sat)) * smoothstep(0.32f, 0.55f, lum);
+                            b *= 1.0f + 0.032f * teethW;
+                            g *= 1.0f + 0.010f * teethW;
+                        }
+                    }
+                }
+
+                auto toSrgb8 = [](float v) -> uint32_t {
+                    float c = std::max(0.0f, std::min(1.0f, v));
+                    float s = (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
+                    return static_cast<uint32_t>(std::max(0, std::min(255, static_cast<int>(s * 255.0f + 0.5f))));
+                };
+                pRow[x] = 0xFF000000u | (toSrgb8(r) << 16) | (toSrgb8(g) << 8) | toSrgb8(b);
+            }
+        }
+    });
+
+    env->SetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(pixels.data()));
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeBuildUltraHdrGainMap(
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jintArray argbPixelsArr,
+        jint width,
+        jint height,
+        jint gw,
+        jint gh) {
+    if (argbPixelsArr == nullptr || width <= 16 || height <= 16 || gw <= 4 || gh <= 4) return nullptr;
+    const size_t N = static_cast<size_t>(width) * height;
+    if (static_cast<size_t>(env->GetArrayLength(argbPixelsArr)) < N) return nullptr;
+
+    std::vector<uint32_t> pixels(N);
+    env->GetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(pixels.data()));
+
+    float srgbToLin[256];
+    for (int i = 0; i < 256; ++i) {
+        const float s = static_cast<float>(i) / 255.0f;
+        srgbToLin[i] = (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
+    }
+    auto smoothstep = [](float e0, float e1, float x) -> float {
+        float t = std::max(0.0f, std::min(1.0f, (x - e0) / std::max(1e-5f, e1 - e0)));
+        return t * t * (3.0f - 2.0f * t);
+    };
+
+    const size_t G = static_cast<size_t>(gw) * gh;
+    std::vector<float> acc(G, 0.0f);
+    std::vector<int> cnt(G, 0);
+    for (int y = 0; y < height; ++y) {
+        const int gy = std::min(gh - 1, (y * gh) / height);
+        const uint32_t* pRow = pixels.data() + static_cast<size_t>(y) * width;
+        float* aRow = acc.data() + static_cast<size_t>(gy) * gw;
+        int* cRow = cnt.data() + static_cast<size_t>(gy) * gw;
+        for (int x = 0; x < width; ++x) {
+            const int gx = std::min(gw - 1, (x * gw) / width);
+            const uint32_t p = pRow[x];
+            const float r = srgbToLin[(p >> 16) & 0xFF];
+            const float g = srgbToLin[(p >> 8) & 0xFF];
+            const float b = srgbToLin[p & 0xFF];
+            const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            const float peak = std::max(lum, 0.85f * std::max(r, std::max(g, b)));
+            // Smooth HDR boost strictly for true highlights (>0.55 linear: sky, sun, speculars, lamps)
+            const float gain = smoothstep(0.55f, 0.98f, peak);
+            aRow[gx] += gain;
+            cRow[gx]++;
+        }
+    }
+    for (size_t i = 0; i < G; ++i) {
+        acc[i] /= static_cast<float>(std::max(1, cnt[i]));
+    }
+    // 2 passes of 3x3 box blur for silky halo-free HDR Gainmap transitions
+    std::vector<float> tmp(G);
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int y = 0; y < gh; ++y)
+            for (int x = 0; x < gw; ++x) {
+                float s3 = 0.0f;
+                for (int d = -1; d <= 1; ++d)
+                    s3 += acc[static_cast<size_t>(y) * gw + std::max(0, std::min(gw - 1, x + d))];
+                tmp[static_cast<size_t>(y) * gw + x] = s3 / 3.0f;
+            }
+        for (int y = 0; y < gh; ++y)
+            for (int x = 0; x < gw; ++x) {
+                float s3 = 0.0f;
+                for (int d = -1; d <= 1; ++d)
+                    s3 += tmp[static_cast<size_t>(std::max(0, std::min(gh - 1, y + d))) * gw + x];
+                acc[static_cast<size_t>(y) * gw + x] = s3 / 3.0f;
+            }
+    }
+
+    std::vector<uint8_t> outBytes(G);
+    for (size_t i = 0; i < G; ++i) {
+        outBytes[i] = static_cast<uint8_t>(std::max(0, std::min(255, static_cast<int>(acc[i] * 255.0f + 0.5f))));
+    }
+    jbyteArray result = env->NewByteArray(static_cast<jsize>(G));
+    if (result != nullptr) {
+        env->SetByteArrayRegion(result, 0, static_cast<jsize>(G), reinterpret_cast<const jbyte*>(outBytes.data()));
+    }
+    return result;
 }
 
 JNIEXPORT void JNICALL

@@ -832,11 +832,10 @@ static inline void applyIphoneColor(float& r, float& g, float& b, float lum, flo
         g *= 1.0f - 0.038f * yelW;
     }
     if (skinW > 0.0f) {
-        // Warm, healthy natural iPhone skin (gentle red warmth + tiny green trim; never boost blue
-        // or shaded skin turns purple/ashy!)
-        r *= 1.0f + 0.022f * skinW;
+        // Clean neutral-peach iPhone skin (gentle red warmth + subtle green trim; B neutral = 0%
+        // so shaded skin never turns purple and sunlit skin never turns yellow!)
+        r *= 1.0f + 0.018f * skinW;
         g *= 1.0f - 0.012f * skinW;
-        b *= 1.0f - 0.006f * skinW;
     }
     if (redW > 0.0f) {
         // Crisp, clean crimson & rose pinks

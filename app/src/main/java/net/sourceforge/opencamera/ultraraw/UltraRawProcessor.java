@@ -192,6 +192,82 @@ public final class UltraRawProcessor {
         return true;
     }
 
+    /**
+     * Full-scene Hexagon NPU semantic refinement for iPhone 16 mode:
+     * edge-aware guided sky, vegetation, water/sea, mountain/earth, architecture & animal masks.
+     */
+    public static boolean applyNpuSceneRefinement(
+            Bitmap bitmap,
+            NpuSceneMasker.SceneMasks masks) {
+        if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()
+                || masks == null || !masks.hasAnySceneContent()) {
+            return false;
+        }
+        int w = bitmap.getWidth();
+        int h = bitmap.getHeight();
+        int[] pixels = new int[w * h];
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
+        nativeApplyNpuSceneRefinement(
+                pixels, w, h,
+                masks.skyMask, masks.vegMask, masks.waterMask,
+                masks.earthMask, masks.archMask, masks.animalMask,
+                masks.width, masks.height);
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
+        return true;
+    }
+
+    /**
+     * Applies iPhone 16 NPU Intelligence refinements: Scene Classifier (Food/Flower/Sunset/Night),
+     * 478-point Face Landmarker (Eye/Iris catchlight & clarity, natural Lips & Teeth), and MiDaS 3D Depth.
+     */
+    public static boolean applyNpuIntelligenceRefinement(
+            Bitmap bitmap,
+            NpuIphoneIntelligence.SceneContext scene,
+            NpuIphoneIntelligence.FaceFeatures face,
+            NpuIphoneIntelligence.DepthResult depth) {
+        if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()) {
+            return false;
+        }
+        int w = bitmap.getWidth();
+        int h = bitmap.getHeight();
+        int[] pixels = new int[w * h];
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
+        nativeApplyNpuIntelligenceRefinement(
+                pixels, w, h,
+                scene != null ? scene.foodScore : 0f,
+                scene != null ? scene.flowerScore : 0f,
+                scene != null ? scene.sunsetScore : 0f,
+                scene != null ? scene.nightScore : 0f,
+                face != null,
+                face != null ? face.leftEyeX : 0f,
+                face != null ? face.leftEyeY : 0f,
+                face != null ? face.leftEyeR : 0f,
+                face != null ? face.rightEyeX : 0f,
+                face != null ? face.rightEyeY : 0f,
+                face != null ? face.rightEyeR : 0f,
+                face != null ? face.mouthX0 : 0f,
+                face != null ? face.mouthY0 : 0f,
+                face != null ? face.mouthX1 : 0f,
+                face != null ? face.mouthY1 : 0f,
+                depth != null ? depth.depthMap : null,
+                depth != null ? depth.width : 0,
+                depth != null ? depth.height : 0);
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
+        return true;
+    }
+
+    /** Builds a smooth 1/4-res ALPHA_8 Ultra HDR Gainmap for Android 14+ AMOLED HDR displays. */
+    public static byte[] buildUltraHdrGainMap(Bitmap bitmap, int gw, int gh) {
+        if (!nativeLoaded || bitmap == null || bitmap.isRecycled()) {
+            return null;
+        }
+        int w = bitmap.getWidth();
+        int h = bitmap.getHeight();
+        int[] pixels = new int[w * h];
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
+        return nativeBuildUltraHdrGainMap(pixels, w, h, gw, gh);
+    }
+
     public static void releaseBatch(long handle) {
         if (handle == 0L || !nativeLoaded) return;
         nativeReleaseBatch(handle);
@@ -240,5 +316,20 @@ public final class UltraRawProcessor {
             int colorProfile);
     private static native void nativeApplyIphoneJpegLook(
             int[] argbPixels, int width, int height);
+    private static native void nativeApplyNpuSceneRefinement(
+            int[] argbPixels, int width, int height,
+            byte[] skyMask, byte[] vegMask, byte[] waterMask,
+            byte[] earthMask, byte[] archMask, byte[] animalMask,
+            int maskW, int maskH);
+    private static native void nativeApplyNpuIntelligenceRefinement(
+            int[] argbPixels, int width, int height,
+            float foodScore, float flowerScore, float sunsetScore, float nightScore,
+            boolean hasFaceFeatures,
+            float lEx, float lEy, float lEr,
+            float rEx, float rEy, float rEr,
+            float mX0, float mY0, float mX1, float mY1,
+            byte[] depthMap, int depthW, int depthH);
+    private static native byte[] nativeBuildUltraHdrGainMap(
+            int[] argbPixels, int width, int height, int gw, int gh);
     private static native void nativeReleaseBatch(long handle);
 }

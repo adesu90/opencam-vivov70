@@ -903,9 +903,11 @@ public class ImageSaver extends Thread {
 
                     // Hexagon NPU Semantic Masking (zero-AI-texture: subject-aware backlight fill + true skin-tone protection)
                     // Skip in explicit manual ISO/Shutter/EV mode so brightness matches live preview 1:1.
+                    net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks npuPersonMasks = null;
                     if (!honorManualExposure) try {
                         net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks masks =
                                 net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.analyze(appContext, outputBitmap);
+                        npuPersonMasks = masks;
                         boolean iphoneProfile = (colorProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_IPHONE);
                         float minSubj = iphoneProfile ? 0.008f : 0.025f;
                         float minSkin = iphoneProfile ? 0.0005f : 0.004f;
@@ -935,6 +937,86 @@ public class ImageSaver extends Thread {
                         }
                     } catch (Throwable npuErr) {
                         Log.w(TAG, "NPU semantic refinement skipped: " + npuErr.getMessage());
+                    }
+
+                    // iPhone 16 Full-Scene Hexagon NPU Semantic Refinement (Sky, Vegetation, Water/Sea,
+                    // Mountain/Earth, Architecture & Animals) — runs only in iPhone color profile!
+                    if (!honorManualExposure
+                            && colorProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_IPHONE) {
+                        try {
+                            net.sourceforge.opencamera.ultraraw.NpuSceneMasker.SceneMasks sceneMasks =
+                                    net.sourceforge.opencamera.ultraraw.NpuSceneMasker.analyze(appContext, outputBitmap);
+                            if (sceneMasks != null && sceneMasks.hasAnySceneContent()) {
+                                if (!outputBitmap.isMutable()) {
+                                    Bitmap mutableCopy = outputBitmap.copy(Bitmap.Config.ARGB_8888, true);
+                                    if (mutableCopy != null) {
+                                        outputBitmap.recycle();
+                                        if (outputBitmap == bitmap) bitmap = null;
+                                        rotatedBitmap = mutableCopy;
+                                        outputBitmap = mutableCopy;
+                                    }
+                                }
+                                long tSceneApply = System.nanoTime();
+                                net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuSceneRefinement(
+                                        outputBitmap, sceneMasks);
+                                double sceneApplyMs = (System.nanoTime() - tSceneApply) / 1_000_000.0;
+                                Log.i(TAG, String.format(Locale.US,
+                                        "NPU_SCENE [delegate=%s infer=%.1fms apply=%.1fms sky=%.1f%% veg=%.1f%% water=%.1f%% earth=%.1f%% arch=%.1f%% animal=%.1f%%]",
+                                        sceneMasks.delegateName, sceneMasks.inferMs, sceneApplyMs,
+                                        sceneMasks.skyCoverage * 100f, sceneMasks.vegCoverage * 100f,
+                                        sceneMasks.waterCoverage * 100f, sceneMasks.earthCoverage * 100f,
+                                        sceneMasks.archCoverage * 100f, sceneMasks.animalCoverage * 100f));
+                            }
+                        } catch (Throwable sceneErr) {
+                            Log.w(TAG, "NPU scene refinement skipped: " + sceneErr.getMessage());
+                        }
+
+                        // iPhone 16 Intelligence Suite: Scene Classifier (Food/Flower/Sunset/Night),
+                        // 478-pt Face Landmarker (Eyes/Iris & Lips/Teeth), MiDaS 3D Depth, High-Zoom ESRGAN SR,
+                        // and Android 14+ Ultra HDR Gainmap!
+                        try {
+                            if (!outputBitmap.isMutable()) {
+                                Bitmap mutableCopy = outputBitmap.copy(Bitmap.Config.ARGB_8888, true);
+                                if (mutableCopy != null) {
+                                    outputBitmap.recycle();
+                                    if (outputBitmap == bitmap) bitmap = null;
+                                    rotatedBitmap = mutableCopy;
+                                    outputBitmap = mutableCopy;
+                                }
+                            }
+                            if (totalCropFactor >= 4.0f) {
+                                net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.enhanceHighZoomInPlace(
+                                        appContext, outputBitmap, totalCropFactor);
+                            }
+                            net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.SceneContext sceneCtx =
+                                    net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.classifyScene(appContext, outputBitmap);
+                            net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.FaceFeatures faceFeat =
+                                    (npuPersonMasks != null && npuPersonMasks.skinCoverage >= 0.002f)
+                                            ? net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.detectFaceFeatures(
+                                                    appContext, outputBitmap, npuPersonMasks.faceMask,
+                                                    npuPersonMasks.width, npuPersonMasks.height)
+                                            : null;
+                            net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.DepthResult depthRes =
+                                    net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.estimateDepth(appContext, outputBitmap);
+                            long tIntelApply = System.nanoTime();
+                            net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuIntelligenceRefinement(
+                                    outputBitmap, sceneCtx, faceFeat, depthRes);
+                            double intelApplyMs = (System.nanoTime() - tIntelApply) / 1_000_000.0;
+                            boolean hasGainmap = net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence
+                                    .attachUltraHdrGainMap(outputBitmap);
+                            Log.i(TAG, String.format(Locale.US,
+                                    "NPU_IPHONE_INTEL [cls=%.0fms(food=%.2f,flw=%.2f,sun=%.2f,ngt=%.2f) face=%s depth=%.0fms apply=%.0fms uhdr=%b]",
+                                    sceneCtx != null ? sceneCtx.inferMs : 0.0,
+                                    sceneCtx != null ? sceneCtx.foodScore : 0f,
+                                    sceneCtx != null ? sceneCtx.flowerScore : 0f,
+                                    sceneCtx != null ? sceneCtx.sunsetScore : 0f,
+                                    sceneCtx != null ? sceneCtx.nightScore : 0f,
+                                    faceFeat != null ? String.format(Locale.US, "OK(%.0fms)", faceFeat.inferMs) : "none",
+                                    depthRes != null ? depthRes.inferMs : 0.0,
+                                    intelApplyMs, hasGainmap));
+                        } catch (Throwable intelErr) {
+                            Log.w(TAG, "NPU iPhone intelligence skipped: " + intelErr.getMessage());
+                        }
                     }
 
                     tempJpeg = File.createTempFile("ultra_detail_", ".jpg", main_activity.getCacheDir());
@@ -3432,10 +3514,12 @@ public class ImageSaver extends Thread {
                     long tFrontStart = System.nanoTime();
                     net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyIphoneJpegLook(bitmap);
                     double lookMs = (System.nanoTime() - tFrontStart) / 1_000_000.0;
+                    net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks frontMasks = null;
                     try {
                         net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks masks =
                                 net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.analyze(
                                         main_activity.getApplicationContext(), bitmap);
+                        frontMasks = masks;
                         if( masks != null && (masks.subjectCoverage >= 0.008f || masks.skinCoverage >= 0.0005f) ) {
                             long tNpu = System.nanoTime();
                             float fillEv = net.sourceforge.opencamera.ultraraw.UltraRawProcessor
@@ -3450,6 +3534,47 @@ public class ImageSaver extends Thread {
                         }
                     } catch (Throwable npuErr) {
                         Log.w(TAG, "Front NPU semantic refinement skipped: " + npuErr.getMessage());
+                    }
+                    // Also run Full-Scene Hexagon NPU refinement on front-camera iPhone photos (sky/foliage/water behind selfie!)
+                    try {
+                        net.sourceforge.opencamera.ultraraw.NpuSceneMasker.SceneMasks sceneMasks =
+                                net.sourceforge.opencamera.ultraraw.NpuSceneMasker.analyze(
+                                        main_activity.getApplicationContext(), bitmap);
+                        if (sceneMasks != null && sceneMasks.hasAnySceneContent()) {
+                            long tSc = System.nanoTime();
+                            net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuSceneRefinement(
+                                    bitmap, sceneMasks);
+                            double scApplyMs = (System.nanoTime() - tSc) / 1_000_000.0;
+                            Log.i(TAG, String.format(Locale.US,
+                                    "FRONT_NPU_SCENE [delegate=%s infer=%.1fms apply=%.1fms sky=%.1f%% veg=%.1f%% water=%.1f%% earth=%.1f%% arch=%.1f%% animal=%.1f%%]",
+                                    sceneMasks.delegateName, sceneMasks.inferMs, scApplyMs,
+                                    sceneMasks.skyCoverage * 100f, sceneMasks.vegCoverage * 100f,
+                                    sceneMasks.waterCoverage * 100f, sceneMasks.earthCoverage * 100f,
+                                    sceneMasks.archCoverage * 100f, sceneMasks.animalCoverage * 100f));
+                        }
+                    } catch (Throwable sceneErr) {
+                        Log.w(TAG, "Front NPU scene refinement skipped: " + sceneErr.getMessage());
+                    }
+                    // Front camera: 478-pt Face Landmarker (Eyes/Lips) + Scene Classifier + Ultra HDR Gainmap
+                    try {
+                        android.content.Context fCtx = main_activity.getApplicationContext();
+                        net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.FaceFeatures fFace =
+                                (frontMasks != null && frontMasks.skinCoverage >= 0.002f)
+                                        ? net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.detectFaceFeatures(
+                                                fCtx, bitmap, frontMasks.faceMask, frontMasks.width, frontMasks.height)
+                                        : null;
+                        net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.SceneContext fScene =
+                                net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.classifyScene(fCtx, bitmap);
+                        net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuIntelligenceRefinement(
+                                bitmap, fScene, fFace, null);
+                        boolean fUhdr = net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.attachUltraHdrGainMap(bitmap);
+                        Log.i(TAG, String.format(Locale.US,
+                                "FRONT_IPHONE_INTEL [cls=%.0fms face=%s uhdr=%b]",
+                                fScene != null ? fScene.inferMs : 0.0,
+                                fFace != null ? String.format(Locale.US, "OK(%.0fms)", fFace.inferMs) : "none",
+                                fUhdr));
+                    } catch (Throwable fIntelErr) {
+                        Log.w(TAG, "Front NPU intelligence skipped: " + fIntelErr.getMessage());
                     }
                 }
             }
