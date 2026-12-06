@@ -2466,18 +2466,22 @@ public class ImageSaver extends Thread {
                 if( isMultiFrameMfnr && bitmaps.size() > 2 ) {
                     extraBases.addAll(bitmaps.subList(2, bitmaps.size()));
                 }
+                frontDebugDump("1_hal_base", request.jpeg_images.get(baseIdx), null);
+                frontDebugDump("1b_hal_dark", request.jpeg_images.get(0), null);
                 long tMfnr = System.nanoTime();
                 boolean denoised = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.denoiseFrontBurst(
                         baseBmp, extraBases.isEmpty() ? null : extraBases);
                 for(Bitmap eb : extraBases) {
                     if( eb != null && !eb.isRecycled() ) eb.recycle();
                 }
+                frontDebugDump("2_after_mfnr", null, baseBmp);
                 long tFuse = System.nanoTime();
                 boolean fused = false;
                 if( !frontPortraitMode && darkBmp != null ) {
                     fused = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.fuseFrontHdrJpeg(baseBmp, darkBmp);
                     darkBmp.recycle();
                 }
+                frontDebugDump("3_after_fuse", null, baseBmp);
                 Log.i(TAG, String.format(Locale.US,
                         "FRONT_SMART_HDR [portrait=%b frames=%d mfnr=%b(%.1fms) hdrFuse=%b(%.1fms)]",
                         frontPortraitMode, request.jpeg_images.size(), denoised, (tFuse - tMfnr) / 1_000_000.0,
@@ -3594,6 +3598,7 @@ public class ImageSaver extends Thread {
                         net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyIphoneJpegLook(bitmap);
                     }
                     double lookMs = (System.nanoTime() - tFrontStart) / 1_000_000.0;
+                    frontDebugDump("4_after_look", null, bitmap);
                     try {
                         final android.content.Context fCtx = main_activity.getApplicationContext();
                         final Bitmap frontBmp = bitmap;
@@ -3639,8 +3644,10 @@ public class ImageSaver extends Thread {
                                     sceneMasks.waterCoverage * 100f, sceneMasks.earthCoverage * 100f,
                                     sceneMasks.archCoverage * 100f, sceneMasks.animalCoverage * 100f));
                         }
+                        frontDebugDump("5_after_npu_refine", null, bitmap);
                         net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuIntelligenceRefinement(
                                 bitmap, fScene, fFace, null, frontIsZeiss);
+                        frontDebugDump("6_after_intel", null, bitmap);
                         // Optional 3D Portrait Bokeh on front selfie (runs Depth-Anything-V2 on-demand only when enabled)
                         boolean frontBokehOn = android.preference.PreferenceManager.getDefaultSharedPreferences(fCtx)
                                 .getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
@@ -3913,6 +3920,15 @@ public class ImageSaver extends Thread {
                         if( MyDebug.LOG )
                             Log.d(TAG, "compress bitmap, quality " + request.image_quality);
                         Bitmap.CompressFormat compress_format = getBitmapCompressFormat(request.image_format);
+                        if( request.is_front_facing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                                && bitmap.hasGainmap() ) {
+                            // The front HAL delivers JPEG_R; BitmapFactory carries its gain map along, but our
+                            // pipeline has already brightened/tone-mapped the SDR base, so the stale HAL gain map
+                            // pushed faces into blinding HDR brightness in the gallery. Selfies stay plain SDR
+                            // (as the stock camera does).
+                            bitmap.setGainmap(null);
+                            Log.i(TAG, "front selfie: stripped HAL Ultra HDR gain map (SDR output)");
+                        }
                         bitmap.compress(compress_format, request.image_quality, outputStream);
                     }
                     else {
@@ -5335,5 +5351,20 @@ public class ImageSaver extends Thread {
 
     public PanoramaProcessor getPanoramaProcessor() {
         return panoramaProcessor;
+    }
+
+    /** Debug only: when files/debug_front exists, dump each front-selfie stage for analysis. */
+    private void frontDebugDump(String stage, byte[] jpeg, Bitmap bmp) {
+        try {
+            java.io.File dir = main_activity.getExternalFilesDir(null);
+            if (dir == null || !new java.io.File(dir, "debug_front").exists()) return;
+            java.io.File out = new java.io.File(dir, "front_" + stage + ".jpg");
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                if (jpeg != null) fos.write(jpeg);
+                else if (bmp != null && !bmp.isRecycled()) bmp.compress(Bitmap.CompressFormat.JPEG, 97, fos);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "frontDebugDump failed: " + t.getMessage());
+        }
     }
 }

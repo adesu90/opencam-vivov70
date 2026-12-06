@@ -8853,21 +8853,23 @@ public class CameraController2 extends CameraController {
                     final boolean is_front_smart_hdr = (getFacing() == Facing.FACING_FRONT
                             && expo_bracketing_n_images >= 5);
                     if (is_front_smart_hdr) {
-                        // TEMPLATE_MANUAL defaults NR to OFF/MINIMAL on Qualcomm CamX; explicitly force
-                        // ISP High-Quality Noise Reduction so front Smart HDR frames are clean before MFNR!
+                        // TEMPLATE_MANUAL defaults NR to OFF/MINIMAL on Qualcomm CamX. We merge 5 frames
+                        // ourselves (MFNR), so the ISP only needs its light FAST denoise: HIGH_QUALITY NR at
+                        // ISO 2000-3000 already wipes out skin texture (pores) before MFNR -> waxy, blurry
+                        // faces. Sharpening at HIGH_QUALITY restores the crispness of the stock camera.
                         int bestNr = CaptureRequest.NOISE_REDUCTION_MODE_FAST;
-                        int[] availNr = characteristics.get(
-                                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES);
-                        if (availNr != null) {
-                            for (int m : availNr) {
-                                if (m == CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY) {
-                                    bestNr = CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY;
+                        int bestEdge = CaptureRequest.EDGE_MODE_FAST;
+                        int[] availEdge = characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES);
+                        if (availEdge != null) {
+                            for (int m : availEdge) {
+                                if (m == CaptureRequest.EDGE_MODE_HIGH_QUALITY) {
+                                    bestEdge = CaptureRequest.EDGE_MODE_HIGH_QUALITY;
                                     break;
                                 }
                             }
                         }
                         stillBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, bestNr);
-                        stillBuilder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST);
+                        stillBuilder.set(CaptureRequest.EDGE_MODE, bestEdge);
                         stillBuilder.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
                                 CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_FAST);
                     }
@@ -8961,12 +8963,34 @@ public class CameraController2 extends CameraController {
                     }
 
                     if (is_front_smart_hdr) {
+                        // Expose the selfie ~+0.6 EV brighter at the sensor instead of lifting the face
+                        // afterwards in 8-bit (that amplified the residual noise/blotches 1.5-2x; the
+                        // preview looks clean because the ISP denoises at the final brightness).
+                        // Longer shutter first (up to 1/20 s, hand-holdable for selfies), rest as ISO.
+                        long boostedExp = base_exposure_time;
+                        if (!camera_settings.has_iso && supports_exposure_time && iso_range != null) {
+                            final double boost = Math.pow(2.0, 0.6);
+                            final long maxSelfieExp = Math.min(max_exposure_time, 50_000_000L);
+                            boostedExp = Math.max(base_exposure_time,
+                                    Math.min(maxSelfieExp, (long) (base_exposure_time * boost)));
+                            final double remaining = boost * base_exposure_time / (double) boostedExp;
+                            Integer curIso = stillBuilder.get(CaptureRequest.SENSOR_SENSITIVITY);
+                            if (curIso != null && remaining > 1.01) {
+                                int newIso = (int) Math.min(iso_range.getUpper(), Math.round(curIso * remaining));
+                                stillBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, newIso);
+                            }
+                            if (boostedExp > capture_result_frame_duration)
+                                stillBuilder.set(CaptureRequest.SENSOR_FRAME_DURATION, boostedExp);
+                            if (MyDebug.LOG)
+                                Log.d(TAG, "front selfie exposure boost: exp " + base_exposure_time + " -> " + boostedExp
+                                        + " iso " + curIso + " -> " + stillBuilder.get(CaptureRequest.SENSOR_SENSITIVITY));
+                        }
                         final boolean isFrontPortrait = android.preference.PreferenceManager
                                 .getDefaultSharedPreferences(context)
                                 .getBoolean(net.sourceforge.opencamera.PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
                         if (isFrontPortrait) {
                             // Portrait mode: HDR disabled -> shoot all N frames at uniform 0 EV for clean 5-frame MFNR
-                            stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, base_exposure_time);
+                            stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, boostedExp);
                             for (int i = 0; i < expo_bracketing_n_images; i++) {
                                 if (i == expo_bracketing_n_images - 1) {
                                     stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE));
@@ -8978,7 +9002,7 @@ public class CameraController2 extends CameraController {
                         } else {
                             // Front Smart HDR + MFNR burst: 1x (-2 EV) highlight-saver + (N-1)x (0 EV) base frames
                             // so C++ temporal MFNR cuts noise by -6 dB while -2 EV recovers blown-out monitors/windows!
-                            long dark_exp = base_exposure_time;
+                            long dark_exp = boostedExp; // keep exactly -stops below the (boosted) base frames
                             if (supports_exposure_time) {
                                 double dark_scale = Math.pow(2.0, expo_bracketing_stops);
                                 // noinspection lossy-conversions
@@ -8991,7 +9015,7 @@ public class CameraController2 extends CameraController {
                             requests.add(stillBuilder.build());
 
                             final int baseCount = expo_bracketing_n_images - 1;
-                            stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, base_exposure_time);
+                            stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, boostedExp);
                             for (int i = 0; i < baseCount; i++) {
                                 if (i == baseCount - 1) {
                                     stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE));

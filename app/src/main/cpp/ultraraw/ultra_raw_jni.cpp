@@ -925,7 +925,9 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                 // Target Vivo 'bright' / iPhone 16 luminous selfie skin (~0.305 linear = ~150 sRGB)
                 const float targetLum = 0.305f;
                 if (faceLum < targetLum * 0.96f) {
-                    faceEv = std::max(0.0f, std::min(0.92f, 0.80f * std::log2(targetLum / std::max(0.015f, faceLum))));
+                    // the brightness now comes from the capture (+0.6 EV at the sensor); only a light
+                    // 8-bit touch-up here - big post lifts made the selfie noise blotchy
+                    faceEv = std::max(0.0f, std::min(0.30f, 0.50f * std::log2(targetLum / std::max(0.015f, faceLum))));
                 }
             } else {
                 const float targetLum = 0.21f;
@@ -965,7 +967,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
             boxBlur(body, blurRad, 3);
             fillMask.resize(M);
             const float bodyScale = frontSelfieEarly ? 0.80f : 0.62f;
-            const float ambFloor = frontSelfieEarly ? 0.30f : 0.0f;
+            const float ambFloor = frontSelfieEarly ? 0.10f : 0.0f;
             for (size_t i = 0; i < M; ++i) {
                 const float f = std::min(1.0f, face[i] / 0.42f);
                 const float rest = bodyScale * body[i];
@@ -1184,8 +1186,10 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                         if (wSum > 1e-4f && cP > 1e-4f) {
                             const float smoothP = vSum / wSum;
                             const float baseBlend = iphone
-                                    ? ((0.12f + 0.16f * faceWeight) * (frontSelfie ? 1.25f : 1.0f))
-                                    : (0.10f + 0.15f * faceWeight); // 25% natural luminance-only face smooth for ZEISS selfie
+                                    ? ((0.12f + 0.16f * faceWeight) * (frontSelfie ? 0.45f : 1.0f))
+                                    : ((0.10f + 0.15f * faceWeight) * (frontSelfie ? 0.45f : 1.0f));
+                            // (selfie: light touch only - the stock camera keeps visible pores; heavy polish
+                            //  on top of MFNR made faces waxy)
                             const float polishBlend = std::min(0.45f, baseBlend) * kp * litGate;
                             const float targetP = cP + polishBlend * (smoothP - cP);
                             const float ratio = std::max(0.83f, std::min(1.17f, (targetP * targetP) / std::max(1e-5f, cP * cP)));
@@ -2659,8 +2663,10 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeDenoiseFrontBur
                 }
             }
 
-            // Robust ghost-rejected temporal accumulation (sigma = 22 sRGB levels, hard cutoff = 52)
-            const float inv2Sig2 = 1.0f / (2.0f * 22.0f * 22.0f);
+            // Robust ghost-rejected temporal accumulation. Alignment is whole-pixel/global only, so a
+            // loose tolerance averaged slightly shifted pores/lashes together (= blur). Tight sigma:
+            // flat regions (noise only) still merge, real texture that doesn't line up is rejected.
+            const float inv2Sig2 = 1.0f / (2.0f * 10.0f * 10.0f);
             ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
                 for (int y = yBegin; y < yEnd; ++y) {
                     const int sy = y + bestDy;
@@ -2675,7 +2681,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeDenoiseFrontBur
                         const int br = (bp >> 16) & 0xFF, bg = (bp >> 8) & 0xFF, bb = bp & 0xFF;
                         const int er = (ep >> 16) & 0xFF, eg = (ep >> 8) & 0xFF, eb = ep & 0xFF;
                         const int diff = std::max(std::abs(er - br), std::max(std::abs(eg - bg), std::abs(eb - bb)));
-                        if (diff < 52) {
+                        if (diff < 28) {
                             const float w = std::exp(-static_cast<float>(diff * diff) * inv2Sig2);
                             const size_t idx = bRow + x;
                             accR[idx] += static_cast<float>(er) * w;
@@ -2737,7 +2743,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeDenoiseFrontBur
     for (int i = 0; i < EXP_LUT_N; ++i) {
         expLut[i] = std::exp(-static_cast<float>(i) / EXP_SCALE);
     }
-    const float inv2SigY2  = 1.0f / (2.0f * 10.5f * 10.5f); // tight luma edge guard (keeps lashes/hair razor-sharp)
+    const float inv2SigY2  = 1.0f / (2.0f * 5.5f * 5.5f); // luma: only true grain (pores are 5-10 levels and must survive)
     const float inv2SigYC2 = 1.0f / (2.0f * 20.0f * 20.0f); // luma guard for chroma filter
     const float inv2SigC2  = 1.0f / (2.0f * 16.0f * 16.0f); // chroma denoiser (erases color blotches cleanly)
 
@@ -2776,7 +2782,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeDenoiseFrontBur
                         sumWC += wC;
                     }
                 }
-                const float fy = sumY / std::max(1e-5f, sumWY);
+                const float fy = y0 + 0.5f * (sumY / std::max(1e-5f, sumWY) - y0); // half-strength luma NR
                 const float fcb = sumCb / std::max(1e-5f, sumWC);
                 const float fcr = sumCr / std::max(1e-5f, sumWC);
 
@@ -2788,6 +2794,138 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeDenoiseFrontBur
             }
         }
     });
+
+    // Stage B2: coarse chroma blotch removal. High-ISO selfie noise shows up as low-frequency
+    // colour mottling ("burik") that a 5x5 filter can't reach. Filter Cb/Cr at 1/4 resolution with
+    // a luma-guided bilateral (edges between different objects survive), upsample, and keep only
+    // 30% of the original fine chroma on top.
+    {
+        const int DS = 4;
+        const int lw = (width + DS - 1) / DS, lh = (height + DS - 1) / DS;
+        const size_t LN = static_cast<size_t>(lw) * lh;
+        std::vector<float> lY(LN, 0.0f), lCb(LN, 0.0f), lCr(LN, 0.0f), lCnt(LN, 0.0f);
+        std::vector<float> fCb(N), fCr(N);
+        for (int y = 0; y < height; ++y) {
+            const size_t row = static_cast<size_t>(y) * width;
+            const size_t lrow = static_cast<size_t>(y / DS) * lw;
+            for (int x = 0; x < width; ++x) {
+                const uint32_t p = basePx[row + x];
+                const float r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
+                const float cb = -0.168736f * r - 0.331264f * g + 0.5f * b;
+                const float cr = 0.5f * r - 0.418688f * g - 0.081312f * b;
+                fCb[row + x] = cb;
+                fCr[row + x] = cr;
+                const size_t li = lrow + x / DS;
+                lY[li] += 0.299f * r + 0.587f * g + 0.114f * b;
+                lCb[li] += cb;
+                lCr[li] += cr;
+                lCnt[li] += 1.0f;
+            }
+        }
+        for (size_t i = 0; i < LN; ++i) {
+            const float inv = 1.0f / std::max(1.0f, lCnt[i]);
+            lY[i] *= inv; lCb[i] *= inv; lCr[i] *= inv;
+        }
+        std::vector<float> sCb(LN), sCr(LN);
+        const float iSy = 1.0f / (2.0f * 9.0f * 9.0f), iSc = 1.0f / (2.0f * 7.0f * 7.0f);
+        ultraraw::parallelFor(0, lh, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                for (int x = 0; x < lw; ++x) {
+                    const size_t i = static_cast<size_t>(y) * lw + x;
+                    float wS = 0.0f, aCb = 0.0f, aCr = 0.0f;
+                    for (int dy = -3; dy <= 3; ++dy) {
+                        const int yy = std::max(0, std::min(lh - 1, y + dy));
+                        for (int dx = -3; dx <= 3; ++dx) {
+                            const int xx = std::max(0, std::min(lw - 1, x + dx));
+                            const size_t j = static_cast<size_t>(yy) * lw + xx;
+                            const float dYv = lY[j] - lY[i];
+                            const float dC = (lCb[j] - lCb[i]) * (lCb[j] - lCb[i]) + (lCr[j] - lCr[i]) * (lCr[j] - lCr[i]);
+                            const float w = std::exp(-(dYv * dYv) * iSy - dC * iSc - (dx * dx + dy * dy) * (1.0f / 18.0f));
+                            wS += w; aCb += w * lCb[j]; aCr += w * lCr[j];
+                        }
+                    }
+                    sCb[i] = aCb / wS;
+                    sCr[i] = aCr / wS;
+                }
+            }
+        });
+        ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const float fy = std::max(0.0f, std::min(static_cast<float>(lh - 1), (y + 0.5f) / DS - 0.5f));
+                const int y0 = static_cast<int>(fy), y1 = std::min(lh - 1, y0 + 1);
+                const float ty = fy - y0;
+                const size_t row = static_cast<size_t>(y) * width;
+                for (int x = 0; x < width; ++x) {
+                    const float fx = std::max(0.0f, std::min(static_cast<float>(lw - 1), (x + 0.5f) / DS - 0.5f));
+                    const int x0 = static_cast<int>(fx), x1 = std::min(lw - 1, x0 + 1);
+                    const float tx = fx - x0;
+                    auto bil = [&](const std::vector<float>& m) {
+                        return (m[static_cast<size_t>(y0) * lw + x0] * (1 - tx) + m[static_cast<size_t>(y0) * lw + x1] * tx) * (1 - ty)
+                             + (m[static_cast<size_t>(y1) * lw + x0] * (1 - tx) + m[static_cast<size_t>(y1) * lw + x1] * tx) * ty;
+                    };
+                    const float oCb = bil(lCb), oCr = bil(lCr);
+                    const float cb = bil(sCb) + 0.30f * (fCb[row + x] - oCb);
+                    const float cr = bil(sCr) + 0.30f * (fCr[row + x] - oCr);
+                    const uint32_t p = basePx[row + x];
+                    const float yv = 0.299f * ((p >> 16) & 0xFF) + 0.587f * ((p >> 8) & 0xFF) + 0.114f * (p & 0xFF);
+                    const int r = std::max(0, std::min(255, static_cast<int>(yv + 1.402f * cr + 0.5f)));
+                    const int g = std::max(0, std::min(255, static_cast<int>(yv - 0.344136f * cb - 0.714136f * cr + 0.5f)));
+                    const int b = std::max(0, std::min(255, static_cast<int>(yv + 1.772f * cb + 0.5f)));
+                    basePx[row + x] = 0xFF000000u | (static_cast<uint32_t>(r) << 16)
+                            | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+                }
+            }
+        });
+    }
+
+    // Stage C: detail-aware luma sharpening (unsharp mask, Gaussian sigma ~1px) like the stock
+    // camera's selfie pipeline. Coring skips the faintest residual grain; the boost is clamped so
+    // high-contrast edges (lashes, hair against a wall) get no halos.
+    {
+        std::vector<float> lum(N), blurH(N);
+        ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const size_t row = static_cast<size_t>(y) * width;
+                for (int x = 0; x < width; ++x) {
+                    const uint32_t p = basePx[row + x];
+                    lum[row + x] = 0.299f * ((p >> 16) & 0xFF) + 0.587f * ((p >> 8) & 0xFF) + 0.114f * (p & 0xFF);
+                }
+            }
+        });
+        static constexpr float kG[5] = {0.0545f, 0.2442f, 0.4026f, 0.2442f, 0.0545f}; // sigma 1.0
+        ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const size_t row = static_cast<size_t>(y) * width;
+                for (int x = 0; x < width; ++x) {
+                    float a = 0.0f;
+                    for (int d = -2; d <= 2; ++d) a += kG[d + 2] * lum[row + std::max(0, std::min(width - 1, x + d))];
+                    blurH[row + x] = a;
+                }
+            }
+        });
+        const float amount = 0.70f, coring = 1.5f, maxBoost = 16.0f;
+        ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const size_t row = static_cast<size_t>(y) * width;
+                for (int x = 0; x < width; ++x) {
+                    float bl = 0.0f;
+                    for (int d = -2; d <= 2; ++d)
+                        bl += kG[d + 2] * blurH[static_cast<size_t>(std::max(0, std::min(height - 1, y + d))) * width + x];
+                    float hp = lum[row + x] - bl;
+                    const float ahp = std::fabs(hp);
+                    if (ahp <= coring) continue;
+                    hp = (hp > 0 ? 1.0f : -1.0f) * (ahp - coring);
+                    const float boost = std::max(-maxBoost, std::min(maxBoost, amount * hp));
+                    const uint32_t p = basePx[row + x];
+                    const int r = std::max(0, std::min(255, static_cast<int>(((p >> 16) & 0xFF) + boost + 0.5f)));
+                    const int g = std::max(0, std::min(255, static_cast<int>(((p >> 8) & 0xFF) + boost + 0.5f)));
+                    const int b = std::max(0, std::min(255, static_cast<int>((p & 0xFF) + boost + 0.5f)));
+                    basePx[row + x] = 0xFF000000u | (static_cast<uint32_t>(r) << 16)
+                            | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+                }
+            }
+        });
+    }
 
     env->SetIntArrayRegion(baseArgbArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(basePx.data()));
 }
@@ -2853,51 +2991,110 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeFuseFrontHdrJpe
     if (evRatio < 1.25f) {
         return;
     }
-    // Scale dark frame gently so highlights sit in rich 0.50..0.92 range (never washed-out, never grey!)
-    const float darkLift = std::max(1.10f, std::min(2.15f, std::pow(evRatio, 0.42f)));
+    // Denoise the dark frame before using it: it is 2 stops under at ISO 2000-3000 and gets scaled
+    // back up in the recovered highlights (white walls clipped in the base), where its grain showed
+    // as dirty dark speckles. Edge-preserving bilateral, 5x5 taps at stride 2 (9x9 footprint).
+    {
+        std::vector<uint32_t> den(N);
+        std::vector<float> dl(N);
+        for (size_t i = 0; i < N; ++i) {
+            const uint32_t p = darkPx[i];
+            dl[i] = 0.299f * ((p >> 16) & 0xFF) + 0.587f * ((p >> 8) & 0xFF) + 0.114f * (p & 0xFF);
+        }
+        const float inv2s2 = 1.0f / (2.0f * 6.0f * 6.0f); // sRGB levels in the dark frame
+        ultraraw::parallelFor(0, height, ultraraw::clampNumThreads(0), [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    const size_t i = static_cast<size_t>(y) * width + x;
+                    const float c = dl[i];
+                    float ws = 0.0f, ar = 0.0f, ag = 0.0f, ab = 0.0f;
+                    for (int dy = -4; dy <= 4; dy += 2) {
+                        const size_t row = static_cast<size_t>(std::max(0, std::min(height - 1, y + dy))) * width;
+                        for (int dx = -4; dx <= 4; dx += 2) {
+                            const size_t j = row + std::max(0, std::min(width - 1, x + dx));
+                            const float d = dl[j] - c;
+                            const float w = std::exp(-d * d * inv2s2 - (dx * dx + dy * dy) * (1.0f / 32.0f));
+                            const uint32_t q = darkPx[j];
+                            ws += w;
+                            ar += w * ((q >> 16) & 0xFF);
+                            ag += w * ((q >> 8) & 0xFF);
+                            ab += w * (q & 0xFF);
+                        }
+                    }
+                    const float inv = 1.0f / ws;
+                    den[i] = 0xFF000000u | (static_cast<uint32_t>(ar * inv + 0.5f) << 16)
+                            | (static_cast<uint32_t>(ag * inv + 0.5f) << 8) | static_cast<uint32_t>(ab * inv + 0.5f);
+                }
+            }
+        });
+        darkPx.swap(den);
+    }
 
-    // Build smooth regional highlight mask (BS=8) strictly on genuinely glowing/blown highlights (bMax > 0.68 = sRGB > 217)
-    // so normal indoor white walls (sRGB 180..215) stay 100% bright & clean, while monitors/windows are recovered!
-    const int BS = 8;
+    // Scale dark frame gently so highlights sit in rich 0.50..0.92 range (never washed-out, never grey!)
+    // Local tone-mapped highlight recovery (exposure-fusion style), like the stock camera:
+    //  1. the dark frame scaled by the measured EV ratio gives the true scene radiance where the base
+    //     clipped (white wall, monitor, window);
+    //  2. each bright REGION is brought down as a whole (regional log-mean -> soft compressive curve),
+    //     so a monitor keeps the contrast of its content instead of being squeezed into 0.9-1.0;
+    //  3. blend weight is regional (fraction of clipped pixels, smoothly feathered) and only on
+    //     brighter pixels, so faces/hair next to a screen keep the base frame.
+    const float evR = std::max(1.25f, std::min(8.0f, evRatio));
+    const int BS = 16;
     const int bw = (width + BS - 1) / BS;
     const int bh = (height + BS - 1) / BS;
-    std::vector<float> hlGrid(static_cast<size_t>(bw) * bh, 0.0f);
-    std::vector<int> hlCnt(static_cast<size_t>(bw) * bh, 0);
+    const size_t GN = static_cast<size_t>(bw) * bh;
+    std::vector<float> clipG(GN, 0.0f), logG(GN, 1e-4f), cntG(GN, 0.0f);
     for (int y = 0; y < height; ++y) {
         const size_t row = static_cast<size_t>(y) * width;
-        float* gRow = hlGrid.data() + static_cast<size_t>(y / BS) * bw;
-        int* cRow = hlCnt.data() + static_cast<size_t>(y / BS) * bw;
+        const size_t grow = static_cast<size_t>(y / BS) * bw;
         for (int x = 0; x < width; ++x) {
             const uint32_t bp = basePx[row + x];
-            const float br = srgbToLin[(bp >> 16) & 0xFF];
-            const float bg = srgbToLin[(bp >> 8) & 0xFF];
-            const float bb = srgbToLin[bp & 0xFF];
-            const float bMax = std::max(br, std::max(bg, bb));
-            gRow[x / BS] += smoothstep(0.70f, 0.96f, bMax);
-            cRow[x / BS]++;
+            const uint32_t dp = darkPx[row + x];
+            const float bMax = std::max(srgbToLin[(bp >> 16) & 0xFF], std::max(srgbToLin[(bp >> 8) & 0xFF], srgbToLin[bp & 0xFF]));
+            const float dL = evR * (0.2126f * srgbToLin[(dp >> 16) & 0xFF] + 0.7152f * srgbToLin[(dp >> 8) & 0xFF]
+                    + 0.0722f * srgbToLin[dp & 0xFF]);
+            const size_t gi = grow + x / BS;
+            clipG[gi] += smoothstep(0.85f, 0.98f, bMax);
+            logG[gi] = std::max(logG[gi], dL); // block max of the true radiance (bright point)
+            cntG[gi] += 1.0f;
         }
     }
-    for (size_t i = 0; i < hlGrid.size(); ++i) {
-        hlGrid[i] /= static_cast<float>(std::max(1, hlCnt[i]));
+    for (size_t i = 0; i < GN; ++i) {
+        const float inv = 1.0f / std::max(1.0f, cntG[i]);
+        clipG[i] *= inv;
     }
-    // 1-pass 3x3 blur on BS=8 grid -> silky ~24px feather
-    {
-        std::vector<float> tmp(hlGrid.size());
+    {   // 3x3 max dilation, then log so the smoothing below works in stops
+        std::vector<float> dil(GN);
         for (int y = 0; y < bh; ++y)
             for (int x = 0; x < bw; ++x) {
-                float s3 = 0.0f;
-                for (int d = -1; d <= 1; ++d)
-                    s3 += hlGrid[static_cast<size_t>(y) * bw + std::max(0, std::min(bw - 1, x + d))];
-                tmp[static_cast<size_t>(y) * bw + x] = s3 / 3.0f;
+                float m = 1e-4f;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx)
+                        m = std::max(m, logG[static_cast<size_t>(std::max(0, std::min(bh - 1, y + dy))) * bw
+                                + std::max(0, std::min(bw - 1, x + dx))]);
+                dil[static_cast<size_t>(y) * bw + x] = std::log(m);
             }
-        for (int y = 0; y < bh; ++y)
-            for (int x = 0; x < bw; ++x) {
-                float s3 = 0.0f;
-                for (int d = -1; d <= 1; ++d)
-                    s3 += tmp[static_cast<size_t>(std::max(0, std::min(bh - 1, y + d))) * bw + x];
-                hlGrid[static_cast<size_t>(y) * bw + x] = s3 / 3.0f;
-            }
+        logG.swap(dil);
     }
+    auto blurGrid = [&](std::vector<float>& g, int passes) {
+        std::vector<float> tmp(GN);
+        for (int pass = 0; pass < passes; ++pass) {
+            for (int y = 0; y < bh; ++y)
+                for (int x = 0; x < bw; ++x) {
+                    float s3 = 0.0f;
+                    for (int d = -1; d <= 1; ++d) s3 += g[static_cast<size_t>(y) * bw + std::max(0, std::min(bw - 1, x + d))];
+                    tmp[static_cast<size_t>(y) * bw + x] = s3 / 3.0f;
+                }
+            for (int y = 0; y < bh; ++y)
+                for (int x = 0; x < bw; ++x) {
+                    float s3 = 0.0f;
+                    for (int d = -1; d <= 1; ++d) s3 += tmp[static_cast<size_t>(std::max(0, std::min(bh - 1, y + d))) * bw + x];
+                    g[static_cast<size_t>(y) * bw + x] = s3 / 3.0f;
+                }
+        }
+    };
+    blurGrid(clipG, 3);
+    blurGrid(logG, 3);
 
     const int numThreads = ultraraw::clampNumThreads(0);
     ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
@@ -2914,40 +3111,40 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeFuseFrontHdrJpe
             const float gty = gyf - gy0;
             const size_t gRow0 = static_cast<size_t>(gy0) * bw;
             const size_t gRow1 = static_cast<size_t>(gy1) * bw;
-
             for (int x = 0; x < width; ++x) {
                 const uint32_t bp = bRow[x];
                 const float br = srgbToLin[(bp >> 16) & 0xFF];
                 const float bg = srgbToLin[(bp >> 8) & 0xFF];
                 const float bb = srgbToLin[bp & 0xFF];
                 const float bMax = std::max(br, std::max(bg, bb));
-                if (bMax < 0.65f) continue; // Keep 100% pure bright base on faces, shirts & white walls!
+                if (bMax < 0.30f) continue; // faces in shade, hair, dark objects: base frame untouched
 
                 const float gxf = std::max(0.0f, std::min(static_cast<float>(bw - 1), (x + 0.5f) / BS - 0.5f));
                 const int gx0 = static_cast<int>(gxf), gx1 = std::min(bw - 1, gx0 + 1);
                 const float gtx = gxf - gx0;
-                const float regHl = (hlGrid[gRow0 + gx0] * (1.0f - gtx) + hlGrid[gRow0 + gx1] * gtx) * (1.0f - gty)
-                                  + (hlGrid[gRow1 + gx0] * (1.0f - gtx) + hlGrid[gRow1 + gx1] * gtx) * gty;
-                const float pxHl = smoothstep(0.70f, 0.96f, bMax);
-                const float w = std::max(pxHl, regHl * smoothstep(0.65f, 0.86f, bMax));
-                if (w < 0.01f) continue;
+                auto bil = [&](const std::vector<float>& g) {
+                    return (g[gRow0 + gx0] * (1.0f - gtx) + g[gRow0 + gx1] * gtx) * (1.0f - gty)
+                         + (g[gRow1 + gx0] * (1.0f - gtx) + g[gRow1 + gx1] * gtx) * gty;
+                };
+                const float regHl = bil(clipG);
+                const float w = smoothstep(0.0f, 0.35f, regHl) * smoothstep(0.30f, 0.70f, bMax);
+                if (w < 0.005f) continue;
+
+                // scale each bright region by its own bright point: a monitor's white UI lands at ~0.92
+                // and its text/images keep the contrast they have in the dark frame (a mean-based curve
+                // pushed the whites into the shoulder and halved the text contrast)
+                const float Rm = std::exp(bil(logG));
+                const float gReg = std::min(1.0f, 0.92f / std::max(1e-4f, Rm));
 
                 const uint32_t dp = dRow[x];
-                float dr = srgbToLin[(dp >> 16) & 0xFF] * darkLift;
-                float dg = srgbToLin[(dp >> 8) & 0xFF] * darkLift;
-                float db = srgbToLin[dp & 0xFF] * darkLift;
-                // Soft roll-off on dark frame highlights so clouds & screens stay crisp without clipping
-                const float dLum = 0.2126f * dr + 0.7152f * dg + 0.0722f * db;
-                if (dLum > 0.78f) {
-                    const float newDL = 0.78f + 0.20f * (1.0f - std::exp(-(dLum - 0.78f) / 0.20f));
-                    const float k = newDL / std::max(1e-5f, dLum);
+                float dr = srgbToLin[(dp >> 16) & 0xFF] * evR * gReg;
+                float dg = srgbToLin[(dp >> 8) & 0xFF] * evR * gReg;
+                float db = srgbToLin[dp & 0xFF] * evR * gReg;
+                const float oL = 0.2126f * dr + 0.7152f * dg + 0.0722f * db;
+                if (oL > 0.92f) {
+                    const float k = (0.92f + 0.08f * (1.0f - std::exp(-(oL - 0.92f) / 0.08f))) / oL;
                     dr *= k; dg *= k; db *= k;
                 }
-                // Only pull down (never brighten already-bright pixels if dark frame moved/mismatched)
-                const float bLum = 0.2126f * br + 0.7152f * bg + 0.0722f * bb;
-                const float dLum2 = 0.2126f * dr + 0.7152f * dg + 0.0722f * db;
-                if (dLum2 >= bLum) continue;
-
                 const float outR = br + w * (dr - br);
                 const float outG = bg + w * (dg - bg);
                 const float outB = bb + w * (db - bb);
