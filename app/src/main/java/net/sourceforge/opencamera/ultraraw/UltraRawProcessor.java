@@ -161,6 +161,18 @@ public final class UltraRawProcessor {
             int maskW,
             int maskH,
             int colorProfile) {
+        return applyNpuNaturalRefinement(bitmap, subjectMask, skinMask, faceMask, maskW, maskH, colorProfile, false);
+    }
+
+    public static float applyNpuNaturalRefinement(
+            Bitmap bitmap,
+            byte[] subjectMask,
+            byte[] skinMask,
+            byte[] faceMask,
+            int maskW,
+            int maskH,
+            int colorProfile,
+            boolean isFrontSelfie) {
         if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()
                 || subjectMask == null || skinMask == null || faceMask == null) {
             return 0f;
@@ -170,7 +182,7 @@ public final class UltraRawProcessor {
         int[] pixels = new int[w * h];
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
         float fillEv = nativeApplyNpuNaturalRefinement(
-                pixels, w, h, subjectMask, skinMask, faceMask, maskW, maskH, colorProfile);
+                pixels, w, h, subjectMask, skinMask, faceMask, maskW, maskH, colorProfile, isFrontSelfie);
         bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
         return fillEv;
     }
@@ -318,7 +330,7 @@ public final class UltraRawProcessor {
     private static native float nativeApplyNpuNaturalRefinement(
             int[] argbPixels, int width, int height,
             byte[] subjectMask, byte[] skinMask, byte[] faceMask, int maskW, int maskH,
-            int colorProfile);
+            int colorProfile, boolean isFrontSelfie);
     private static native void nativeApplyIphoneJpegLook(
             int[] argbPixels, int width, int height);
     private static native void nativeApplyNpuSceneRefinement(

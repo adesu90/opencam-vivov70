@@ -796,7 +796,8 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
         jbyteArray faceMaskArr,
         jint maskW,
         jint maskH,
-        jint colorProfile) {
+        jint colorProfile,
+        jboolean isFrontSelfie) {
     if (argbPixelsArr == nullptr || subjectMaskArr == nullptr || skinMaskArr == nullptr || faceMaskArr == nullptr
             || width <= 0 || height <= 0 || maskW <= 1 || maskH <= 1) {
         return 0.0f;
@@ -1020,7 +1021,8 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
     // noise micro-variations on cheeks & forehead are gently smoothed (~38% face, ~22% body) for
     // iPhone 16's silky, natural, non-AI skin rendering.
     std::vector<float> percLuma;
-    const bool applyIphoneSkinPolish = iphone && (skinCoverage >= 0.0005f);
+    const bool frontSelfie = (isFrontSelfie == JNI_TRUE);
+    const bool applyIphoneSkinPolish = (iphone || frontSelfie) && (skinCoverage >= 0.0005f);
     if (applyIphoneSkinPolish) {
         percLuma.resize(N);
         ultraraw::parallelFor(0, height, ultraraw::clampNumThreads(0), [&](int yBegin, int yEnd) {
@@ -1114,7 +1116,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                     lum *= k;
                 }
 
-                if (iphone && kp > 0.08f && lum > 0.01f && lum < 0.94f) {
+                if ((iphone || frontSelfie) && kp > 0.08f && lum > 0.01f && lum < 0.94f) {
                     // Bilinear face probability so face skin gets full Photonic Engine polish &
                     // rosy calibration while shaded body skin gets a lighter, natural touch.
                     const float fp = (rawFace[mRow0 + x0] * (1.0f - tx) + rawFace[mRow0 + x1] * tx) * (1.0f - ty) * (1.0f / 255.0f)
@@ -1124,10 +1126,11 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
 
                     // 2a. Edge-preserving 5x5 bilateral skin micro-polish (Photonic Engine style):
                     // Softens pore/noise micro-contrast while keeping eyes, brows, lips & hair 100% crisp.
+                    // Front camera selfie gets +25% face smoothing (also enabled luminance-only for ZEISS).
                     if (applyIphoneSkinPolish && kp > 0.16f && litGate > 0.15f) {
                         const float cP = percLuma[static_cast<size_t>(y) * width + x];
-                        // Range sigma = 0.036 in perceptual luma -> gentle natural skin polish, 100% crisp edges
-                        const float inv2SigmaR2 = 1.0f / (2.0f * 0.036f * 0.036f);
+                        const float sigmaR = frontSelfie ? 0.044f : 0.036f;
+                        const float inv2SigmaR2 = 1.0f / (2.0f * sigmaR * sigmaR);
                         static constexpr float kSpatial[5] = {0.368f, 0.779f, 1.0f, 0.779f, 0.368f};
                         float wSum = 0.0f;
                         float vSum = 0.0f;
@@ -1146,9 +1149,12 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                         }
                         if (wSum > 1e-4f && cP > 1e-4f) {
                             const float smoothP = vSum / wSum;
-                            const float polishBlend = (0.12f + 0.16f * faceWeight) * kp * litGate;
+                            const float baseBlend = iphone
+                                    ? ((0.12f + 0.16f * faceWeight) * (frontSelfie ? 1.25f : 1.0f))
+                                    : (0.10f + 0.15f * faceWeight); // 25% natural luminance-only face smooth for ZEISS selfie
+                            const float polishBlend = std::min(0.45f, baseBlend) * kp * litGate;
                             const float targetP = cP + polishBlend * (smoothP - cP);
-                            const float ratio = std::max(0.86f, std::min(1.14f, (targetP * targetP) / std::max(1e-5f, cP * cP)));
+                            const float ratio = std::max(0.83f, std::min(1.17f, (targetP * targetP) / std::max(1e-5f, cP * cP)));
                             r *= ratio;
                             g *= ratio;
                             b *= ratio;
@@ -1156,8 +1162,8 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                         }
                     }
 
-                    // 2b. Silky dewy highlight roll-off on bright forehead/nose speculars
-                    if (lum > 0.55f && faceWeight > 0.2f) {
+                    // 2b. Silky dewy highlight roll-off on bright forehead/nose speculars (iPhone only)
+                    if (iphone && lum > 0.55f && faceWeight > 0.2f) {
                         const float specT = std::min(1.0f, (lum - 0.55f) / 0.35f) * faceWeight * kp;
                         const float softLum = 0.55f + (lum - 0.55f) * (1.0f - 0.12f * specT);
                         const float sRatio = softLum / std::max(1e-5f, lum);
@@ -1167,30 +1173,29 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                         lum = softLum;
                     }
 
-                    // 2c. Healthy natural iPhone 16 skin protection:
-                    // Restore gentle warmth on pale/cool backlit skin (sat < 0.28) and only tame
-                    // genuinely oversaturated skin (sat > 0.45). Zero blue boost so shaded faces
-                    // NEVER turn purple/ashy!
-                    kp *= (0.48f + 0.52f * faceWeight) * litGate;
-                    const float pr = std::sqrt(r), pg = std::sqrt(g), pb = std::sqrt(b);
-                    const float mx = std::max(pr, std::max(pg, pb));
-                    const float mn = std::min(pr, std::min(pg, pb));
-                    const float sat = (mx > 1e-4f) ? (mx - mn) / mx : 0.0f;
-                    float scale = 1.0f;
-                    if (sat < 0.28f) scale = 1.0f + 0.22f * kp * (0.28f - sat) / 0.28f;
-                    else if (sat > 0.45f) scale = 1.0f - 0.26f * kp * std::min(1.0f, (sat - 0.45f) / 0.25f);
-                    r = std::max(0.0f, lum + (r - lum) * scale);
-                    g = std::max(0.0f, lum + (g - lum) * scale);
-                    b = std::max(0.0f, lum + (b - lum) * scale);
-                    // Clean neutral-peach skin balance (zero purple AND zero yellow shift under sunlight)
-                    const float preL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                    r *= 1.0f + 0.012f * kp;
-                    g *= 1.0f - 0.006f * kp;
-                    const float postL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                    const float lNorm = preL / postL;
-                    r *= lNorm;
-                    g *= lNorm;
-                    b *= lNorm;
+                    // 2c. Healthy natural iPhone 16 skin protection (iPhone only; ZEISS keeps 100% original skin color)
+                    if (iphone) {
+                        kp *= (0.48f + 0.52f * faceWeight) * litGate;
+                        const float pr = std::sqrt(r), pg = std::sqrt(g), pb = std::sqrt(b);
+                        const float mx = std::max(pr, std::max(pg, pb));
+                        const float mn = std::min(pr, std::min(pg, pb));
+                        const float sat = (mx > 1e-4f) ? (mx - mn) / mx : 0.0f;
+                        float scale = 1.0f;
+                        if (sat < 0.28f) scale = 1.0f + 0.22f * kp * (0.28f - sat) / 0.28f;
+                        else if (sat > 0.45f) scale = 1.0f - 0.26f * kp * std::min(1.0f, (sat - 0.45f) / 0.25f);
+                        r = std::max(0.0f, lum + (r - lum) * scale);
+                        g = std::max(0.0f, lum + (g - lum) * scale);
+                        b = std::max(0.0f, lum + (b - lum) * scale);
+                        // Clean neutral-peach skin balance (zero purple AND zero yellow shift under sunlight)
+                        const float preL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                        r *= 1.0f + 0.012f * kp;
+                        g *= 1.0f - 0.006f * kp;
+                        const float postL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                        const float lNorm = preL / postL;
+                        r *= lNorm;
+                        g *= lNorm;
+                        b *= lNorm;
+                    }
                 } else if (applySkinProtection && kp > 0.08f && lum > 0.02f && lum < 0.90f) {
                     // 2. NPU True Skin-Tone Protection (prevents oversaturated red/orange cast on faces)
                     const float maxC = std::max(r, std::max(g, b));

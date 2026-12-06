@@ -3546,7 +3546,7 @@ public class ImageSaver extends Thread {
                             long tNpu = System.nanoTime();
                             float fillEv = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuNaturalRefinement(
                                     bitmap, frontMasks.subjectMask, frontMasks.skinMask, frontMasks.faceMask,
-                                    frontMasks.width, frontMasks.height, frontProfile);
+                                    frontMasks.width, frontMasks.height, frontProfile, true);
                             double npuApplyMs = (System.nanoTime() - tNpu) / 1_000_000.0;
                             Log.i(TAG, String.format(Locale.US,
                                     "FRONT_IPHONE_NPU [zeiss=%b look=%.1fms delegate=%s infer=%.1fms apply=%.1fms subj=%.1f%% skin=%.1f%% fill=+%.2fEV]",
