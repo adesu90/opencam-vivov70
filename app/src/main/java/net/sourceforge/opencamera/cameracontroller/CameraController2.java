@@ -8961,29 +8961,45 @@ public class CameraController2 extends CameraController {
                     }
 
                     if (is_front_smart_hdr) {
-                        // Front Smart HDR + MFNR burst: 1x (-2 EV) highlight-saver + (N-1)x (0 EV) base frames
-                        // so C++ temporal MFNR cuts noise by -6 dB while -2 EV recovers blown-out monitors/windows!
-                        long dark_exp = base_exposure_time;
-                        if (supports_exposure_time) {
-                            double dark_scale = Math.pow(2.0, expo_bracketing_stops);
-                            // noinspection lossy-conversions
-                            dark_exp /= dark_scale;
-                            if (dark_exp < min_exposure_time)
-                                dark_exp = min_exposure_time;
-                        }
-                        stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, dark_exp);
-                        stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
-                        requests.add(stillBuilder.build());
-
-                        final int baseCount = expo_bracketing_n_images - 1;
-                        stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, base_exposure_time);
-                        for (int i = 0; i < baseCount; i++) {
-                            if (i == baseCount - 1) {
-                                stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE));
-                            } else {
-                                stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
+                        final boolean isFrontPortrait = android.preference.PreferenceManager
+                                .getDefaultSharedPreferences(context)
+                                .getBoolean(net.sourceforge.opencamera.PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
+                        if (isFrontPortrait) {
+                            // Portrait mode: HDR disabled -> shoot all N frames at uniform 0 EV for clean 5-frame MFNR
+                            stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, base_exposure_time);
+                            for (int i = 0; i < expo_bracketing_n_images; i++) {
+                                if (i == expo_bracketing_n_images - 1) {
+                                    stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE));
+                                } else {
+                                    stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
+                                }
+                                requests.add(stillBuilder.build());
                             }
+                        } else {
+                            // Front Smart HDR + MFNR burst: 1x (-2 EV) highlight-saver + (N-1)x (0 EV) base frames
+                            // so C++ temporal MFNR cuts noise by -6 dB while -2 EV recovers blown-out monitors/windows!
+                            long dark_exp = base_exposure_time;
+                            if (supports_exposure_time) {
+                                double dark_scale = Math.pow(2.0, expo_bracketing_stops);
+                                // noinspection lossy-conversions
+                                dark_exp /= dark_scale;
+                                if (dark_exp < min_exposure_time)
+                                    dark_exp = min_exposure_time;
+                            }
+                            stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, dark_exp);
+                            stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
                             requests.add(stillBuilder.build());
+
+                            final int baseCount = expo_bracketing_n_images - 1;
+                            stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, base_exposure_time);
+                            for (int i = 0; i < baseCount; i++) {
+                                if (i == baseCount - 1) {
+                                    stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE));
+                                } else {
+                                    stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
+                                }
+                                requests.add(stillBuilder.build());
+                            }
                         }
                         burst_single_request = true;
                     } else {
@@ -9641,7 +9657,10 @@ public class CameraController2 extends CameraController {
                 if (MyDebug.LOG)
                     Log.d(TAG, "n_burst: " + n_burst);
 
-                if (is_ultra_raw_burst && ultraHasDualExposure && n_burst >= 8) {
+                final boolean isRearPortraitMode = android.preference.PreferenceManager
+                        .getDefaultSharedPreferences(context)
+                        .getBoolean(net.sourceforge.opencamera.PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
+                if (is_ultra_raw_burst && ultraHasDualExposure && !isRearPortraitMode && n_burst >= 8) {
                     // Build atomic multi-exposure RAW burst:
                     //   nBase 0 EV frames + nBr +EV bright shadow frames (Natural HDR only)
                     //   + nHl -EV highlight-protection frames

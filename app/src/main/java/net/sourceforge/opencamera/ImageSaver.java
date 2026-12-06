@@ -786,8 +786,11 @@ public class ImageSaver extends Thread {
                             && previewRef.getCameraController().isManualISO());
                     boolean isEvAdjusted = (previewRef != null && previewRef.getCurrentExposure() != 0);
                     final boolean honorManualExposure = isManualIso || isEvAdjusted;
+                    boolean portraitModeOn = sharedPreferences.getBoolean(
+                            PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
                     boolean naturalHdr = sharedPreferences.getBoolean(
                             PreferenceKeys.UltraDetailHdrPreferenceKey, false)
+                            && !portraitModeOn
                             && !honorManualExposure
                             && (main_activity.getMainUI() == null || !main_activity.getMainUI().isOneUiProMode());
                     int colorProfileFlags = colorProfile
@@ -1020,8 +1023,10 @@ public class ImageSaver extends Thread {
                                         appliedBokeh, (System.nanoTime() - tBk) / 1_000_000.0));
                             }
 
-                            boolean hasGainmap = net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence
-                                    .attachUltraHdrGainMap(outputBitmap);
+                            // Disable Ultra HDR Gain Map in Portrait mode so background lights never glare/dim the subject
+                            boolean hasGainmap = !portraitBokehOn
+                                    && net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence
+                                            .attachUltraHdrGainMap(outputBitmap);
                             Log.i(TAG, String.format(Locale.US,
                                     "NPU_IPHONE_INTEL [neutral=%b parWall=%.0fms cls=%.0fms(food=%.2f,flw=%.2f,sun=%.2f,ngt=%.2f,ani=%.2f) face=%s depth=%.0fms apply=%.0fms uhdr=%b]",
                                     neutralColorOnly, parInferMs,
@@ -2437,9 +2442,12 @@ public class ImageSaver extends Thread {
         }
         else if( request.is_front_facing && request.jpeg_images != null && request.jpeg_images.size() >= 2
                 && request.save_base == Request.SaveBase.SAVEBASE_NONE ) {
-            // Front-camera Smart HDR + Multi-Frame Temporal MFNR:
-            //   5-frame burst layout: [0] = -2 EV highlight-saver, [1..4] = 4x 0 EV base frames for MFNR!
-            //   Fallback 2-3 frame layout: [0] = -2 EV, [baseIdx] = 0 EV.
+            // Front-camera burst:
+            //   Portrait mode: HDR disabled -> all 5 frames are 0 EV pure temporal MFNR (no -2 EV HDR fusion).
+            //   Photo mode:    5-frame Smart HDR + MFNR ([0] = -2 EV highlight-saver, [1..4] = 4x 0 EV MFNR).
+            final boolean frontPortraitMode = android.preference.PreferenceManager
+                    .getDefaultSharedPreferences(main_activity)
+                    .getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
             final boolean isMultiFrameMfnr = (request.jpeg_images.size() >= 5);
             final int baseIdx = isMultiFrameMfnr ? 1 : (request.jpeg_images.size() - 1) / 2;
             List<byte[]> toDecode = isMultiFrameMfnr ? request.jpeg_images : new ArrayList<>(2);
@@ -2451,24 +2459,28 @@ public class ImageSaver extends Thread {
             if( bitmaps != null && bitmaps.size() >= 2 && bitmaps.get(1) != null ) {
                 Bitmap darkBmp = bitmaps.get(0);
                 Bitmap baseBmp = bitmaps.get(1);
-                List<Bitmap> extraBases = (isMultiFrameMfnr && bitmaps.size() > 2)
-                        ? bitmaps.subList(2, bitmaps.size()) : null;
+                List<Bitmap> extraBases = new ArrayList<>();
+                if( frontPortraitMode && darkBmp != null ) {
+                    extraBases.add(darkBmp); // Portrait mode: frame 0 is also 0 EV, use it for 5-frame MFNR!
+                }
+                if( isMultiFrameMfnr && bitmaps.size() > 2 ) {
+                    extraBases.addAll(bitmaps.subList(2, bitmaps.size()));
+                }
                 long tMfnr = System.nanoTime();
-                boolean denoised = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.denoiseFrontBurst(baseBmp, extraBases);
-                if( extraBases != null ) {
-                    for(Bitmap eb : extraBases) {
-                        if( eb != null && !eb.isRecycled() ) eb.recycle();
-                    }
+                boolean denoised = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.denoiseFrontBurst(
+                        baseBmp, extraBases.isEmpty() ? null : extraBases);
+                for(Bitmap eb : extraBases) {
+                    if( eb != null && !eb.isRecycled() ) eb.recycle();
                 }
                 long tFuse = System.nanoTime();
                 boolean fused = false;
-                if( darkBmp != null ) {
+                if( !frontPortraitMode && darkBmp != null ) {
                     fused = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.fuseFrontHdrJpeg(baseBmp, darkBmp);
                     darkBmp.recycle();
                 }
                 Log.i(TAG, String.format(Locale.US,
-                        "FRONT_SMART_HDR [frames=%d mfnr=%b(%.1fms) hdrFuse=%b(%.1fms)]",
-                        request.jpeg_images.size(), denoised, (tFuse - tMfnr) / 1_000_000.0,
+                        "FRONT_SMART_HDR [portrait=%b frames=%d mfnr=%b(%.1fms) hdrFuse=%b(%.1fms)]",
+                        frontPortraitMode, request.jpeg_images.size(), denoised, (tFuse - tMfnr) / 1_000_000.0,
                         fused, (System.nanoTime() - tFuse) / 1_000_000.0));
                 success = saveSingleImageNow(request, request.jpeg_images.get(baseIdx), baseBmp, "", true, true, true, false);
                 baseBmp.recycle();
@@ -3640,13 +3652,13 @@ public class ImageSaver extends Thread {
                                         bitmap, fDepth, frontMasks, 0.95f);
                             }
                         }
-                        boolean fUhdr = net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.attachUltraHdrGainMap(bitmap);
+                        // Keep front selfies SDR (has_gain_map=0, matching Vivo stock camera) so OriginOS
+                        // AMOLED Gallery never dims SDR face brightness to make HDR headroom for background screens/lamps!
                         Log.i(TAG, String.format(Locale.US,
-                                "FRONT_IPHONE_INTEL [zeiss=%b cls=%.0fms face=%s uhdr=%b]",
+                                "FRONT_IPHONE_INTEL [zeiss=%b cls=%.0fms face=%s uhdr=false]",
                                 frontIsZeiss,
                                 fScene != null ? fScene.inferMs : 0.0,
-                                fFace != null ? String.format(Locale.US, "OK(%.0fms)", fFace.inferMs) : "none",
-                                fUhdr));
+                                fFace != null ? String.format(Locale.US, "OK(%.0fms)", fFace.inferMs) : "none"));
                     } catch (Throwable fIntelErr) {
                         Log.w(TAG, "Front NPU intelligence skipped: " + fIntelErr.getMessage());
                     }

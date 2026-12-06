@@ -1965,7 +1965,9 @@ public class MyApplicationInterface extends BasicApplicationInterface {
         boolean dro = photo_mode_pref.equals("preference_photo_mode_dro");
         if (dro && main_activity.supportsDRO())
             return PhotoMode.DRO;
-        boolean hdr = photo_mode_pref.equals("preference_photo_mode_hdr");
+        final boolean isPortraitMode = sharedPreferences.getBoolean(
+                PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
+        boolean hdr = !isPortraitMode && photo_mode_pref.equals("preference_photo_mode_hdr");
         if (hdr && main_activity.supportsHDR())
             return PhotoMode.HDR;
         boolean expo_bracketing = photo_mode_pref.equals("preference_photo_mode_expo_bracketing");
@@ -1990,7 +1992,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
         if (x_auto && !main_activity.getPreview().isVideo()
                 && main_activity.supportsCameraExtension(CameraExtensionCharacteristics.EXTENSION_AUTOMATIC))
             return PhotoMode.X_Auto;
-        boolean x_hdr = photo_mode_pref.equals("preference_photo_mode_x_hdr");
+        boolean x_hdr = !isPortraitMode && photo_mode_pref.equals("preference_photo_mode_x_hdr");
         if (x_hdr && !main_activity.getPreview().isVideo()
                 && main_activity.supportsCameraExtension(CameraExtensionCharacteristics.EXTENSION_HDR))
             return PhotoMode.X_HDR;
@@ -2011,6 +2013,10 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public boolean getJpegRPref() {
+        // Never enable glaring Ultra HDR (JPEG_R) in Portrait mode (front or rear)
+        if (sharedPreferences.getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false)) {
+            return false;
+        }
         if (sharedPreferences.getString(PreferenceKeys.ImageFormatPreferenceKey, "preference_image_format_jpeg")
                 .equals("preference_image_format_jpeg_r")) {
             if (main_activity.getPreview().isVideo()) {

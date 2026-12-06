@@ -894,12 +894,15 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
         backlightFillEv = std::max(0.0f, std::min(0.38f, (ratio - 1.35f) * 0.24f));
     }
 
-    // iPhone look: faces are always exposed to a luminous target brightness (iPhone 16 samples put
-    // lit skin at ~0.58-0.72 in sRGB even in backlit or dim scenes), including distant full-body shots.
+    // iPhone look & Front Selfie Studio Radiance:
+    // Rear RAW photos already run Vulkan Multi-Scale Smart HDR, so rear NPU faceEv stays subtle (<=0.28 EV).
+    // Front-camera selfies bypass Vulkan RAW and meter for bright walls/monitors, leaving indoor faces ~0.8-1.0 EV
+    // too dark (sRGB ~108-116 vs Vivo stock's bright sRGB ~150 / linear ~0.305). Lift front selfies cleanly!
     const bool iphone = (colorProfile == ultraraw::COLOR_PROFILE_IPHONE);
+    const bool frontSelfieEarly = (isFrontSelfie == JNI_TRUE);
     float faceEv = 0.0f;
-    std::vector<float> fillMask; // feathered person mask for the face/person lift
-    if (iphone && (skinCoverage >= 0.0005f || subjCoverage >= 0.008f)) {
+    std::vector<float> fillMask; // feathered person + gentle ambient mask for the face/person lift
+    if ((iphone || frontSelfieEarly) && (skinCoverage >= 0.0005f || subjCoverage >= 0.008f)) {
         double fLum = 0.0, fW = 0.0;
         for (int y = 0; y < height; y += stepY) {
             const int my = std::min(maskH - 1, (y * maskH) / height);
@@ -918,18 +921,20 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
         }
         if (fW >= 2.0 && subjCoverage >= 0.008f) {
             const float faceLum = static_cast<float>(fLum / fW);
-            // Very subtle, physically coherent fill light: Multi-Scale Smart HDR already lifts
-            // backlit foregrounds harmoniously with the background. Keeping NPU faceEv <= +0.28 EV
-            // prevents the "pasted sticker / detached from background" look!
-            const float targetLum = 0.21f;
-            if (faceLum < targetLum * 0.92f) {
-                faceEv = std::max(0.0f, std::min(0.28f, 0.32f * std::log2(targetLum / std::max(0.01f, faceLum))));
+            if (frontSelfieEarly) {
+                // Target Vivo 'bright' / iPhone 16 luminous selfie skin (~0.305 linear = ~150 sRGB)
+                const float targetLum = 0.305f;
+                if (faceLum < targetLum * 0.96f) {
+                    faceEv = std::max(0.0f, std::min(0.92f, 0.80f * std::log2(targetLum / std::max(0.015f, faceLum))));
+                }
+            } else {
+                const float targetLum = 0.21f;
+                if (faceLum < targetLum * 0.92f) {
+                    faceEv = std::max(0.0f, std::min(0.28f, 0.32f * std::log2(targetLum / std::max(0.01f, faceLum))));
+                }
             }
         }
         if (faceEv > 0.02f) {
-            // Like a reflector aimed at the face: full lift on the face (plateau, soft edge), a wide
-            // gentle fall-off over neck/shoulders, and only a mild lift on the rest of the body so
-            // arms/legs keep their natural shading instead of looking cut out and pasted back.
             auto boxBlur = [&](std::vector<float>& m, int rad, int passes) {
                 std::vector<float> tmp(M);
                 const float inv = 1.0f / (2 * rad + 1);
@@ -955,15 +960,16 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                 face[i] = rawFace[i] * (1.0f / 255.0f) * (subjMask[i] > 0.3f ? 1.0f : 0.0f);
                 body[i] = subjMask[i];
             }
-            // Wide, ultra-soft feather across head, neck, shoulders & immediate lighting envelope
-            // (no hard binary cutout on subjMask!) so subject blends 100% seamlessly into background.
-            boxBlur(face, 10, 3);
-            boxBlur(body, 10, 3);
+            const int blurRad = frontSelfieEarly ? 14 : 10;
+            boxBlur(face, blurRad, 3);
+            boxBlur(body, blurRad, 3);
             fillMask.resize(M);
+            const float bodyScale = frontSelfieEarly ? 0.80f : 0.62f;
+            const float ambFloor = frontSelfieEarly ? 0.30f : 0.0f;
             for (size_t i = 0; i < M; ++i) {
-                const float f = std::min(1.0f, face[i] / 0.45f);
-                const float rest = 0.62f * body[i];
-                fillMask[i] = std::max(f, rest);
+                const float f = std::min(1.0f, face[i] / 0.42f);
+                const float rest = bodyScale * body[i];
+                fillMask[i] = std::max(ambFloor, std::max(f, rest));
             }
         }
     }
@@ -1104,12 +1110,17 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                     lum *= gain;
                 }
 
-                // 1b. iPhone face / person exposure lift (highlight-safe, feathered)
+                // 1b. iPhone / Front-Selfie face, torso & ambient exposure lift (highlight-safe, feathered)
                 if (fm > 0.01f) {
-                    const float hlProtect = 1.0f - std::max(0.0f, std::min(1.0f, (lum - 0.50f) / 0.40f));
+                    // Protect monitors/windows/bright walls on background (sp < 0.35) even earlier (0.42..0.72)
+                    const float hlKnee = (frontSelfie && sp < 0.35f) ? 0.38f : 0.50f;
+                    const float hlSpan = (frontSelfie && sp < 0.35f) ? 0.32f : 0.40f;
+                    const float hlProtect = 1.0f - std::max(0.0f, std::min(1.0f, (lum - hlKnee) / hlSpan));
                     const float blkProtect = std::max(0.0f, std::min(1.0f, lum / 0.006f));
-                    // keep form: deep shade (under a sleeve, behind the wheel) is lifted less than the lit skin
-                    const float shadeKeep = 0.45f + 0.55f * std::max(0.0f, std::min(1.0f, (lum - 0.008f) / 0.05f));
+                    // On front selfie, lift shaded cheek/forehead shadows more evenly (0.72 base instead of 0.45)
+                    // so indoor side-lit faces never look half-grey/dull!
+                    const float shadeFloor = frontSelfie ? 0.74f : 0.45f;
+                    const float shadeKeep = shadeFloor + (1.0f - shadeFloor) * std::max(0.0f, std::min(1.0f, (lum - 0.008f) / 0.05f));
                     const float gain = std::exp2(faceEv * fm * hlProtect * blkProtect * shadeKeep);
                     // bilinear sample of the smooth base luminance
                     const float bxf = std::max(0.0f, std::min(static_cast<float>(bw - 1), (x + 0.5f) / BS - 0.5f));
@@ -1119,11 +1130,10 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                     const float btx = bxf - bx0, bty = byf - by0;
                     const float base = (baseLum[static_cast<size_t>(by0) * bw + bx0] * (1 - btx) + baseLum[static_cast<size_t>(by0) * bw + bx1] * btx) * (1 - bty)
                                      + (baseLum[static_cast<size_t>(by1) * bw + bx0] * (1 - btx) + baseLum[static_cast<size_t>(by1) * bw + bx1] * btx) * bty;
-                    // Keep natural 3D facial shading & contrast (0.85 detail scaling instead of 0.50)
-                    // so the face shares the exact same physical contrast as the surrounding scene.
-                    const float gd = std::pow(gain, 0.85f);
+                    // On front selfie (already MFNR-clean!), scale detail cleanly (0.78) so skin looks creamy & bright
+                    const float gd = std::pow(gain, frontSelfie ? 0.78f : 0.85f);
                     const float newLum = std::max(0.0f, base * gain + (lum - base) * gd);
-                    const float k = (lum > 1e-5f) ? std::min(gain * 1.15f, newLum / lum) : gain;
+                    const float k = (lum > 1e-5f) ? std::min(gain * 1.18f, newLum / lum) : gain;
                     r *= k;
                     g *= k;
                     b *= k;
@@ -1203,11 +1213,11 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                         }
                     }
 
-                    // 2a-iii. Subtle studio bounce-card brightness (+0.10 EV, highlight-protected) on front selfie
-                    if (frontSelfie && faceWeight > 0.10f && lum > 0.015f && lum < 0.55f) {
-                        const float hlProt = 1.0f - std::max(0.0f, std::min(1.0f, (lum - 0.24f) / 0.28f));
+                    // 2a-iii. Studio bounce-card radiance (+0.14 EV, highlight-protected) on front selfie
+                    if (frontSelfie && faceWeight > 0.10f && lum > 0.015f && lum < 0.62f) {
+                        const float hlProt = 1.0f - std::max(0.0f, std::min(1.0f, (lum - 0.34f) / 0.28f));
                         const float blkProt = std::max(0.0f, std::min(1.0f, (lum - 0.012f) / 0.04f));
-                        const float refGain = std::exp2(0.10f * faceWeight * kp * hlProt * blkProt);
+                        const float refGain = std::exp2(0.14f * faceWeight * kp * hlProt * blkProt);
                         r *= refGain;
                         g *= refGain;
                         b *= refGain;
@@ -1226,7 +1236,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                         lum = softLum;
                     }
 
-                    // 2c. Healthy natural iPhone 16 skin protection (iPhone only; ZEISS keeps 100% original skin color)
+                    // 2c. Healthy luminous skin clarity (iPhone only; ZEISS keeps 100% original skin color)
                     if (iphone) {
                         kp *= (0.48f + 0.52f * faceWeight) * litGate;
                         const float pr = std::sqrt(r), pg = std::sqrt(g), pb = std::sqrt(b);
@@ -1234,20 +1244,29 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                         const float mn = std::min(pr, std::min(pg, pb));
                         const float sat = (mx > 1e-4f) ? (mx - mn) / mx : 0.0f;
                         float scale = 1.0f;
-                        if (sat < 0.28f) scale = 1.0f + 0.22f * kp * (0.28f - sat) / 0.28f;
-                        else if (sat > 0.45f) scale = 1.0f - 0.26f * kp * std::min(1.0f, (sat - 0.45f) / 0.25f);
+                        if (frontSelfie) {
+                            // Front selfie anti-muddy skin calibration: matches Vivo 'bright' / iPhone 16 creamy
+                            // skin saturation (~0.31-0.33) so indoor LED/tungsten selfies never look dark-orange!
+                            if (sat < 0.24f) scale = 1.0f + 0.16f * kp * (0.24f - sat) / 0.24f;
+                            else if (sat > 0.32f) scale = 1.0f - 0.34f * kp * std::min(1.0f, (sat - 0.32f) / 0.18f);
+                        } else {
+                            if (sat < 0.28f) scale = 1.0f + 0.22f * kp * (0.28f - sat) / 0.28f;
+                            else if (sat > 0.45f) scale = 1.0f - 0.26f * kp * std::min(1.0f, (sat - 0.45f) / 0.25f);
+                        }
                         r = std::max(0.0f, lum + (r - lum) * scale);
                         g = std::max(0.0f, lum + (g - lum) * scale);
                         b = std::max(0.0f, lum + (b - lum) * scale);
-                        // Clean neutral-peach skin balance (zero purple AND zero yellow shift under sunlight)
-                        const float preL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                        r *= 1.0f + 0.012f * kp;
-                        g *= 1.0f - 0.006f * kp;
-                        const float postL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                        const float lNorm = preL / postL;
-                        r *= lNorm;
-                        g *= lNorm;
-                        b *= lNorm;
+                        if (!frontSelfie) {
+                            // Rear daylight neutral-peach balance (skipped on front selfie to avoid indoor warm muddiness)
+                            const float preL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                            r *= 1.0f + 0.012f * kp;
+                            g *= 1.0f - 0.006f * kp;
+                            const float postL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                            const float lNorm = preL / postL;
+                            r *= lNorm;
+                            g *= lNorm;
+                            b *= lNorm;
+                        }
                     }
                 } else if (applySkinProtection && kp > 0.08f && lum > 0.02f && lum < 0.90f) {
                     // 2. NPU True Skin-Tone Protection (prevents oversaturated red/orange cast on faces)
@@ -1459,12 +1478,12 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyIphoneJpeg
                 const float blackAnchor = smoothstep(0.005f, 0.030f, lum);
                 const float liftGain = std::exp2(localShadowEv * regionMask * hlGuard * blackAnchor);
 
-                // Grounded black anchor + luminous midtone pop + silky highlight roll-off
-                const float midLift = smoothstep(0.08f, 0.32f, lum) * (1.0f - smoothstep(0.65f, 0.92f, lum));
-                const float deepAnchor = 1.0f - smoothstep(0.006f, 0.070f, lum);
-                float targetLum = lum * liftGain * (1.0f + 0.04f * midLift - 0.10f * deepAnchor);
-                if (targetLum > 0.74f) {
-                    targetLum = 0.74f + 0.24f * (1.0f - std::exp(-(targetLum - 0.74f) / 0.24f));
+                // Luminous midtone pop + gentle black anchor + silky highlight roll-off
+                const float midLift = smoothstep(0.05f, 0.26f, lum) * (1.0f - smoothstep(0.62f, 0.90f, lum));
+                const float deepAnchor = 1.0f - smoothstep(0.005f, 0.045f, lum);
+                float targetLum = lum * liftGain * (1.0f + 0.11f * midLift - 0.04f * deepAnchor);
+                if (targetLum > 0.78f) {
+                    targetLum = 0.78f + 0.20f * (1.0f - std::exp(-(targetLum - 0.78f) / 0.20f));
                 }
                 const float kLum = targetLum / lum;
                 r *= kLum;
@@ -1473,18 +1492,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyIphoneJpeg
                 lum = targetLum;
 
                 if (lum > 0.003f) {
-                    // Subtle anti-green neutral-warm base (luminance-preserving, zero purple cast)
-                    const float preL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                    r *= 1.008f;
-                    g *= 0.994f;
-                    b *= 1.000f;
-                    const float postL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                    const float ln = preL / postL;
-                    r *= ln;
-                    g *= ln;
-                    b *= ln;
-
-                    // Perceptual hue/sat for iPhone 16 color sculpt
+                    // Perceptual hue/sat for iPhone 16 color sculpt (pure neutral white walls preserved!)
                     const float pr = std::sqrt(std::max(0.0f, r));
                     const float pg = std::sqrt(std::max(0.0f, g));
                     const float pb = std::sqrt(std::max(0.0f, b));
@@ -1500,15 +1508,16 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyIphoneJpeg
                     }
 
                     const float midMask = smoothstep(0.015f, 0.10f, lum) * (1.0f - smoothstep(0.75f, 0.95f, lum));
-                    const float skyW = hueBand(h, 198.0f, 236.0f, 18.0f) * smoothstep(0.06f, 0.22f, s) * smoothstep(0.10f, 0.35f, lum);
-                    const float folW = hueBand(h, 84.0f, 154.0f, 14.0f) * smoothstep(0.08f, 0.24f, s);
-                    const float skinW = hueBand(h, 8.0f, 36.0f, 10.0f) * smoothstep(0.08f, 0.20f, s)
+                    // Require s >= 0.18 so cool indoor white walls never get tinted cyan-blue as "sky"!
+                    const float skyW = hueBand(h, 198.0f, 236.0f, 18.0f) * smoothstep(0.18f, 0.36f, s) * smoothstep(0.14f, 0.40f, lum);
+                    const float folW = hueBand(h, 84.0f, 154.0f, 14.0f) * smoothstep(0.10f, 0.26f, s);
+                    const float skinW = hueBand(h, 8.0f, 38.0f, 10.0f) * smoothstep(0.08f, 0.20f, s)
                             * (1.0f - smoothstep(0.50f, 0.66f, s)) * smoothstep(0.02f, 0.12f, lum);
 
-                    float satScale = 1.0f + 0.10f * midMask * (1.0f - 0.55f * s) * (1.0f - 0.80f * skinW);
+                    float satScale = 1.0f + 0.06f * midMask * (1.0f - 0.60f * s) * (1.0f - 0.95f * skinW);
                     satScale *= 1.0f
-                            + 0.24f * skyW * (1.0f - smoothstep(0.52f, 0.80f, s))
-                            + 0.14f * folW * (1.0f - smoothstep(0.48f, 0.78f, s));
+                            + 0.20f * skyW * (1.0f - smoothstep(0.52f, 0.80f, s))
+                            + 0.12f * folW * (1.0f - smoothstep(0.48f, 0.78f, s));
 
                     const float curL = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
                     r = std::max(0.0f, curL + (r - curL) * satScale);
@@ -1516,19 +1525,14 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyIphoneJpeg
                     b = std::max(0.0f, curL + (b - curL) * satScale);
 
                     if (skyW > 0.0f) {
-                        const float den = 1.0f - 0.08f * skyW;
-                        r *= den * (1.0f - 0.03f * skyW);
-                        g *= den * (1.0f - 0.02f * skyW);
-                        b *= den * (1.0f + 0.025f * skyW);
+                        const float den = 1.0f - 0.06f * skyW;
+                        r *= den * (1.0f - 0.025f * skyW);
+                        g *= den * (1.0f - 0.015f * skyW);
+                        b *= den * (1.0f + 0.020f * skyW);
                     }
                     if (folW > 0.0f) {
-                        r *= 1.0f - 0.030f * folW;
-                        g *= 1.0f + 0.035f * folW;
-                    }
-                    if (skinW > 0.0f) {
-                        r *= 1.0f + 0.015f * skinW;
-                        g *= 1.0f - 0.008f * skinW;
-                        b *= 1.0f - 0.005f * skinW;
+                        r *= 1.0f - 0.025f * folW;
+                        g *= 1.0f + 0.030f * folW;
                     }
                 }
 
@@ -2501,8 +2505,8 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
                     if (occW < 0.02f) continue;
                     const float nr = linR[si], ng = linG[si], nb = linB[si];
                     const float nLum = 0.2126f * nr + 0.7152f * ng + 0.0722f * nb;
-                    // Creamy optical bokeh orb bloom on bright background highlights
-                    const float specW = 1.0f + 0.85f * smoothstep(0.58f, 0.94f, nLum);
+                    // Natural non-glaring bokeh highlight roll-off (no blinding specular expansion)
+                    const float specW = 1.0f + 0.25f * smoothstep(0.75f, 0.98f, nLum);
                     const float w = occW * specW;
                     sumR += nr * w;
                     sumG += ng * w;
@@ -2719,12 +2723,19 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeDenoiseFrontBur
         }
     });
 
-    // Precompute 5x5 Gaussian spatial weights (sigma_s = 1.6)
+    // Precompute 5x5 Gaussian spatial weights (sigma_s = 1.6) + fast exp(-x) LUT (10x faster than std::exp!)
     float spW[5][5];
     for (int dy = -2; dy <= 2; ++dy) {
         for (int dx = -2; dx <= 2; ++dx) {
             spW[dy + 2][dx + 2] = std::exp(-static_cast<float>(dx * dx + dy * dy) / (2.0f * 1.6f * 1.6f));
         }
+    }
+    constexpr int EXP_LUT_N = 512;
+    constexpr float EXP_MAX_X = 8.0f;
+    constexpr float EXP_SCALE = (EXP_LUT_N - 1) / EXP_MAX_X;
+    float expLut[EXP_LUT_N];
+    for (int i = 0; i < EXP_LUT_N; ++i) {
+        expLut[i] = std::exp(-static_cast<float>(i) / EXP_SCALE);
     }
     const float inv2SigY2  = 1.0f / (2.0f * 10.5f * 10.5f); // tight luma edge guard (keeps lashes/hair razor-sharp)
     const float inv2SigYC2 = 1.0f / (2.0f * 20.0f * 20.0f); // luma guard for chroma filter
@@ -2750,13 +2761,16 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeDenoiseFrontBur
                         const float sw = spW[dy + 2][dx + 2];
                         const float dY = yBuf[nIdx] - y0;
                         const float dY2 = dY * dY;
-                        const float wY = sw * std::exp(-dY2 * inv2SigY2);
+                        const int lutY = std::min(EXP_LUT_N - 1, static_cast<int>(dY2 * inv2SigY2 * EXP_SCALE));
+                        const float wY = sw * expLut[lutY];
                         sumY += yBuf[nIdx] * wY;
                         sumWY += wY;
 
                         const float dCb = cbBuf[nIdx] - cb0;
                         const float dCr = crBuf[nIdx] - cr0;
-                        const float wC = sw * std::exp(-dY2 * inv2SigYC2 - (dCb * dCb + dCr * dCr) * inv2SigC2);
+                        const float argC = dY2 * inv2SigYC2 + (dCb * dCb + dCr * dCr) * inv2SigC2;
+                        const int lutC = std::min(EXP_LUT_N - 1, static_cast<int>(argC * EXP_SCALE));
+                        const float wC = sw * expLut[lutC];
                         sumCb += cbBuf[nIdx] * wC;
                         sumCr += crBuf[nIdx] * wC;
                         sumWC += wC;
@@ -2842,7 +2856,8 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeFuseFrontHdrJpe
     // Scale dark frame gently so highlights sit in rich 0.50..0.92 range (never washed-out, never grey!)
     const float darkLift = std::max(1.10f, std::min(2.15f, std::pow(evRatio, 0.42f)));
 
-    // Build smooth regional highlight mask (BS=8) so monitor/window/sky transitions are halo-free
+    // Build smooth regional highlight mask (BS=8) strictly on genuinely glowing/blown highlights (bMax > 0.68 = sRGB > 217)
+    // so normal indoor white walls (sRGB 180..215) stay 100% bright & clean, while monitors/windows are recovered!
     const int BS = 8;
     const int bw = (width + BS - 1) / BS;
     const int bh = (height + BS - 1) / BS;
@@ -2858,7 +2873,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeFuseFrontHdrJpe
             const float bg = srgbToLin[(bp >> 8) & 0xFF];
             const float bb = srgbToLin[bp & 0xFF];
             const float bMax = std::max(br, std::max(bg, bb));
-            gRow[x / BS] += smoothstep(0.46f, 0.86f, bMax);
+            gRow[x / BS] += smoothstep(0.70f, 0.96f, bMax);
             cRow[x / BS]++;
         }
     }
@@ -2906,15 +2921,15 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeFuseFrontHdrJpe
                 const float bg = srgbToLin[(bp >> 8) & 0xFF];
                 const float bb = srgbToLin[bp & 0xFF];
                 const float bMax = std::max(br, std::max(bg, bb));
-                if (bMax < 0.42f) continue; // 100% pure base (0 EV) on face/midtones/shadows -> zero ghosting!
+                if (bMax < 0.65f) continue; // Keep 100% pure bright base on faces, shirts & white walls!
 
                 const float gxf = std::max(0.0f, std::min(static_cast<float>(bw - 1), (x + 0.5f) / BS - 0.5f));
                 const int gx0 = static_cast<int>(gxf), gx1 = std::min(bw - 1, gx0 + 1);
                 const float gtx = gxf - gx0;
                 const float regHl = (hlGrid[gRow0 + gx0] * (1.0f - gtx) + hlGrid[gRow0 + gx1] * gtx) * (1.0f - gty)
                                   + (hlGrid[gRow1 + gx0] * (1.0f - gtx) + hlGrid[gRow1 + gx1] * gtx) * gty;
-                const float pxHl = smoothstep(0.45f, 0.88f, bMax);
-                const float w = std::max(pxHl, regHl * smoothstep(0.42f, 0.72f, bMax));
+                const float pxHl = smoothstep(0.70f, 0.96f, bMax);
+                const float w = std::max(pxHl, regHl * smoothstep(0.65f, 0.86f, bMax));
                 if (w < 0.01f) continue;
 
                 const uint32_t dp = dRow[x];

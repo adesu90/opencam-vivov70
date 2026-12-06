@@ -139,8 +139,11 @@ public class IosControlDrawer extends FrameLayout {
             addIcon(iconRow, iconImage(R.drawable.ic_ios_grid, dp(11)), gridOn(), v -> showGrid());
         } else {
             addIcon(iconRow, iconImage(R.drawable.ic_ios_styles, dp(10)), false, v -> showStyles());
-            addIcon(iconRow, iconImage(R.drawable.ic_hdr_on_white_48dp, dp(8)), hdrOn(), v -> showToggle(
-                    R.drawable.ic_hdr_on_white_48dp, PreferenceKeys.UltraDetailHdrPreferenceKey, "HDR"));
+            boolean isPortraitMode = prefs.getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
+            if (!isPortraitMode) {
+                addIcon(iconRow, iconImage(R.drawable.ic_hdr_on_white_48dp, dp(8)), hdrOn(), v -> showToggle(
+                        R.drawable.ic_hdr_on_white_48dp, PreferenceKeys.UltraDetailHdrPreferenceKey, "HDR"));
+            }
             addIcon(iconRow, iconImage(R.drawable.ic_ios_grid, dp(11)), gridOn(), v -> showGrid());
             addIcon(iconRow, iconText("RAW"), dngOn(), v -> showToggle(0, PreferenceKeys.UltraDetailSaveDngPreferenceKey, "RAW"));
         }

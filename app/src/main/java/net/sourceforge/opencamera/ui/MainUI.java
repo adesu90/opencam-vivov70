@@ -1446,13 +1446,13 @@ public class MainUI {
         return x >= loc[0] && x <= loc[0] + v.getWidth() * v.getScaleX() && y >= loc[1] && y <= loc[1] + v.getHeight() * v.getScaleY();
     }
 
-    /** Shows Natural HDR button strictly in PHOTO Auto mode (hidden in VIDEO & PRO). */
+    /** Shows Natural HDR button strictly in PHOTO Auto mode (hidden in PORTRAIT, VIDEO & PRO). */
     public void updateOneUiHdrButton() {
         ImageButton hdrBtn = main_activity.findViewById(R.id.oneui_hdr);
         if (hdrBtn == null) return;
         Preview preview = main_activity.getPreview();
         boolean showHdr = (preview != null && !preview.isVideo() && !oneui_pro_mode
-                && !inImmersiveMode() && show_gui_photo);
+                && !oneui_portrait_mode && !inImmersiveMode() && show_gui_photo);
         hdrBtn.setVisibility(showHdr ? View.VISIBLE : View.GONE);
         if (!showHdr) {
             applyIosPhotoChrome();
