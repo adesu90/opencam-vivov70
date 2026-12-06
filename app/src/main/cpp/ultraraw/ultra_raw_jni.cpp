@@ -1079,12 +1079,13 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                 float kp = (skinMask[mRow0 + x0] * (1.0f - tx) + skinMask[mRow0 + x1] * tx) * (1.0f - ty)
                                + (skinMask[mRow1 + x0] * (1.0f - tx) + skinMask[mRow1 + x1] * tx) * ty;
 
+                const float rawKp = kp;
                 float fm = 0.0f;
                 if (faceEv > 0.02f) {
                     fm = (fillMask[mRow0 + x0] * (1.0f - tx) + fillMask[mRow0 + x1] * tx) * (1.0f - ty)
                        + (fillMask[mRow1 + x0] * (1.0f - tx) + fillMask[mRow1 + x1] * tx) * ty;
                 }
-                if (sp < 0.04f && kp < 0.04f && fm < 0.01f) continue;
+                if (!frontSelfie && sp < 0.04f && kp < 0.04f && fm < 0.01f) continue;
 
                 const uint32_t p = pRow[x];
                 float r = srgbToLin[(p >> 16) & 0xFF];
@@ -1262,6 +1263,44 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuNatural
                     }
                 }
 
+                // 3. Front-Selfie Crystal Clarity: Selective Foreground Non-Skin Micro-Acutance + Clean Black Anchor
+                if (frontSelfie) {
+                    // 3a. Selective 3x3 micro-acutance strictly on FOREGROUND non-skin (eyes, lashes, brows, hair, clothes)
+                    //     Never sharpen background walls/ceilings (sp <= 0.35) so background stays silky-clean!
+                    if (applyIphoneSkinPolish && sp > 0.35f && rawKp < 0.35f && lum > 0.015f && lum < 0.92f) {
+                        const float nonSkinW = 1.0f - std::max(0.0f, std::min(1.0f, (rawKp - 0.08f) / 0.27f));
+                        const float fgW = std::max(0.0f, std::min(1.0f, (sp - 0.35f) / 0.40f));
+                        const float acutW = nonSkinW * fgW;
+                        const float cP = percLuma[static_cast<size_t>(y) * width + x];
+                        const int ym = std::max(0, y - 1), yp = std::min(height - 1, y + 1);
+                        const int xm = std::max(0, x - 1), xp = std::min(width - 1, x + 1);
+                        const float avgP = 0.125f * (
+                                percLuma[static_cast<size_t>(ym) * width + xm]
+                              + percLuma[static_cast<size_t>(ym) * width + x]
+                              + percLuma[static_cast<size_t>(ym) * width + xp]
+                              + percLuma[static_cast<size_t>(y)  * width + xm]
+                              + percLuma[static_cast<size_t>(y)  * width + xp]
+                              + percLuma[static_cast<size_t>(yp) * width + xm]
+                              + percLuma[static_cast<size_t>(yp) * width + x]
+                              + percLuma[static_cast<size_t>(yp) * width + xp]);
+                        const float det = cP - avgP;
+                        const float absDet = std::fabs(det);
+                        if (absDet > 0.014f) {
+                            const float softDet = (det > 0.0f ? 1.0f : -1.0f) * (absDet - 0.014f);
+                            const float boost = std::max(-0.070f, std::min(0.080f, softDet * 0.40f * acutW));
+                            const float k = 1.0f + boost;
+                            r *= k; g *= k; b *= k;
+                            lum *= k;
+                        }
+                    }
+                    // 3b. Clean Black Anchor & Subtle Dehaze (removes front-lens veil on dark hair, lashes & clothes)
+                    if (lum < 0.055f) {
+                        const float t = 1.0f - std::max(0.0f, std::min(1.0f, (lum - 0.006f) / 0.049f));
+                        const float blk = 1.0f - 0.10f * t * t;
+                        r *= blk; g *= blk; b *= blk;
+                    }
+                }
+
                 auto toSrgb8 = [](float v) -> uint32_t {
                     float c = std::max(0.0f, std::min(1.0f, v));
                     float s = (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
@@ -1381,11 +1420,11 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyIphoneJpeg
     const float backlitNeed = smoothstep(3.5f, 11.0f, drRatio) * (1.0f - smoothstep(0.16f, 0.30f, p50Lum));
     const float localShadowEv = 0.08f + (0.20f + 0.58f * backlitNeed) * litScene;
 
-    // Gentle highlight-safe global exposure lift if the whole selfie is underexposed
+    // Gentle highlight-safe global exposure lift ONLY if scene has no bright backlit screen/window/sky
     float globalGain = 1.0f;
-    if (p50Lum > 0.01f && p50Lum < 0.16f) {
-        const float want = std::pow(0.16f / p50Lum, 0.40f);
-        const float hlCap = (p98Lum > 0.60f) ? std::max(1.0f, std::min(1.20f, 0.94f / p98Lum)) : 1.32f;
+    if (p50Lum > 0.01f && p50Lum < 0.15f && p98Lum < 0.70f) {
+        const float want = std::pow(0.15f / p50Lum, 0.35f);
+        const float hlCap = (p98Lum > 0.55f) ? std::max(1.0f, std::min(1.14f, 0.88f / p98Lum)) : 1.24f;
         globalGain = std::max(1.0f, std::min(hlCap, want));
     }
 
@@ -1423,9 +1462,9 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyIphoneJpeg
                 // Grounded black anchor + luminous midtone pop + silky highlight roll-off
                 const float midLift = smoothstep(0.08f, 0.32f, lum) * (1.0f - smoothstep(0.65f, 0.92f, lum));
                 const float deepAnchor = 1.0f - smoothstep(0.006f, 0.070f, lum);
-                float targetLum = lum * liftGain * (1.0f + 0.05f * midLift - 0.10f * deepAnchor);
-                if (targetLum > 0.84f) {
-                    targetLum = 0.84f + 0.16f * (1.0f - std::exp(-(targetLum - 0.84f) / 0.16f));
+                float targetLum = lum * liftGain * (1.0f + 0.04f * midLift - 0.10f * deepAnchor);
+                if (targetLum > 0.74f) {
+                    targetLum = 0.74f + 0.24f * (1.0f - std::exp(-(targetLum - 0.74f) / 0.24f));
                 }
                 const float kLum = targetLum / lum;
                 r *= kLum;
@@ -2522,6 +2561,387 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
     });
 
     env->SetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(pixels.data()));
+}
+
+JNIEXPORT void JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeDenoiseFrontBurst(
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jintArray baseArgbArr,
+        jobjectArray extraBaseArrs,
+        jint width,
+        jint height) {
+    if (baseArgbArr == nullptr || width < 32 || height < 32) {
+        return;
+    }
+    const size_t N = static_cast<size_t>(width) * height;
+    if (static_cast<size_t>(env->GetArrayLength(baseArgbArr)) < N) {
+        return;
+    }
+
+    std::vector<uint32_t> basePx(N);
+    env->GetIntArrayRegion(baseArgbArr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(basePx.data()));
+    const int numThreads = ultraraw::clampNumThreads(0);
+
+    // Stage A: Multi-Frame Temporal MFNR across extra 0 EV burst frames (cuts noise variance up to 4x / -6 dB)
+    const jsize extraCount = (extraBaseArrs != nullptr) ? env->GetArrayLength(extraBaseArrs) : 0;
+    if (extraCount > 0) {
+        std::vector<float> accR(N), accG(N), accB(N), accW(N, 1.0f);
+        std::vector<uint8_t> baseLuma(N);
+        ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const size_t row = static_cast<size_t>(y) * width;
+                for (int x = 0; x < width; ++x) {
+                    const uint32_t p = basePx[row + x];
+                    const int r = (p >> 16) & 0xFF;
+                    const int g = (p >> 8) & 0xFF;
+                    const int b = p & 0xFF;
+                    accR[row + x] = static_cast<float>(r);
+                    accG[row + x] = static_cast<float>(g);
+                    accB[row + x] = static_cast<float>(b);
+                    baseLuma[row + x] = static_cast<uint8_t>((77 * r + 150 * g + 29 * b) >> 8);
+                }
+            }
+        });
+
+        std::vector<uint32_t> extPx(N);
+        const int yStart = height / 5, yEndROI = (height * 4) / 5;
+        const int xStart = width / 5, xEndROI = (width * 4) / 5;
+
+        for (jsize k = 0; k < extraCount; ++k) {
+            jintArray arr = static_cast<jintArray>(env->GetObjectArrayElement(extraBaseArrs, k));
+            if (arr == nullptr) continue;
+            if (static_cast<size_t>(env->GetArrayLength(arr)) < N) {
+                env->DeleteLocalRef(arr);
+                continue;
+            }
+            env->GetIntArrayRegion(arr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(extPx.data()));
+            env->DeleteLocalRef(arr);
+
+            // Coarse-to-fine 2D global translation alignment on luma
+            int bestDx = 0, bestDy = 0;
+            long long bestSad = 1LL << 60;
+            auto evalSad = [&](int dx, int dy, int step) -> long long {
+                long long sad = 0;
+                for (int y = yStart; y < yEndROI; y += step) {
+                    const int sy = y + dy;
+                    if (sy < 0 || sy >= height) continue;
+                    const size_t bRow = static_cast<size_t>(y) * width;
+                    const size_t eRow = static_cast<size_t>(sy) * width;
+                    for (int x = xStart; x < xEndROI; x += step) {
+                        const int sx = x + dx;
+                        if (sx < 0 || sx >= width) continue;
+                        const uint32_t ep = extPx[eRow + sx];
+                        const int el = (77 * ((ep >> 16) & 0xFF) + 150 * ((ep >> 8) & 0xFF) + 29 * (ep & 0xFF)) >> 8;
+                        sad += std::abs(static_cast<int>(baseLuma[bRow + x]) - el);
+                    }
+                }
+                return sad;
+            };
+            // Coarse search: +-24px step 4
+            for (int dy = -24; dy <= 24; dy += 4) {
+                for (int dx = -24; dx <= 24; dx += 4) {
+                    long long s = evalSad(dx, dy, 24);
+                    if (s < bestSad) { bestSad = s; bestDx = dx; bestDy = dy; }
+                }
+            }
+            // Fine search: +-3px around coarse best
+            const int cDx = bestDx, cDy = bestDy;
+            bestSad = 1LL << 60;
+            for (int dy = cDy - 3; dy <= cDy + 3; ++dy) {
+                for (int dx = cDx - 3; dx <= cDx + 3; ++dx) {
+                    long long s = evalSad(dx, dy, 16);
+                    if (s < bestSad) { bestSad = s; bestDx = dx; bestDy = dy; }
+                }
+            }
+
+            // Robust ghost-rejected temporal accumulation (sigma = 22 sRGB levels, hard cutoff = 52)
+            const float inv2Sig2 = 1.0f / (2.0f * 22.0f * 22.0f);
+            ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+                for (int y = yBegin; y < yEnd; ++y) {
+                    const int sy = y + bestDy;
+                    if (sy < 0 || sy >= height) continue;
+                    const size_t bRow = static_cast<size_t>(y) * width;
+                    const size_t eRow = static_cast<size_t>(sy) * width;
+                    for (int x = 0; x < width; ++x) {
+                        const int sx = x + bestDx;
+                        if (sx < 0 || sx >= width) continue;
+                        const uint32_t bp = basePx[bRow + x];
+                        const uint32_t ep = extPx[eRow + sx];
+                        const int br = (bp >> 16) & 0xFF, bg = (bp >> 8) & 0xFF, bb = bp & 0xFF;
+                        const int er = (ep >> 16) & 0xFF, eg = (ep >> 8) & 0xFF, eb = ep & 0xFF;
+                        const int diff = std::max(std::abs(er - br), std::max(std::abs(eg - bg), std::abs(eb - bb)));
+                        if (diff < 52) {
+                            const float w = std::exp(-static_cast<float>(diff * diff) * inv2Sig2);
+                            const size_t idx = bRow + x;
+                            accR[idx] += static_cast<float>(er) * w;
+                            accG[idx] += static_cast<float>(eg) * w;
+                            accB[idx] += static_cast<float>(eb) * w;
+                            accW[idx] += w;
+                        }
+                    }
+                }
+            });
+        }
+
+        // Write temporally-averaged result back to basePx
+        ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const size_t row = static_cast<size_t>(y) * width;
+                for (int x = 0; x < width; ++x) {
+                    const size_t idx = row + x;
+                    const float invW = 1.0f / std::max(1e-4f, accW[idx]);
+                    const uint32_t r = static_cast<uint32_t>(std::max(0, std::min(255, static_cast<int>(accR[idx] * invW + 0.5f))));
+                    const uint32_t g = static_cast<uint32_t>(std::max(0, std::min(255, static_cast<int>(accG[idx] * invW + 0.5f))));
+                    const uint32_t b = static_cast<uint32_t>(std::max(0, std::min(255, static_cast<int>(accB[idx] * invW + 0.5f))));
+                    basePx[idx] = 0xFF000000u | (r << 16) | (g << 8) | b;
+                }
+            }
+        });
+    }
+
+    // Stage B: Fast Edge-Preserving 5x5 Joint-Bilateral YCbCr Chroma + Flat-Region Luma Denoise
+    // Cleans residual high-ISO chroma blotches & flat-wall grain while preserving 100% of eye/lash/hair edges!
+    std::vector<float> yBuf(N), cbBuf(N), crBuf(N);
+    ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const size_t row = static_cast<size_t>(y) * width;
+            for (int x = 0; x < width; ++x) {
+                const uint32_t p = basePx[row + x];
+                const float r = static_cast<float>((p >> 16) & 0xFF);
+                const float g = static_cast<float>((p >> 8) & 0xFF);
+                const float b = static_cast<float>(p & 0xFF);
+                const float yv =  0.299f * r + 0.587f * g + 0.114f * b;
+                yBuf[row + x]  = yv;
+                cbBuf[row + x] = -0.168736f * r - 0.331264f * g + 0.500f * b;
+                crBuf[row + x] =  0.500f * r - 0.418688f * g - 0.081312f * b;
+            }
+        }
+    });
+
+    // Precompute 5x5 Gaussian spatial weights (sigma_s = 1.6)
+    float spW[5][5];
+    for (int dy = -2; dy <= 2; ++dy) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            spW[dy + 2][dx + 2] = std::exp(-static_cast<float>(dx * dx + dy * dy) / (2.0f * 1.6f * 1.6f));
+        }
+    }
+    const float inv2SigY2  = 1.0f / (2.0f * 10.5f * 10.5f); // tight luma edge guard (keeps lashes/hair razor-sharp)
+    const float inv2SigYC2 = 1.0f / (2.0f * 20.0f * 20.0f); // luma guard for chroma filter
+    const float inv2SigC2  = 1.0f / (2.0f * 16.0f * 16.0f); // chroma denoiser (erases color blotches cleanly)
+
+    ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const size_t row = static_cast<size_t>(y) * width;
+            for (int x = 0; x < width; ++x) {
+                const size_t idx = row + x;
+                const float y0 = yBuf[idx];
+                const float cb0 = cbBuf[idx];
+                const float cr0 = crBuf[idx];
+
+                float sumY = 0.0f, sumWY = 0.0f;
+                float sumCb = 0.0f, sumCr = 0.0f, sumWC = 0.0f;
+                for (int dy = -2; dy <= 2; ++dy) {
+                    const int ny = std::max(0, std::min(height - 1, y + dy));
+                    const size_t nRow = static_cast<size_t>(ny) * width;
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        const int nx = std::max(0, std::min(width - 1, x + dx));
+                        const size_t nIdx = nRow + nx;
+                        const float sw = spW[dy + 2][dx + 2];
+                        const float dY = yBuf[nIdx] - y0;
+                        const float dY2 = dY * dY;
+                        const float wY = sw * std::exp(-dY2 * inv2SigY2);
+                        sumY += yBuf[nIdx] * wY;
+                        sumWY += wY;
+
+                        const float dCb = cbBuf[nIdx] - cb0;
+                        const float dCr = crBuf[nIdx] - cr0;
+                        const float wC = sw * std::exp(-dY2 * inv2SigYC2 - (dCb * dCb + dCr * dCr) * inv2SigC2);
+                        sumCb += cbBuf[nIdx] * wC;
+                        sumCr += crBuf[nIdx] * wC;
+                        sumWC += wC;
+                    }
+                }
+                const float fy = sumY / std::max(1e-5f, sumWY);
+                const float fcb = sumCb / std::max(1e-5f, sumWC);
+                const float fcr = sumCr / std::max(1e-5f, sumWC);
+
+                const int r = std::max(0, std::min(255, static_cast<int>(fy + 1.402f * fcr + 0.5f)));
+                const int g = std::max(0, std::min(255, static_cast<int>(fy - 0.344136f * fcb - 0.714136f * fcr + 0.5f)));
+                const int b = std::max(0, std::min(255, static_cast<int>(fy + 1.772f * fcb + 0.5f)));
+                basePx[idx] = 0xFF000000u | (static_cast<uint32_t>(r) << 16)
+                            | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+            }
+        }
+    });
+
+    env->SetIntArrayRegion(baseArgbArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(basePx.data()));
+}
+
+JNIEXPORT void JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeFuseFrontHdrJpeg(
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jintArray baseArgbArr,
+        jintArray darkArgbArr,
+        jint width,
+        jint height) {
+    if (baseArgbArr == nullptr || darkArgbArr == nullptr || width < 16 || height < 16) {
+        return;
+    }
+    const size_t N = static_cast<size_t>(width) * height;
+    if (static_cast<size_t>(env->GetArrayLength(baseArgbArr)) < N
+            || static_cast<size_t>(env->GetArrayLength(darkArgbArr)) < N) {
+        return;
+    }
+
+    std::vector<uint32_t> basePx(N), darkPx(N);
+    env->GetIntArrayRegion(baseArgbArr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(basePx.data()));
+    env->GetIntArrayRegion(darkArgbArr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(darkPx.data()));
+
+    float srgbToLin[256];
+    for (int i = 0; i < 256; ++i) {
+        float c = static_cast<float>(i) / 255.0f;
+        srgbToLin[i] = (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    }
+
+    auto smoothstep = [](float e0, float e1, float x) -> float {
+        float t = std::max(0.0f, std::min(1.0f, (x - e0) / std::max(1e-5f, e1 - e0)));
+        return t * t * (3.0f - 2.0f * t);
+    };
+
+    // Estimate exposure ratio between base (0 EV) and dark (-2 EV) on well-exposed midtones
+    double sumBase = 0.0, sumDark = 0.0;
+    int cntMid = 0;
+    for (int y = 0; y < height; y += 8) {
+        const size_t row = static_cast<size_t>(y) * width;
+        for (int x = 0; x < width; x += 8) {
+            const uint32_t bp = basePx[row + x];
+            const uint32_t dp = darkPx[row + x];
+            const float bl = 0.2126f * srgbToLin[(bp >> 16) & 0xFF]
+                           + 0.7152f * srgbToLin[(bp >> 8) & 0xFF]
+                           + 0.0722f * srgbToLin[bp & 0xFF];
+            const float dl = 0.2126f * srgbToLin[(dp >> 16) & 0xFF]
+                           + 0.7152f * srgbToLin[(dp >> 8) & 0xFF]
+                           + 0.0722f * srgbToLin[dp & 0xFF];
+            if (bl > 0.12f && bl < 0.55f && dl > 0.02f && dl < bl * 0.85f) {
+                sumBase += bl;
+                sumDark += dl;
+                cntMid++;
+            }
+        }
+    }
+    // If dark frame isn't actually darker (e.g. HAL ignored bracket), skip fusion cleanly
+    if (cntMid < 64 || sumDark <= 1e-4) {
+        return;
+    }
+    const float evRatio = static_cast<float>(sumBase / sumDark);
+    if (evRatio < 1.25f) {
+        return;
+    }
+    // Scale dark frame gently so highlights sit in rich 0.50..0.92 range (never washed-out, never grey!)
+    const float darkLift = std::max(1.10f, std::min(2.15f, std::pow(evRatio, 0.42f)));
+
+    // Build smooth regional highlight mask (BS=8) so monitor/window/sky transitions are halo-free
+    const int BS = 8;
+    const int bw = (width + BS - 1) / BS;
+    const int bh = (height + BS - 1) / BS;
+    std::vector<float> hlGrid(static_cast<size_t>(bw) * bh, 0.0f);
+    std::vector<int> hlCnt(static_cast<size_t>(bw) * bh, 0);
+    for (int y = 0; y < height; ++y) {
+        const size_t row = static_cast<size_t>(y) * width;
+        float* gRow = hlGrid.data() + static_cast<size_t>(y / BS) * bw;
+        int* cRow = hlCnt.data() + static_cast<size_t>(y / BS) * bw;
+        for (int x = 0; x < width; ++x) {
+            const uint32_t bp = basePx[row + x];
+            const float br = srgbToLin[(bp >> 16) & 0xFF];
+            const float bg = srgbToLin[(bp >> 8) & 0xFF];
+            const float bb = srgbToLin[bp & 0xFF];
+            const float bMax = std::max(br, std::max(bg, bb));
+            gRow[x / BS] += smoothstep(0.46f, 0.86f, bMax);
+            cRow[x / BS]++;
+        }
+    }
+    for (size_t i = 0; i < hlGrid.size(); ++i) {
+        hlGrid[i] /= static_cast<float>(std::max(1, hlCnt[i]));
+    }
+    // 1-pass 3x3 blur on BS=8 grid -> silky ~24px feather
+    {
+        std::vector<float> tmp(hlGrid.size());
+        for (int y = 0; y < bh; ++y)
+            for (int x = 0; x < bw; ++x) {
+                float s3 = 0.0f;
+                for (int d = -1; d <= 1; ++d)
+                    s3 += hlGrid[static_cast<size_t>(y) * bw + std::max(0, std::min(bw - 1, x + d))];
+                tmp[static_cast<size_t>(y) * bw + x] = s3 / 3.0f;
+            }
+        for (int y = 0; y < bh; ++y)
+            for (int x = 0; x < bw; ++x) {
+                float s3 = 0.0f;
+                for (int d = -1; d <= 1; ++d)
+                    s3 += tmp[static_cast<size_t>(std::max(0, std::min(bh - 1, y + d))) * bw + x];
+                hlGrid[static_cast<size_t>(y) * bw + x] = s3 / 3.0f;
+            }
+    }
+
+    const int numThreads = ultraraw::clampNumThreads(0);
+    ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+        auto toSrgb8 = [](float v) -> uint32_t {
+            float c = std::max(0.0f, std::min(1.0f, v));
+            float s = (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
+            return static_cast<uint32_t>(std::max(0, std::min(255, static_cast<int>(s * 255.0f + 0.5f))));
+        };
+        for (int y = yBegin; y < yEnd; ++y) {
+            uint32_t* bRow = basePx.data() + static_cast<size_t>(y) * width;
+            const uint32_t* dRow = darkPx.data() + static_cast<size_t>(y) * width;
+            const float gyf = std::max(0.0f, std::min(static_cast<float>(bh - 1), (y + 0.5f) / BS - 0.5f));
+            const int gy0 = static_cast<int>(gyf), gy1 = std::min(bh - 1, gy0 + 1);
+            const float gty = gyf - gy0;
+            const size_t gRow0 = static_cast<size_t>(gy0) * bw;
+            const size_t gRow1 = static_cast<size_t>(gy1) * bw;
+
+            for (int x = 0; x < width; ++x) {
+                const uint32_t bp = bRow[x];
+                const float br = srgbToLin[(bp >> 16) & 0xFF];
+                const float bg = srgbToLin[(bp >> 8) & 0xFF];
+                const float bb = srgbToLin[bp & 0xFF];
+                const float bMax = std::max(br, std::max(bg, bb));
+                if (bMax < 0.42f) continue; // 100% pure base (0 EV) on face/midtones/shadows -> zero ghosting!
+
+                const float gxf = std::max(0.0f, std::min(static_cast<float>(bw - 1), (x + 0.5f) / BS - 0.5f));
+                const int gx0 = static_cast<int>(gxf), gx1 = std::min(bw - 1, gx0 + 1);
+                const float gtx = gxf - gx0;
+                const float regHl = (hlGrid[gRow0 + gx0] * (1.0f - gtx) + hlGrid[gRow0 + gx1] * gtx) * (1.0f - gty)
+                                  + (hlGrid[gRow1 + gx0] * (1.0f - gtx) + hlGrid[gRow1 + gx1] * gtx) * gty;
+                const float pxHl = smoothstep(0.45f, 0.88f, bMax);
+                const float w = std::max(pxHl, regHl * smoothstep(0.42f, 0.72f, bMax));
+                if (w < 0.01f) continue;
+
+                const uint32_t dp = dRow[x];
+                float dr = srgbToLin[(dp >> 16) & 0xFF] * darkLift;
+                float dg = srgbToLin[(dp >> 8) & 0xFF] * darkLift;
+                float db = srgbToLin[dp & 0xFF] * darkLift;
+                // Soft roll-off on dark frame highlights so clouds & screens stay crisp without clipping
+                const float dLum = 0.2126f * dr + 0.7152f * dg + 0.0722f * db;
+                if (dLum > 0.78f) {
+                    const float newDL = 0.78f + 0.20f * (1.0f - std::exp(-(dLum - 0.78f) / 0.20f));
+                    const float k = newDL / std::max(1e-5f, dLum);
+                    dr *= k; dg *= k; db *= k;
+                }
+                // Only pull down (never brighten already-bright pixels if dark frame moved/mismatched)
+                const float bLum = 0.2126f * br + 0.7152f * bg + 0.0722f * bb;
+                const float dLum2 = 0.2126f * dr + 0.7152f * dg + 0.0722f * db;
+                if (dLum2 >= bLum) continue;
+
+                const float outR = br + w * (dr - br);
+                const float outG = bg + w * (dg - bg);
+                const float outB = bb + w * (db - bb);
+                bRow[x] = (bp & 0xFF000000u) | (toSrgb8(outR) << 16) | (toSrgb8(outG) << 8) | toSrgb8(outB);
+            }
+        }
+    });
+
+    env->SetIntArrayRegion(baseArgbArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(basePx.data()));
 }
 
 JNIEXPORT void JNICALL

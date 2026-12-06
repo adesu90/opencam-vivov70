@@ -3064,6 +3064,15 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 camera_controller.setBurstType(CameraController.BurstType.BURSTTYPE_NORMAL);
                 camera_controller.setBurstForNoiseReduction(false, false);
                 camera_controller.setUltraDetailRawBurst(true, applicationInterface.getUltraDetailFramesPref());
+            } else if (applicationInterface.isUltraDetailRawPref()
+                    && camera_controller.getFacing() == CameraController.Facing.FACING_FRONT
+                    && this.supports_expo_bracketing) {
+                // Front camera Smart HDR+MFNR JPEG burst (1x -2 EV highlight saver + 4x 0 EV temporal MFNR)
+                camera_controller.setUltraDetailRawBurst(false, 10);
+                camera_controller.setBurstType(CameraController.BurstType.BURSTTYPE_EXPO);
+                camera_controller.setExpoBracketingNImages(5);
+                camera_controller.setExpoBracketingStops(2.0);
+                camera_controller.setUseExpoFastBurst(true);
             } else if (applicationInterface.getBurstForNoiseReduction()) {
                 camera_controller.setUltraDetailRawBurst(false, 10);
                 if (this.supports_exposure_time) { // noise reduction mode also needs manual exposure

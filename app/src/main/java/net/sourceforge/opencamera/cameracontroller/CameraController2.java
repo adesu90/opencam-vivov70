@@ -8850,6 +8850,28 @@ public class CameraController2 extends CameraController {
                     if (MyDebug.LOG)
                         Log.d(TAG, "expo bracketing");
 
+                    final boolean is_front_smart_hdr = (getFacing() == Facing.FACING_FRONT
+                            && expo_bracketing_n_images >= 5);
+                    if (is_front_smart_hdr) {
+                        // TEMPLATE_MANUAL defaults NR to OFF/MINIMAL on Qualcomm CamX; explicitly force
+                        // ISP High-Quality Noise Reduction so front Smart HDR frames are clean before MFNR!
+                        int bestNr = CaptureRequest.NOISE_REDUCTION_MODE_FAST;
+                        int[] availNr = characteristics.get(
+                                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES);
+                        if (availNr != null) {
+                            for (int m : availNr) {
+                                if (m == CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY) {
+                                    bestNr = CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY;
+                                    break;
+                                }
+                            }
+                        }
+                        stillBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, bestNr);
+                        stillBuilder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST);
+                        stillBuilder.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                                CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_FAST);
+                    }
+
                     /*
                      * stillBuilder.set(CaptureRequest.CONTROL_AE_MODE,
                      * CameraMetadata.CONTROL_AE_MODE_ON);
@@ -8938,6 +8960,33 @@ public class CameraController2 extends CameraController {
                             onRawImageAvailableListener.skip_next_image = true;
                     }
 
+                    if (is_front_smart_hdr) {
+                        // Front Smart HDR + MFNR burst: 1x (-2 EV) highlight-saver + (N-1)x (0 EV) base frames
+                        // so C++ temporal MFNR cuts noise by -6 dB while -2 EV recovers blown-out monitors/windows!
+                        long dark_exp = base_exposure_time;
+                        if (supports_exposure_time) {
+                            double dark_scale = Math.pow(2.0, expo_bracketing_stops);
+                            // noinspection lossy-conversions
+                            dark_exp /= dark_scale;
+                            if (dark_exp < min_exposure_time)
+                                dark_exp = min_exposure_time;
+                        }
+                        stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, dark_exp);
+                        stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
+                        requests.add(stillBuilder.build());
+
+                        final int baseCount = expo_bracketing_n_images - 1;
+                        stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, base_exposure_time);
+                        for (int i = 0; i < baseCount; i++) {
+                            if (i == baseCount - 1) {
+                                stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE));
+                            } else {
+                                stillBuilder.setTag(new RequestTagObject(RequestTagType.CAPTURE_BURST_IN_PROGRESS));
+                            }
+                            requests.add(stillBuilder.build());
+                        }
+                        burst_single_request = true;
+                    } else {
                     // darker images
                     for (int i = 0; i < n_half_images; i++) {
                         long exposure_time = base_exposure_time;
@@ -9014,6 +9063,7 @@ public class CameraController2 extends CameraController {
                     }
 
                     burst_single_request = true;
+                    }
                 } else {
                     // BURSTTYPE_FOCUS
                     if (MyDebug.LOG)

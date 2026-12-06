@@ -2435,6 +2435,50 @@ public class ImageSaver extends Thread {
             panorama.recycle();
             System.gc();
         }
+        else if( request.is_front_facing && request.jpeg_images != null && request.jpeg_images.size() >= 2
+                && request.save_base == Request.SaveBase.SAVEBASE_NONE ) {
+            // Front-camera Smart HDR + Multi-Frame Temporal MFNR:
+            //   5-frame burst layout: [0] = -2 EV highlight-saver, [1..4] = 4x 0 EV base frames for MFNR!
+            //   Fallback 2-3 frame layout: [0] = -2 EV, [baseIdx] = 0 EV.
+            final boolean isMultiFrameMfnr = (request.jpeg_images.size() >= 5);
+            final int baseIdx = isMultiFrameMfnr ? 1 : (request.jpeg_images.size() - 1) / 2;
+            List<byte[]> toDecode = isMultiFrameMfnr ? request.jpeg_images : new ArrayList<>(2);
+            if( !isMultiFrameMfnr ) {
+                toDecode.add(request.jpeg_images.get(0));
+                toDecode.add(request.jpeg_images.get(baseIdx));
+            }
+            List<Bitmap> bitmaps = loadBitmaps(toDecode, 1, 1);
+            if( bitmaps != null && bitmaps.size() >= 2 && bitmaps.get(1) != null ) {
+                Bitmap darkBmp = bitmaps.get(0);
+                Bitmap baseBmp = bitmaps.get(1);
+                List<Bitmap> extraBases = (isMultiFrameMfnr && bitmaps.size() > 2)
+                        ? bitmaps.subList(2, bitmaps.size()) : null;
+                long tMfnr = System.nanoTime();
+                boolean denoised = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.denoiseFrontBurst(baseBmp, extraBases);
+                if( extraBases != null ) {
+                    for(Bitmap eb : extraBases) {
+                        if( eb != null && !eb.isRecycled() ) eb.recycle();
+                    }
+                }
+                long tFuse = System.nanoTime();
+                boolean fused = false;
+                if( darkBmp != null ) {
+                    fused = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.fuseFrontHdrJpeg(baseBmp, darkBmp);
+                    darkBmp.recycle();
+                }
+                Log.i(TAG, String.format(Locale.US,
+                        "FRONT_SMART_HDR [frames=%d mfnr=%b(%.1fms) hdrFuse=%b(%.1fms)]",
+                        request.jpeg_images.size(), denoised, (tFuse - tMfnr) / 1_000_000.0,
+                        fused, (System.nanoTime() - tFuse) / 1_000_000.0));
+                success = saveSingleImageNow(request, request.jpeg_images.get(baseIdx), baseBmp, "", true, true, true, false);
+                baseBmp.recycle();
+            } else {
+                if( bitmaps != null ) {
+                    for(Bitmap b : bitmaps) if( b != null ) b.recycle();
+                }
+                success = saveSingleImageNow(request, request.jpeg_images.get(baseIdx), null, "", true, true, true, false);
+            }
+        }
         else {
             // see note above how we used to use "_EXP" for the suffix for multiple images
             //String suffix = "_EXP";

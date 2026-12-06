@@ -313,6 +313,63 @@ public final class UltraRawProcessor {
         return true;
     }
 
+    /**
+     * Multi-Frame Temporal MFNR + Edge-Preserving 5x5 YCbCr Joint-Bilateral Denoise for Front Smart HDR.
+     * Aligns and averages extra 0 EV frames (ghost-rejected) to cut noise variance by up to 4x (-6 dB),
+     * then cleans residual chroma blotches and flat-wall grain while preserving eye/lash/hair sharpness.
+     */
+    public static boolean denoiseFrontBurst(Bitmap baseBitmap, java.util.List<Bitmap> extraBaseBitmaps) {
+        if (!nativeLoaded || baseBitmap == null || baseBitmap.isRecycled() || !baseBitmap.isMutable()) {
+            return false;
+        }
+        int w = baseBitmap.getWidth();
+        int h = baseBitmap.getHeight();
+        int[] basePx = new int[w * h];
+        baseBitmap.getPixels(basePx, 0, w, 0, 0, w, h);
+
+        int[][] extraPx = null;
+        if (extraBaseBitmaps != null && !extraBaseBitmaps.isEmpty()) {
+            java.util.ArrayList<int[]> valid = new java.util.ArrayList<>(extraBaseBitmaps.size());
+            for (Bitmap eb : extraBaseBitmaps) {
+                if (eb != null && !eb.isRecycled() && eb.getWidth() == w && eb.getHeight() == h) {
+                    int[] px = new int[w * h];
+                    eb.getPixels(px, 0, w, 0, 0, w, h);
+                    valid.add(px);
+                }
+            }
+            if (!valid.isEmpty()) {
+                extraPx = valid.toArray(new int[0][]);
+            }
+        }
+        nativeDenoiseFrontBurst(basePx, extraPx, w, h);
+        baseBitmap.setPixels(basePx, 0, w, 0, 0, w, h);
+        return true;
+    }
+
+    /**
+     * Zero-ghosting Highlight-Only Front HDR Fusion: keeps 100% of the base (0 EV) frame on faces,
+     * eyes, and midtones, and cleanly blends unclipped highlights (screens, windows, clouds) from
+     * the dark (-2 EV) bracket frame.
+     */
+    public static boolean fuseFrontHdrJpeg(Bitmap baseBitmap, Bitmap darkBitmap) {
+        if (!nativeLoaded || baseBitmap == null || darkBitmap == null
+                || baseBitmap.isRecycled() || darkBitmap.isRecycled() || !baseBitmap.isMutable()) {
+            return false;
+        }
+        int w = baseBitmap.getWidth();
+        int h = baseBitmap.getHeight();
+        if (darkBitmap.getWidth() != w || darkBitmap.getHeight() != h) {
+            return false;
+        }
+        int[] basePx = new int[w * h];
+        int[] darkPx = new int[w * h];
+        baseBitmap.getPixels(basePx, 0, w, 0, 0, w, h);
+        darkBitmap.getPixels(darkPx, 0, w, 0, 0, w, h);
+        nativeFuseFrontHdrJpeg(basePx, darkPx, w, h);
+        baseBitmap.setPixels(basePx, 0, w, 0, 0, w, h);
+        return true;
+    }
+
     public static void releaseBatch(long handle) {
         if (handle == 0L || !nativeLoaded) return;
         nativeReleaseBatch(handle);
@@ -382,5 +439,13 @@ public final class UltraRawProcessor {
             byte[] depthMap, int depthW, int depthH,
             byte[] subjectMask, int maskW, int maskH,
             float bokehStrength);
+    private static native void nativeDenoiseFrontBurst(
+            int[] baseArgb,
+            int[][] extraBaseArgbs,
+            int width,
+            int height);
+
+    private static native void nativeFuseFrontHdrJpeg(
+            int[] baseArgb, int[] darkArgb, int width, int height);
     private static native void nativeReleaseBatch(long handle);
 }

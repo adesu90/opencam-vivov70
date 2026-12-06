@@ -4084,6 +4084,12 @@ public class MyApplicationInterface extends BasicApplicationInterface {
                 Log.d(TAG, "save_expo: " + save_expo);
 
             success = saveImage(save_expo, images, current_date);
+        } else if (isUltraDetailRawPref()
+                && main_activity.getPreview().getCameraController() != null
+                && main_activity.getPreview().getCameraController().getFacing() == CameraController.Facing.FACING_FRONT
+                && images.size() >= 2) {
+            // Front camera Smart HDR JPEG bracket -> fuse into 1 single highlight-recovered selfie (do not save base files)
+            success = saveImage(false, images, current_date);
         } else {
             if (MyDebug.LOG) {
                 Log.d(TAG, "exposure/focus bracketing mode mode");

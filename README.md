@@ -13,7 +13,7 @@ Fork dari [Open Camera OMT](https://github.com/ysdede/opencamera-omt) & [Open Ca
 | **OS** | OriginOS 6 (Android 16 / API 36), kompatibel penuh **16 KB ELF page size** |
 | **SoC / GPU / NPU** | Qualcomm Snapdragon 7 Gen 4 (`SM7750`) / **Adreno (TM) 722** (Vulkan 1.3) / **Hexagon NPU (NNAPI)** |
 | **Kamera Utama (ID 0)** | **Sony IMX766** 50MP Quad-Bayer → Camera2 `RAW_SENSOR` `4096×3072` (12,6 MP), f/1.88, **Hardware OIS**, `LEVEL_3`, ISO `50–3200`, Shutter `1/13.849s – 31,97s` |
-| **Kamera Depan (ID 1)** | Samsung S5KJN1 (`4080×3072`), Autofocus, Fast ISP JPEG + Hexagon NPU Selfie Pipeline, 4K60 |
+| **Kamera Depan (ID 1)** | Samsung S5KJN1 (`4080×3072`), Autofocus, **5-Frame Smart HDR + Temporal MFNR** (`1× -2 EV` + `4× 0 EV`) + Hexagon NPU Selfie Pipeline, 4K60 |
 
 ---
 
@@ -47,7 +47,9 @@ Dokumentasi teknis lengkap tersedia di [docs/ultra-detail-npu-features.md](docs/
 - **On-Demand Smart Gating**: `NAFNet-DeNoise` (ONNX) hanya jalan malam `ISO >= 800`; `NAFNet-DeBlur` hanya jalan zoom `>= 6x` atau shutter lambat `>= 1/30s`; `FCN-ResNet50` hanya jalan saat `ConvNeXt-Base` mendeteksi hewan; `Face Landmarker 478-pt` hanya jalan saat wajah terdeteksi; `Real-ESRGAN-x4plus` hanya jalan pada zoom `>= 4x`.
 - **Semantic Auto White Balance (AWB)**: memakai masker `SegFormer-Base` (permukaan netral dinding/beton/langit-langit) untuk mengoreksi warna lampu neon/kuning campuran dengan proteksi golden-hour/sunset.
 - **Portrait Bokeh 3D**: blur lensa melingkar (*24-tap Vogel disc*) bertingkat sesuai jarak 3D `Depth-Anything-V2` + proteksi tepi rambut `selfie_multiclass` + *specular bokeh orb bloom* (switch **Portrait Bokeh 3D** di Pengaturan).
-- **Selfie Kamera Depan**: deteksi kulit wajah via `selfie_multiclass_256x256.tflite` dengan +25% *edge-preserving bilateral polish*, **Chroma Micro-Smoothing (~18%)** untuk meratakan kemerahan/belang tipis tanpa blur pori, **Subtle Reflector Lift (`+0.10 EV`)**, kontrol kilap zona-T, dan **Under-Eye Soft Shadow Lift (`+0.13 EV`)**.
+- **Selfie Kamera Depan (Smart HDR + MFNR + Crystal Clarity)**:
+  - **5-Frame Smart HDR + Temporal MFNR** (`1× -2 EV` + `4× 0 EV`, ISP `NOISE_REDUCTION_MODE_HIGH_QUALITY`): menyelaraskan & merata-ratakan 4 frame `0 EV` dengan *ghost-rejection* (**-6 dB lebih bersih**) + *5×5 Joint-Bilateral YCbCr denoise* (menghapus bercak warna & bintik dinding/plafon), lalu **Highlight-Only Fusion** dari frame `-2 EV` agar layar monitor/jendela di belakang tetap jelas tidak silau.
+  - **NPU Selfie Polish & Foreground Crystal Clarity**: deteksi kulit wajah via `selfie_multiclass_256x256.tflite` dengan +25% *edge-preserving bilateral polish*, **Chroma Micro-Smoothing (~18%)**, **Subtle Reflector Lift (`+0.10 EV`)**, kontrol kilap zona-T, **Under-Eye Soft Shadow Lift (`+0.13 EV`)**, *Clean Black Anchor*, serta **Foreground-Only Micro-Acutance** khusus mata/bulu mata/alis/rambut/baju (tanpa menajamkan noise latar belakang).
 
 | No | Model (`app/src/main/assets/models/`) | Sumber | Ukuran | Fungsi |
 |---|---|---|---:|---|
