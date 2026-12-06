@@ -902,6 +902,7 @@
         <item>Rich Warm (Portra)</item>
         <item>Monochrome (B&amp;W)</item>
         <item>ZEISS</item>
+        <item>iPhone</item>
     </string-array>
     <string-array name="preference_ultra_detail_color_profile_values">
         <item>sony_standard</item>
@@ -910,6 +911,7 @@
         <item>rich_warm</item>
         <item>monochrome</item>
         <item>zeiss</item>
+        <item>iphone</item>
     </string-array>
     <string-array name="preference_ui_placement_entries">
         <item>@string/preference_ui_placement_left</item>

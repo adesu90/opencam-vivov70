@@ -683,6 +683,7 @@ public class CameraController2 extends CameraController {
         private MeteringRectangle[] af_regions; // no need for has_af_regions, as we can set to null instead
         private MeteringRectangle[] ae_regions; // no need for has_ae_regions, as we can set to null instead
         private boolean has_face_detect_mode;
+        private boolean face_priority_suspended; // user tapped a focus point: regions win over faces
         private int face_detect_mode = CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF;
         private Integer default_optical_stabilization;
         private boolean video_stabilization;
@@ -900,7 +901,7 @@ public class CameraController2 extends CameraController {
                         || current_scene_mode == null
                         || current_scene_mode != CameraMetadata.CONTROL_SCENE_MODE_DISABLED;
             }
-            if (has_face_detect_mode) {
+            if (has_face_detect_mode && !face_priority_suspended) {
                 // face detection mode overrides scene mode
                 if (MyDebug.LOG)
                     Log.d(TAG, "setting scene mode for face detection");
@@ -7038,6 +7039,20 @@ public class CameraController2 extends CameraController {
             }
         }
         return has_focus;
+    }
+
+    @Override
+    public void setFacePrioritySuspended(boolean suspended) {
+        if (camera_settings.face_priority_suspended == suspended)
+            return;
+        camera_settings.face_priority_suspended = suspended;
+        if (previewBuilder != null && camera_settings.setSceneMode(previewBuilder)) {
+            try {
+                setRepeatingRequest();
+            } catch (CameraAccessException e) {
+                MyDebug.logStackTrace(TAG, "failed to update scene mode for face priority", e);
+            }
+        }
     }
 
     @Override

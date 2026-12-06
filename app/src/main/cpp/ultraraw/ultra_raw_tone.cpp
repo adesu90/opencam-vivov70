@@ -689,6 +689,173 @@ static inline int zeissIndexForScene(float wbR, float wbB, float aperture, long 
 
 } // namespace
 
+// ---------------------------------------------------------------- iPhone look
+
+// 1 inside [lo, hi] degrees, fading linearly to 0 over `feather` degrees outside (hue wraps at 360).
+static inline float hueBand(float h, float lo, float hi, float feather) {
+    auto dist = [](float a, float b) {
+        float d = std::fabs(a - b);
+        return d > 180.0f ? 360.0f - d : d;
+    };
+    const float centre = 0.5f * (lo + hi);
+    const float half = 0.5f * (hi - lo);
+    const float d = dist(h, centre) - half;
+    if (d <= 0.0f) return 1.0f;
+    return std::max(0.0f, 1.0f - d / std::max(1.0f, feather));
+}
+
+// Hue (degrees) and saturation measured on gamma ~2 values, so thresholds match what is seen on screen.
+static inline void perceptualHueSat(float r, float g, float b, float& h, float& s) {
+    const float pr = std::sqrt(std::max(0.0f, r));
+    const float pg = std::sqrt(std::max(0.0f, g));
+    const float pb = std::sqrt(std::max(0.0f, b));
+    const float mx = std::max(pr, std::max(pg, pb));
+    const float mn = std::min(pr, std::min(pg, pb));
+    const float d = mx - mn;
+    s = (mx > 1e-5f) ? d / mx : 0.0f;
+    if (d < 1e-6f) { h = 0.0f; return; }
+    if (mx == pr) h = 60.0f * std::fmod((pg - pb) / d + 6.0f, 6.0f);
+    else if (mx == pg) h = 60.0f * ((pb - pr) / d + 2.0f);
+    else h = 60.0f * ((pr - pg) / d + 4.0f);
+}
+
+/**
+ * Apple Smart HDR 5-inspired tone curve:
+ * - Clean, grounded optical toe (true blacks stay crisp without crushing shadows)
+ * - Open, luminous midtones (18% gray -> ~0.51 sRGB instead of dull 0.46)
+ * - Clean diffuse whites (~0.85-0.91 sRGB) with a long, silky highlight shoulder up to 5x+ linear
+ *   so bright skies & clouds retain full color and gradation instead of grey-crushing or clipping.
+ */
+static inline float iphoneSmartHdrTonemap(float x) {
+    if (x <= 0.0f) return 0.0f;
+    // Crisp photographic optical toe: keeps blacks deep & punchy (p5 ~ 0.09-0.14 sRGB)
+    // while keeping midtones luminous (~0.49-0.52 sRGB at 18% gray) and whites clean (~0.86+ sRGB)
+    const float toe = x * (x + 0.004f) / (x + 0.022f);
+    const float k = 1.56f * toe;
+    const float y = (k * (1.0f + 0.26f * k)) / (1.0f + 0.88f * k + 0.26f * k * k);
+    return std::max(0.0f, std::min(1.0f, y));
+}
+
+/**
+ * iPhone 16 colour science (calibrated to iPhone 16 reference samples vs Vivo RAW/CCM):
+ * - Neutral-clean anti-green base (removes the olive/greenish cast on skin, concrete & whites)
+ * - Luminous rosy-peach skin tones (shifts olive-yellow 25-30 deg skin toward healthy 14-19 deg
+ *   by trimming green slightly instead of cutting blue)
+ * - Rich golden-amber yellows (prevents acid neon green-yellow on yellow clothing/objects)
+ * - Fresh natural vibrant emerald-leaf foliage (starts above yellow so it never bleeds onto shirts)
+ * - Clean luminous azure-cobalt skies without over-darkening bright pale skies
+ * - Vibrant crimson/rose reds & pinks; clean neutral-colorful shadows (no yellow-brown shadow cast)
+ * Works in linear light; saturation changes are luminance preserving.
+ */
+static inline void applyIphoneColor(float& r, float& g, float& b, float lum, float cd) {
+    if (lum <= 0.002f) return;
+
+    // 1. Gentle global anti-green / clean neutral-warm balance (removes IMX/Vivo greenish cast
+    //    on concrete, skin, and bright neutrals while strictly preserving luminance)
+    {
+        const float preLum = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+        r *= 1.016f;
+        g *= 0.988f;
+        b *= 1.008f;
+        const float postLum = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+        const float norm = preLum / postLum;
+        r *= norm;
+        g *= norm;
+        b *= norm;
+    }
+
+    float h, s;
+    perceptualHueSat(r, g, b, h, s);
+
+    const float midMask = smoothstep(0.010f, 0.09f, lum) * (1.0f - smoothstep(0.75f, 0.96f, lum));
+
+    // Sky / azure blue: clean, saturated, nudged away from cyan without dingy over-darkening
+    const float skyW = hueBand(h, 198.0f, 236.0f, 18.0f)
+            * smoothstep(0.05f, 0.22f, s)
+            * smoothstep(0.08f, 0.32f, lum);
+    // Foliage green: starts at 84 deg (cleanly separated from yellow shirts at 50-65 deg)
+    const float folW = hueBand(h, 84.0f, 154.0f, 14.0f)
+            * smoothstep(0.07f, 0.24f, s);
+    // Bright yellows: warm golden-amber instead of acid green-yellow
+    const float yelW = hueBand(h, 46.0f, 68.0f, 9.0f)
+            * smoothstep(0.24f, 0.55f, s);
+    // Near-clipping oranges: gentle restraint only at extreme saturation
+    const float orW = hueBand(h, 24.0f, 45.0f, 8.0f)
+            * smoothstep(0.68f, 0.94f, s);
+    // Skin tones: moderate-saturation warm reds/peaches/tans
+    const float skinW = hueBand(h, 8.0f, 36.0f, 10.0f)
+            * smoothstep(0.08f, 0.20f, s)
+            * (1.0f - smoothstep(0.50f, 0.66f, s))
+            * smoothstep(0.02f, 0.12f, lum);
+    // Vivid reds & rose pinks (high saturation, excludes moderate-sat skin)
+    const float redW = std::min(1.0f, hueBand(h, 338.0f, 360.0f, 14.0f) + hueBand(h, 0.0f, 12.0f, 8.0f))
+            * smoothstep(0.28f, 0.55f, s)
+            * (1.0f - 0.75f * skinW);
+    // Shadows: preserve clean colourfulness without yellow-brown shift
+    const float shW = (1.0f - smoothstep(0.020f, 0.16f, lum))
+            * smoothstep(0.002f, 0.012f, lum);
+
+    // Luminance-preserving vibrance sculpt
+    float satScale = 1.0f + cd * 1.25f * midMask * (1.0f - 0.50f * s) * (1.0f - 0.65f * skinW) * (1.0f - 0.40f * folW);
+    satScale *= 1.0f
+            + 0.38f * skyW * (1.0f - smoothstep(0.52f, 0.80f, s))
+            + 0.24f * folW * (1.0f - smoothstep(0.48f, 0.78f, s))
+            + 0.16f * redW * (1.0f - smoothstep(0.60f, 0.88f, s))
+            - 0.14f * yelW * smoothstep(0.70f, 0.95f, s)
+            - 0.20f * orW
+            + 0.08f * skinW * (1.0f - smoothstep(0.32f, 0.44f, s))
+            + 0.14f * shW * (1.0f - smoothstep(0.40f, 0.70f, s));
+
+    const float curLum = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+    r = std::max(0.0f, curLum + (r - curLum) * satScale);
+    g = std::max(0.0f, curLum + (g - curLum) * satScale);
+    b = std::max(0.0f, curLum + (b - curLum) * satScale);
+
+    // Hue-selective iPhone 16 colour sculpt
+    if (skyW > 0.0f) {
+        // Pure luminous azure-cobalt (gentle density, never muddy grey-blue)
+        const float density = 1.0f - 0.11f * skyW;
+        r *= density * (1.0f - 0.045f * skyW);
+        g *= density * (1.0f - 0.025f * skyW);
+        b *= density * (1.0f + 0.038f * skyW);
+    }
+    if (folW > 0.0f) {
+        // Deep, lush, dimensional emerald-leaf green (subtle optical density prevents washed-out leaves)
+        const float folDensity = 1.0f - 0.05f * folW;
+        r *= folDensity * (1.0f - 0.045f * folW);
+        g *= folDensity * (1.0f + 0.055f * folW);
+        b *= folDensity * (1.0f + 0.012f * folW);
+    }
+    if (yelW > 0.0f) {
+        // Golden-amber yellow (removes neon acid-green cast on yellow shirts/objects)
+        r *= 1.0f + 0.045f * yelW;
+        g *= 1.0f - 0.038f * yelW;
+    }
+    if (skinW > 0.0f) {
+        // Rosy-warm iPhone skin: trim green slightly & keep red/blue clean (shifts 26 deg olive -> 16 deg peach-rose)
+        r *= 1.0f + 0.032f * skinW;
+        g *= 1.0f - 0.034f * skinW;
+        b *= 1.0f + 0.014f * skinW;
+    }
+    if (redW > 0.0f) {
+        // Crisp, clean crimson & rose pinks
+        r *= 1.0f + 0.042f * redW;
+        g *= 1.0f - 0.022f * redW;
+        b *= 1.0f + 0.012f * redW;
+    }
+
+    // Crisp clean whites & light greys (neutral-warm, zero green cast on walls/buildings)
+    if (s < 0.15f && lum > 0.30f) {
+        const float neutMask = (1.0f - smoothstep(0.04f, 0.15f, s))
+                             * smoothstep(0.30f, 0.65f, lum);
+        const float yN = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+        const float pull = 0.28f * neutMask;
+        r = r + pull * (yN - r);
+        g = g + pull * (yN - g);
+        b = b + pull * (yN - b);
+    }
+}
+
 void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
         const UltraRawMetadata& meta,
         const PipelineConfig& cfg,
@@ -827,7 +994,9 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
             // Adaptive black-point anchor: removes milky telephoto/daylight atmospheric veil
             // so distant foliage & shadows stay crisp & 3D while protecting deep shadow detail.
             const bool strongDehaze = (cfg.zoomSrScale >= 2 || cfg.dehazeStrength >= 0.24f);
-            const float veilCap = strongDehaze ? 0.028f : 0.014f;
+            const float veilCap = (cfg.colorProfile == COLOR_PROFILE_IPHONE && !strongDehaze)
+                    ? 0.005f
+                    : (strongDehaze ? 0.028f : 0.014f);
             // Respect the configured (now gentle) dehaze at 1x instead of clamping up to 0.30;
             // telephoto still needs the stronger atmospheric anchor.
             const float veilGain = strongDehaze ? std::max(cfg.dehazeStrength, 0.42f)
@@ -854,9 +1023,14 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
             // Keep the conservative highlight-headroom cap even in Natural HDR: raising it lifted
             // the whole sky to flat white. Brightness for the subject comes from local shadow
             // recovery instead, so the sky keeps its gradient.
-            const float hlHeadroomCap = (p98Lum > 0.60f)
+            float hlHeadroomCap = (p98Lum > 0.60f)
                     ? std::max(1.0f, std::min(1.30f, 1.15f / std::max(0.60f, p98Lum)))
                     : 1.85f;
+            // only a genuinely dark scene (no bright sky/lamp); a backlit dawn has a dark p50 too
+            if (cfg.colorProfile == COLOR_PROFILE_IPHONE && p50Lum < 0.03f && p98Lum < 0.25f) {
+                // iPhone keeps the mood of dark scenes (faces are lifted separately from the masks)
+                hlHeadroomCap = std::min(hlHeadroomCap, 1.30f);
+            }
             autoExpGain = std::max(1.0f, std::min(hlHeadroomCap, wantGain));
         } else if (!cfg.naturalHdr && p50Lum > 0.20f && p98Lum > 0.72f) {
             // Gently pull down over-bright midday outdoor scenes to preserve highlight & foliage richness
@@ -999,7 +1173,41 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
             ? (shadowLiftEv + 0.12f)
             : ((colorProfile == COLOR_PROFILE_CLASSIC_CHROME)
                     ? (shadowLiftEv * 0.78f)
-                    : ((colorProfile == COLOR_PROFILE_A6000_VIVID) ? (shadowLiftEv * 0.74f) : shadowLiftEv));
+                    : ((colorProfile == COLOR_PROFILE_A6000_VIVID) ? (shadowLiftEv * 0.74f)
+                    : ((colorProfile == COLOR_PROFILE_IPHONE)
+                            // daylight: open the shadows (iPhone p5 ~0.06-0.23); dark scenes: keep them dark
+                            // "lit" = bright midtones OR bright regions in frame (daylight / backlit sky);
+                            // backlit scenes (high DR) get the extra lift too
+                            ? cfg.shadowRecoveryStrength
+                                    * std::max(smoothstep(0.03f, 0.10f, p50Lum * autoExpGain),
+                                               smoothstep(0.25f, 0.60f, p98Lum * autoExpGain))
+                                    * (0.55f + 0.45f * smoothstep(3.5f, 11.0f, drRatio))
+                                    + 1.6f * backlightExtraEv
+                            : shadowLiftEv)));
+
+    // iPhone Smart HDR 5 local shadow lift strength (driven by broad macro pyramid luminance in Step 4):
+    // - Well-lit low-DR scenes: gentle lift (~0.30-0.45 EV) so shadows stay punchy and 3D
+    // - Backlit / high-DR scenes (dark foreground under bright sky): strong lift (+0.95 to +1.40 EV)
+    // - Genuinely dark moody scenes (no bright sky/highlights): minimal lift (~0.12 EV) to preserve mood
+    const float iphoneLitScene = std::max(
+            smoothstep(0.025f, 0.10f, p50Lum * autoExpGain),
+            smoothstep(0.25f, 0.60f, p98Lum * autoExpGain));
+    const float iphoneBacklitNeed = smoothstep(4.5f, 14.0f, drRatio)
+            * (1.0f - smoothstep(0.14f, 0.28f, p50Lum * autoExpGain));
+    const float iphoneLocalShadowEv = (colorProfile == COLOR_PROFILE_IPHONE)
+            ? (0.12f + (0.28f + 0.78f * iphoneBacklitNeed) * iphoneLitScene + 1.10f * backlightExtraEv)
+            : 0.0f;
+
+    // iPhone: crisp bright whites should reach ~0.82 linear (~0.91 sRGB) on normal lit scenes so
+    // indoor & overcast shots look airy and luminous instead of dull grey.
+    float iphoneWhiteGain = 1.0f;
+    if (colorProfile == COLOR_PROFILE_IPHONE) {
+        const float hi = iphoneSmartHdrTonemap(p98Lum * autoExpGain);
+        if (hi > 0.04f && hi < 0.80f) {
+            const float cap = (p50Lum * autoExpGain < 0.025f && p98Lum * autoExpGain < 0.25f) ? 1.18f : 1.55f;
+            iphoneWhiteGain = std::min(cap, 0.80f / hi);
+        }
+    }
 
     // GPU Acceleration: execute entire Step-4 per-pixel 3D pop + chroma clean + Filmic S-curve +
     // all 5 Film Profiles + AgX highlight roll-off + sRGB ARGB8888 pack on Vulkan 1.1 GPU (Adreno 722).
@@ -1070,9 +1278,21 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                 const float scaleGate = shadowGate * hlGate;
 
                 float totalLogBoost = 0.0f;
-                // Natural mirrorless shadow recovery (Sony DRO / Fujifilm DR style): lifts dark foreground
-                // shadows smoothly under bright skies while protecting deep true blacks & unclipped highlights!
-                if (effectiveShadowLiftEv > 0.0f) {
+                // Natural mirrorless shadow recovery (Sony DRO / Fujifilm DR style) or iPhone Smart HDR
+                // multi-scale regional tone lift (driven by broad macro luminance so shadow contrast stays crisp!)
+                if (colorProfile == COLOR_PROFILE_IPHONE && iphoneLocalShadowEv > 0.0f && w5 >= 2 && h5 >= 2) {
+                    const float fx4s = (static_cast<float>(x) + 0.5f) * 0.0625f - 0.5f;
+                    const float fx5s = (static_cast<float>(x) + 0.5f) * 0.03125f - 0.5f;
+                    const float b4s = sampleBilinearFloat(l4, w4, h4, fx4s, fy4);
+                    const float b5s = sampleBilinearFloat(l5, w5, h5, fx5s, fy5);
+                    const float localLum = std::exp2(0.5f * (b4s + b5s));
+                    // Lift dark/shaded regions smoothly (even down to lum=0.008 for backlit subjects),
+                    // while anchoring pitch blacks (<0.0025) and leaving bright skies (>0.32) untouched.
+                    const float regionMask = 1.0f - smoothstep(0.025f, 0.24f, localLum);
+                    const float pixelHlGuard = 1.0f - smoothstep(0.24f, 0.55f, lum);
+                    const float blackAnchor = smoothstep(0.005f, 0.032f, lum);
+                    totalLogBoost += iphoneLocalShadowEv * regionMask * pixelHlGuard * blackAnchor;
+                } else if (effectiveShadowLiftEv > 0.0f) {
                     // Toe anchor: never lift the deepest blacks (prevents a grey "fog" in dark rooms).
                     // Lift ramps in only above ~0.3% and reaches full effect around 5% luminance, so
                     // mid-shadows (fan/table/floor) brighten but true black walls stay grounded.
@@ -1112,7 +1332,9 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
 
                 // Wide-latitude luminance-preserving filmic highlight roll-off
                 const float lumBoosted = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                float mappedLum = filmicTonemapWide(lumBoosted, comp, cfg.highlightWhitePoint);
+                float mappedLum = (colorProfile == COLOR_PROFILE_IPHONE)
+                        ? iphoneSmartHdrTonemap(lumBoosted)
+                        : filmicTonemapWide(lumBoosted, comp, cfg.highlightWhitePoint);
                 // Natural mirrorless S-curve contrast: grounded true blacks + subtle clean midtone clarity
                 if (colorProfile == COLOR_PROFILE_SONY_STANDARD) {
                     const float brillMask = smoothstep(0.16f, 0.44f, mappedLum)
@@ -1120,6 +1342,17 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                     const float deepAnchor = 1.0f - smoothstep(0.01f, 0.13f, mappedLum);
                     mappedLum = std::max(0.0f, std::min(1.0f,
                             mappedLum * (1.0f + 0.032f * brillMask - 0.048f * deepAnchor)));
+                } else if (colorProfile == COLOR_PROFILE_IPHONE) {
+                    // iPhone Smart HDR 5: crisp grounded blacks, luminous midtones, and clean whites.
+                    // Apply white-point stretch progressively above shadows so blacks never wash out!
+                    const float midLift = smoothstep(0.08f, 0.32f, mappedLum)
+                                        * (1.0f - smoothstep(0.65f, 0.92f, mappedLum));
+                    const float deepAnchor = 1.0f - smoothstep(0.006f, 0.085f, mappedLum);
+                    const float wgMask = smoothstep(0.025f, 0.28f, mappedLum);
+                    const float effWhiteGain = 1.0f + (iphoneWhiteGain - 1.0f) * wgMask;
+                    float mm = mappedLum * (1.0f + 0.05f * midLift - 0.14f * deepAnchor) * effWhiteGain;
+                    if (mm > 0.85f) mm = 0.85f + 0.15f * (1.0f - std::exp(-(mm - 0.85f) / 0.15f)); // silky highlight shoulder
+                    mappedLum = std::max(0.0f, std::min(1.0f, mm));
                 } else if (colorProfile == COLOR_PROFILE_A6000_VIVID) {
                     // Sony A6000 Vivid (calibrated to daylight APS-C reference samples):
                     // Grounded shadow depth + clean sunlit midtone pop without blowing out highlights
@@ -1135,7 +1368,9 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                 b *= lumRatio;
 
                 // Color Science / Film Simulation Profile (processed in linear space before sRGB)
-                if (colorProfile == COLOR_PROFILE_MONOCHROME) {
+                if (colorProfile == COLOR_PROFILE_IPHONE) {
+                    applyIphoneColor(r, g, b, mappedLum, cd);
+                } else if (colorProfile == COLOR_PROFILE_MONOCHROME) {
                     // Leica Monochrom / Acros-inspired B&W:
                     // Orange-yellow filter luminance mix darkens blue skies & gives luminous skin
                     const float monoRaw = std::max(0.0f, 0.36f * r + 0.56f * g + 0.08f * b);
@@ -1356,12 +1591,16 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                 // If a bright pixel has both R and B above G, pull it toward its luminance. Genuine
                 // warm highlights (B<G) or cyan (R<G) are untouched. Runs after the film profile so
                 // it also neutralises any pink boost re-introduced by A6000 Vivid.
+                // For iPhone profile, only trigger on true near-white highlights (>0.80 linear) so
+                // vibrant pink/rose petals and rosy cheeks stay rich and clean.
                 if (colorProfile != COLOR_PROFILE_MONOCHROME) {
                     const float maxC = std::max(r, std::max(g, b));
                     const float rbMin = std::min(r, b);
                     const float magEx = rbMin - g;
-                    if (maxC > 0.40f && magEx > 0.0f) {
-                        const float brightMask = smoothstep(0.40f, 0.80f, maxC);
+                    const float magFloor = (colorProfile == COLOR_PROFILE_IPHONE) ? 0.78f : 0.40f;
+                    const float magCeil = (colorProfile == COLOR_PROFILE_IPHONE) ? 0.96f : 0.80f;
+                    if (maxC > magFloor && magEx > 0.0f) {
+                        const float brightMask = smoothstep(magFloor, magCeil, maxC);
                         const float magMask = smoothstep(0.0f, 0.06f, magEx);
                         const float desat = 0.92f * brightMask * magMask;
                         const float y = 0.2126f * r + 0.7152f * g + 0.0722f * b;

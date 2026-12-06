@@ -676,6 +676,15 @@ public class VivoZoomDialView extends View {
     }
 
     /** True if (x, y) hits the visible control: the pill when collapsed, the dial when expanded. */
+    /** True if the screen point lands on the visible zoom pill / dial. */
+    public boolean isRawTouchOnControl(float rawX, float rawY) {
+        if (getVisibility() != View.VISIBLE)
+            return false;
+        int[] loc = new int[2];
+        getLocationOnScreen(loc);
+        return isTouchOnControl(rawX - loc[0], rawY - loc[1]);
+    }
+
     private boolean isTouchOnControl(float x, float y) {
         if (expanded || morph > 0.5f) {
             float w = getWidth();

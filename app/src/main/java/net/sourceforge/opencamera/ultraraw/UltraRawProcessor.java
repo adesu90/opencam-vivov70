@@ -61,6 +61,7 @@ public final class UltraRawProcessor {
     public static final int COLOR_PROFILE_MONOCHROME     = 3;
     public static final int COLOR_PROFILE_A6000_VIVID    = 4;
     public static final int COLOR_PROFILE_ZEISS          = 5;
+    public static final int COLOR_PROFILE_IPHONE         = 6;
 
     public static int colorProfileFromPreference(String prefValue) {
         if (prefValue == null) return COLOR_PROFILE_SONY_STANDARD;
@@ -75,6 +76,8 @@ public final class UltraRawProcessor {
                 return COLOR_PROFILE_MONOCHROME;
             case "zeiss":
                 return COLOR_PROFILE_ZEISS;
+            case "iphone":
+                return COLOR_PROFILE_IPHONE;
             default:
                 return COLOR_PROFILE_SONY_STANDARD;
         }
@@ -154,11 +157,12 @@ public final class UltraRawProcessor {
             Bitmap bitmap,
             byte[] subjectMask,
             byte[] skinMask,
+            byte[] faceMask,
             int maskW,
             int maskH,
             int colorProfile) {
         if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()
-                || subjectMask == null || skinMask == null) {
+                || subjectMask == null || skinMask == null || faceMask == null) {
             return 0f;
         }
         int w = bitmap.getWidth();
@@ -166,7 +170,7 @@ public final class UltraRawProcessor {
         int[] pixels = new int[w * h];
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
         float fillEv = nativeApplyNpuNaturalRefinement(
-                pixels, w, h, subjectMask, skinMask, maskW, maskH, colorProfile);
+                pixels, w, h, subjectMask, skinMask, faceMask, maskW, maskH, colorProfile);
         bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
         return fillEv;
     }
@@ -215,7 +219,7 @@ public final class UltraRawProcessor {
             int dstW, int dstH);
     private static native float nativeApplyNpuNaturalRefinement(
             int[] argbPixels, int width, int height,
-            byte[] subjectMask, byte[] skinMask, int maskW, int maskH,
+            byte[] subjectMask, byte[] skinMask, byte[] faceMask, int maskW, int maskH,
             int colorProfile);
     private static native void nativeReleaseBatch(long handle);
 }

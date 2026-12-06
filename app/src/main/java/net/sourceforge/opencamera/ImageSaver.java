@@ -895,7 +895,10 @@ public class ImageSaver extends Thread {
                     if (!honorManualExposure) try {
                         net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks masks =
                                 net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.analyze(appContext, outputBitmap);
-                        if (masks != null && (masks.subjectCoverage >= 0.025f || masks.skinCoverage >= 0.004f)) {
+                        boolean iphoneProfile = (colorProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_IPHONE);
+                        float minSubj = iphoneProfile ? 0.008f : 0.025f;
+                        float minSkin = iphoneProfile ? 0.0005f : 0.004f;
+                        if (masks != null && (masks.subjectCoverage >= minSubj || masks.skinCoverage >= minSkin)) {
                             if (!outputBitmap.isMutable()) {
                                 Bitmap mutableCopy = outputBitmap.copy(Bitmap.Config.ARGB_8888, true);
                                 if (mutableCopy != null) {
@@ -907,7 +910,7 @@ public class ImageSaver extends Thread {
                             }
                             long tNpuApply = System.nanoTime();
                             float fillEv = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuNaturalRefinement(
-                                    outputBitmap, masks.subjectMask, masks.skinMask,
+                                    outputBitmap, masks.subjectMask, masks.skinMask, masks.faceMask,
                                     masks.width, masks.height, colorProfile);
                             double applyMs = (System.nanoTime() - tNpuApply) / 1_000_000.0;
                             Log.i(TAG, String.format(Locale.US,

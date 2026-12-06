@@ -1572,6 +1572,17 @@ public class MainUI {
                     0,     0,     0.91f, 0, 2f,
                     0,     0,     0,     1, 0
             });
+        } else if ("iphone".equals(profile)) {
+            // iPhone look approximation for the live preview: brighter, more colourful, cooler-blue
+            // skies and richer greens (the saved photo gets the full per-hue / face processing)
+            cm.setSaturation(1.16f);
+            android.graphics.ColorMatrix tone = new android.graphics.ColorMatrix(new float[] {
+                    1.04f, 0,     0,     0, 6f,
+                    0,     1.05f, 0,     0, 6f,
+                    0,     0,     1.06f, 0, 5f,
+                    0,     0,     0,     1, 0
+            });
+            cm.postConcat(tone);
         } else if ("zeiss".equals(profile)) {
             // ZEISS rendering approximation for the live preview (the saved photo uses the exact
             // ZEISS-vs-normal CCM delta from the device tuning in the native RAW pipeline).
@@ -2947,6 +2958,27 @@ public class MainUI {
 
     public boolean isIosDrawerOpen() {
         return ios_drawer != null && ios_drawer.isOpen();
+    }
+
+    /**
+     * A touch outside the open drawer (and its chevron) closes it. Returns true if the gesture should
+     * then be swallowed: a tap on bare viewfinder only closes the drawer (no focus), while a touch on
+     * a control (zoom pill, shutter, buttons, sliders) still goes through to it.
+     */
+    public boolean closeIosDrawerIfTouchOutside(float rawX, float rawY) {
+        if (ios_drawer == null || !ios_drawer.isOpen())
+            return false;
+        if (hitVisible(ios_drawer, rawX, rawY) || hitVisible(ios_chevron, rawX, rawY))
+            return false;
+        ios_drawer.setOpen(false);
+        VivoZoomDialView dial = main_activity.findViewById(R.id.vivo_zoom_dial);
+        if (dial != null && dial.isRawTouchOnControl(rawX, rawY))
+            return false;
+        for (int id : new int[]{R.id.focus_seekbar, R.id.sliders_container, R.id.oneui_status_pill}) {
+            if (hitVisible(main_activity.findViewById(id), rawX, rawY))
+                return false;
+        }
+        return hitVisible(main_activity.findViewById(R.id.preview), rawX, rawY);
     }
 
     /** Called by the drawer: flip the chevron (up = closed, down = open). */

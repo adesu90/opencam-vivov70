@@ -479,6 +479,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
 
     private boolean supports_face_detection;
     private boolean using_face_detection;
+    private boolean tap_focus_over_faces; // reset when the camera is (re)opened
     private CameraController.Face[] faces_detected;
     private final RectF face_rect = new RectF();
     private boolean supports_optical_stabilization;
@@ -734,7 +735,9 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
      * coordinates.
      */
     private ArrayList<CameraController.Area> getAreas(float focus_x, float focus_y) {
-        int focus_size = 50;
+        // about the size of the iOS focus box drawn on screen (72dp): the old 50 (5% of the frame) was
+        // so small that a tap on a low-detail spot often focused somewhere else
+        int focus_size = 120;
         if (MyDebug.LOG) {
             Log.d(TAG, "focus x, y: " + focus_x + ", " + focus_y);
         }
@@ -870,8 +873,9 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         // really quick
         if (MyDebug.LOG)
             Log.d(TAG, "focus_started_time: " + focus_started_time);
-        boolean clear_focus_areas = has_focus_area && focus_area_time != -1
-                && (System.currentTimeMillis() - focus_area_time) < ViewConfiguration.getDoubleTapTimeout();
+        // iOS: every tap simply moves the focus point (the old "second quick tap clears the focus area"
+        // made a quick re-tap jump back to centre focus)
+        boolean clear_focus_areas = false;
         cancelAutoFocus();
 
         boolean touch_capture = applicationInterface.getTouchCapturePref();
@@ -879,7 +883,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         // don't set focus areas on touch if the user is touching to unpause!
         // similarly if doing single touch to capture (we go straight to taking a photo)
         // and not supported for camera extensions
-        if (camera_controller != null && !this.using_face_detection && !was_paused && !touch_capture
+        if (camera_controller != null && !was_paused && !touch_capture
                 && !camera_controller.isCameraExtension()) {
             if (clear_focus_areas) {
                 // double tap to clear focus areas
@@ -902,6 +906,11 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 float focus_x = coords[0];
                 float focus_y = coords[1];
                 ArrayList<CameraController.Area> areas = getAreas(focus_x, focus_y);
+                if (this.using_face_detection) {
+                    // faces are still detected, but the tapped point now decides focus & exposure
+                    camera_controller.setFacePrioritySuspended(true);
+                    tap_focus_over_faces = true;
+                }
 
                 if (camera_controller.setFocusAndMeteringArea(areas)) {
                     if (MyDebug.LOG)
@@ -2919,6 +2928,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 Log.d(TAG, "set up face detection");
             // get face detection supported
             this.faces_detected = null;
+            tap_focus_over_faces = false;
             if (this.supports_face_detection) {
                 this.using_face_detection = applicationInterface.getFaceDetectionPref();
             } else {
@@ -5086,7 +5096,8 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                             (allow_smooth_zoom && has_smooth_zoom) ? smooth_zoom : -1.0f);
                 }
                 applicationInterface.setZoomPref(new_zoom_factor);
-                clearFocusAreas();
+                // keep the tapped focus point while zooming (the point is in sensor coordinates; at a new
+                // zoom it may fall outside the crop, in which case the camera ignores it)
             }
         }
     }
@@ -7987,7 +7998,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             }
         }
         ensureFlashCorrect();
-        if (this.using_face_detection && !cancelled) {
+        if (this.using_face_detection && !cancelled && !tap_focus_over_faces) {
             // On some devices such as mtk6589, face detection does not resume as written in
             // documentation so we have
             // to cancelfocus when focus is finished

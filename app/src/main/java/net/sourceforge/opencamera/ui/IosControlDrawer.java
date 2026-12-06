@@ -48,8 +48,8 @@ public class IosControlDrawer extends FrameLayout {
 
     private final String[] timerLabels = {"Off", "3s", "5s", "10s"};
     private final String[] timerValues = {"0", "3", "5", "10"};
-    private final String[] styleLabels = {"Sony", "Vivid", "Chrome", "Warm", "Mono", "ZEISS"};
-    private final String[] styleValues = {"sony_standard", "a6000_vivid", "classic_chrome", "rich_warm", "monochrome", "zeiss"};
+    private final String[] styleLabels = {"iPhone", "Sony", "Vivid", "Chrome", "Warm", "Mono", "ZEISS"};
+    private final String[] styleValues = {"iphone", "sony_standard", "a6000_vivid", "classic_chrome", "rich_warm", "monochrome", "zeiss"};
 
     public IosControlDrawer(MainActivity activity) {
         super(activity);

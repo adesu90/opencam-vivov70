@@ -41,17 +41,20 @@ public final class NpuSemanticMasker {
         public final byte[] subjectMask;
         /** 0..255 confidence that pixel belongs to human skin (face-skin + body-skin). */
         public final byte[] skinMask;
+        /** 0..255 confidence that pixel belongs to face skin only. */
+        public final byte[] faceMask;
         public final float subjectCoverage;
         public final float skinCoverage;
         public final double inferMs;
         public final String delegateName;
 
-        SemanticMasks(int width, int height, byte[] subjectMask, byte[] skinMask,
+        SemanticMasks(int width, int height, byte[] subjectMask, byte[] skinMask, byte[] faceMask,
                       float subjectCoverage, float skinCoverage, double inferMs, String delegateName) {
             this.width = width;
             this.height = height;
             this.subjectMask = subjectMask;
             this.skinMask = skinMask;
+            this.faceMask = faceMask;
             this.subjectCoverage = subjectCoverage;
             this.skinCoverage = skinCoverage;
             this.inferMs = inferMs;
@@ -166,6 +169,7 @@ public final class NpuSemanticMasker {
 
                 byte[] subjectMask = new byte[pixelCount];
                 byte[] skinMask = new byte[pixelCount];
+                byte[] faceMask = new byte[pixelCount];
                 double subjSum = 0.0;
                 double skinSum = 0.0;
 
@@ -181,10 +185,12 @@ public final class NpuSemanticMasker {
                     float total = bg + hair + bodySkin + faceSkin + clothes + others;
                     float subjProb;
                     float skinProb;
+                    float faceProb;
                     if (total > 0.9f && total < 1.1f && bg >= 0f && bg <= 1f) {
                         // Already probabilities
                         subjProb = Math.max(0f, Math.min(1f, 1.0f - bg));
                         skinProb = Math.max(0f, Math.min(1f, bodySkin + faceSkin));
+                        faceProb = Math.max(0f, Math.min(1f, faceSkin));
                     } else {
                         // Raw logits -> stable softmax
                         float maxL = Math.max(bg, Math.max(hair, Math.max(bodySkin, Math.max(faceSkin, Math.max(clothes, others)))));
@@ -197,18 +203,20 @@ public final class NpuSemanticMasker {
                         float invSum = 1.0f / Math.max(1e-6f, eBg + eHair + eBody + eFace + eCloth + eOth);
                         subjProb = Math.max(0f, Math.min(1f, 1.0f - eBg * invSum));
                         skinProb = Math.max(0f, Math.min(1f, (eBody + eFace) * invSum));
+                        faceProb = Math.max(0f, Math.min(1f, eFace * invSum));
                     }
 
                     subjSum += subjProb;
                     skinSum += skinProb;
                     subjectMask[i] = (byte) Math.max(0, Math.min(255, Math.round(subjProb * 255.0f)));
                     skinMask[i] = (byte) Math.max(0, Math.min(255, Math.round(skinProb * 255.0f)));
+                    faceMask[i] = (byte) Math.max(0, Math.min(255, Math.round(faceProb * 255.0f)));
                 }
 
                 double inferMs = (System.nanoTime() - t0) / 1_000_000.0;
                 return new SemanticMasks(
                         MASK_SIZE, MASK_SIZE,
-                        subjectMask, skinMask,
+                        subjectMask, skinMask, faceMask,
                         (float) (subjSum / pixelCount),
                         (float) (skinSum / pixelCount),
                         inferMs,

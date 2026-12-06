@@ -22,6 +22,8 @@ constexpr int COLOR_PROFILE_RICH_WARM      = 2;
 constexpr int COLOR_PROFILE_MONOCHROME     = 3;
 constexpr int COLOR_PROFILE_A6000_VIVID    = 4;
 constexpr int COLOR_PROFILE_ZEISS          = 5;
+// Bright, colourful "smartphone HDR" look calibrated to iPhone 16 reference photos
+constexpr int COLOR_PROFILE_IPHONE         = 6;
 
 struct UltraRawMetadata {
     int width = 0;

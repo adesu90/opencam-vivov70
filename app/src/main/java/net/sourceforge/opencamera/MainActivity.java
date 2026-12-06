@@ -1740,6 +1740,9 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                     }
                 }
             }
+            // iOS control drawer: a touch anywhere outside it closes it (taps on controls still work)
+            if (mainUI != null && mainUI.closeIosDrawerIfTouchOutside(ev.getRawX(), ev.getRawY()))
+                swallowGestureAfterDialClose = true;
         }
         if (swallowGestureAfterDialClose) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {

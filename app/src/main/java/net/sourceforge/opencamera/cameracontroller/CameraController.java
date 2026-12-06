@@ -898,6 +898,13 @@ public abstract class CameraController {
 
     public abstract boolean setFocusAndMeteringArea(List<CameraController.Area> areas);
 
+    /**
+     * Face detection uses the FACE_PRIORITY scene mode, in which the camera ignores focus / metering
+     * regions. Suspend it while the user has tapped a focus point (faces are still detected).
+     */
+    public void setFacePrioritySuspended(boolean suspended) {
+    }
+
     public abstract void clearFocusAndMetering();
 
     public abstract List<CameraController.Area> getFocusAreas();
