@@ -5243,6 +5243,28 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         applicationInterface.onDrawPreview(canvas);
     }
 
+    // Optional upper limit on the sensor zoom ratio (0 = none), e.g. Portrait mode caps the
+    // effective zoom at 5x. Applied to pinch zoom and zoomTo().
+    private float zoom_ratio_cap = 0.0f;
+
+    public void setZoomRatioCap(float cap) {
+        this.zoom_ratio_cap = cap;
+    }
+
+    /** Highest zoom index allowed: max_zoom_factor, or the last index within zoom_ratio_cap. */
+    private int getCappedMaxZoomFactor() {
+        if (zoom_ratio_cap <= 0.0f || zoom_ratios == null || zoom_ratios.isEmpty())
+            return max_zoom_factor;
+        int idx = 0;
+        for (int i = 0; i <= max_zoom_factor && i < zoom_ratios.size(); i++) {
+            if (zoom_ratios.get(i) / 100.0f <= zoom_ratio_cap + 0.005f)
+                idx = i;
+            else
+                break;
+        }
+        return idx;
+    }
+
     public int getScaledZoomFactor(float scale_factor) {
         if (MyDebug.LOG)
             Log.d(TAG, "getScaledZoomFactor() " + scale_factor);
@@ -5268,10 +5290,10 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 new_zoom_factor = 0;
                 if (has_smooth_zoom)
                     smooth_zoom = zoom_ratios.get(0) / 100.0f;
-            } else if (zoom_ratio >= zoom_ratios.get(max_zoom_factor) / 100.0f) {
-                new_zoom_factor = max_zoom_factor;
+            } else if (zoom_ratio >= zoom_ratios.get(getCappedMaxZoomFactor()) / 100.0f) {
+                new_zoom_factor = getCappedMaxZoomFactor();
                 if (has_smooth_zoom)
-                    smooth_zoom = zoom_ratios.get(max_zoom_factor) / 100.0f;
+                    smooth_zoom = zoom_ratios.get(new_zoom_factor) / 100.0f;
             } else if (has_smooth_zoom) {
                 // Find the closest zoom level by rounding to nearest.
                 // Important to have same behaviour whether zooming in or out, otherwise problem
@@ -5393,8 +5415,8 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             Log.d(TAG, "ZoomTo(): " + new_zoom_factor);
         if (new_zoom_factor < 0)
             new_zoom_factor = 0;
-        else if (new_zoom_factor > max_zoom_factor)
-            new_zoom_factor = max_zoom_factor;
+        else if (new_zoom_factor > getCappedMaxZoomFactor())
+            new_zoom_factor = getCappedMaxZoomFactor();
         if (zoom_transition_runnable != null) {
             // cancel an existing runnable
             zoom_transition_handler.removeCallbacks(zoom_transition_runnable);

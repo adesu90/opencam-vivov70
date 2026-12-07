@@ -1304,6 +1304,7 @@ public class MainUI {
                 setIosAeAfLock(false, 0, 0);
             }
             ios_last_mode_index = modeIndex;
+            applyPortraitZoomCap(); // Portrait limits zoom to 5x; Photo/Video lift the limit
         }
         // iOS camera mode strip: plain text, active mode in yellow and slid to the centre over the shutter
         final int activeColor = Color.rgb(255, 214, 10);
@@ -2364,9 +2365,44 @@ public class MainUI {
 
     private static final float VIVO_MAX_ZOOM = 50.0f;
 
+    // Portrait mode: effective zoom (all lenses) is limited to 5x.
+    private static final float PORTRAIT_MAX_ZOOM = 5.0f;
+    private float vivo_dial_min = 0.6f, vivo_dial_max = VIVO_MAX_ZOOM;
+
+    private boolean portraitZoomCapActive() {
+        Preview preview = main_activity.getPreview();
+        return preview != null && !preview.isVideo()
+                && PreferenceManager.getDefaultSharedPreferences(main_activity)
+                        .getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
+    }
+
+    private float capPortraitZoom(float effRatio) {
+        return portraitZoomCapActive() ? Math.min(effRatio, PORTRAIT_MAX_ZOOM) : effRatio;
+    }
+
     private void setVivoDialRange(float min, float max) {
+        vivo_dial_min = min;
+        vivo_dial_max = max;
         final VivoZoomDialView dial = main_activity.findViewById(R.id.vivo_zoom_dial);
-        if (dial != null) dial.setZoomBounds(min, max);
+        if (dial != null) dial.setZoomBounds(min, portraitZoomCapActive() ? Math.min(max, PORTRAIT_MAX_ZOOM) : max);
+    }
+
+    /**
+     * Applies (or lifts) the Portrait 5x zoom limit: dial range, pinch/zoomTo sensor cap for the lens
+     * that is open, and zooms back to 5x if the current zoom is above it.
+     */
+    public void applyPortraitZoomCap() {
+        Preview preview = main_activity.getPreview();
+        if (preview == null || preview.getCameraController() == null) return;
+        final boolean active = portraitZoomCapActive();
+        final float base = oneui_optical_lens_mode ? Math.max(0.5f, oneui_current_lens_base_ratio) : 1.0f;
+        preview.setZoomRatioCap(active ? Math.max(1.0f, PORTRAIT_MAX_ZOOM / base) : 0.0f);
+        setVivoDialRange(vivo_dial_min, vivo_dial_max);
+        if (active && (getEffectiveZoomRatio() > PORTRAIT_MAX_ZOOM + 0.02f
+                || oneui_selected_effective_zoom > PORTRAIT_MAX_ZOOM + 0.02f)) {
+            vivoZoomPreset(PORTRAIT_MAX_ZOOM);
+        }
+        syncVivoDialCurrent();
     }
 
     /** Physical lens for an effective zoom: [0]=camera id, [1]=its base optical ratio. */
@@ -2387,6 +2423,7 @@ public class MainUI {
 
     /** Vivo/ZEISS dial preset selection (mirrors the legacy chip tap incl. physical lens switch). */
     private void vivoZoomPreset(float effRatio) {
+        effRatio = capPortraitZoom(effRatio);
         Preview preview = main_activity.getPreview();
         if (preview == null || preview.getCameraController() == null || preview.isOpeningCamera()) {
             return;
@@ -2435,6 +2472,7 @@ public class MainUI {
      * telephoto's hardware maximum the preview is additionally scaled (as for the 50x preset).
      */
     private void vivoZoomDrag(float effRatio) {
+        effRatio = capPortraitZoom(effRatio);
         Preview preview = main_activity.getPreview();
         if (preview == null || preview.getCameraController() == null) {
             return;
@@ -6052,6 +6090,7 @@ public class MainUI {
                     + " range=" + preview.getMinZoomRatio() + ".." + preview.getMaxZoomRatio());
         }
         updateZoomPresets();
+        applyPortraitZoomCap();
         syncZoomSliderVisibility();
         oneui_top_toast_handler.postDelayed(new Runnable() {
             @Override

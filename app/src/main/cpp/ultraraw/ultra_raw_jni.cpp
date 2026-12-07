@@ -1936,7 +1936,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
     std::vector<float> depthF(D);
     for (size_t i = 0; i < D; ++i) depthF[i] = static_cast<float>(rawDepth[i]) * (1.0f / 255.0f);
 
-    std::vector<float> subjF;
+    std::vector<float> subjF, subjFocus;
     bool hasSubj = false;
     if (subjectMaskArr != nullptr && maskW > 1 && maskH > 1) {
         const size_t M = static_cast<size_t>(maskW) * maskH;
@@ -1950,6 +1950,26 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
                 sSum += subjF[i];
             }
             hasSubj = (sSum / static_cast<double>(M)) >= 0.015;
+            if (hasSubj) {
+                // Hair guard: grow the person mask by one cell (~16 px at 12 MP) so wispy hair at the
+                // mask edge, where the 256x256 segmentation is unsure, stays sharp.
+                std::vector<float> grown(M);
+                for (int y = 0; y < maskH; ++y) {
+                    for (int x = 0; x < maskW; ++x) {
+                        float v = 0.0f;
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            const int sy = std::max(0, std::min(maskH - 1, y + dy));
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                const int sx = std::max(0, std::min(maskW - 1, x + dx));
+                                v = std::max(v, subjF[static_cast<size_t>(sy) * maskW + sx]);
+                            }
+                        }
+                        grown[static_cast<size_t>(y) * maskW + x] = v;
+                    }
+                }
+                subjFocus = subjF;   // focal plane uses the original (un-grown) mask
+                subjF.swap(grown);
+            }
         }
     }
 
@@ -1966,7 +1986,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
             const int my = std::min(maskH - 1, (y * maskH) / depthH);
             for (int x = 0; x < depthW; ++x) {
                 const int mx = std::min(maskW - 1, (x * maskW) / depthW);
-                const float sp = subjF[static_cast<size_t>(my) * maskW + mx];
+                const float sp = subjFocus[static_cast<size_t>(my) * maskW + mx];
                 if (sp > 0.35f) {
                     const float dv = depthF[static_cast<size_t>(y) * depthW + x];
                     focusSum += static_cast<double>(dv) * sp;
@@ -2061,7 +2081,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
                 float coc = std::max(bgCoc, fgCoc);
                 // Hair & subject protection: keep sharp subject 100% crisp
                 if (hasSubj) {
-                    coc *= (1.0f - smoothstep(0.22f, 0.68f, sp));
+                    coc *= (1.0f - smoothstep(0.12f, 0.50f, sp));
                 }
                 cocMap[hRow + x] = coc;
             }

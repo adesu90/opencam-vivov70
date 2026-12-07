@@ -73,6 +73,8 @@ import org.xmlpull.v1.XmlSerializer;
  */
 public class ImageSaver extends Thread {
     private static final String TAG = "ImageSaver";
+    // Portrait background blur: gentle (max disc radius ~19 px at 12 MP, was ~44 px at 1.0)
+    private static final float PORTRAIT_BOKEH_STRENGTH = 0.55f;
 
     static final String hdr_suffix = "_HDR";
     static final String nr_suffix = "_NR";
@@ -1048,7 +1050,7 @@ public class ImageSaver extends Thread {
                             if (portraitBokehOn && depthRes != null) {
                                 long tBk = System.nanoTime();
                                 appliedBokeh = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyPortraitBokeh3D(
-                                        outputBitmap, depthRes, npuPersonMasks, 1.0f);
+                                        outputBitmap, depthRes, npuPersonMasks, PORTRAIT_BOKEH_STRENGTH);
                                 Log.i(TAG, String.format(Locale.US, "NPU_PORTRAIT_BOKEH_3D [applied=%b time=%.1fms]",
                                         appliedBokeh, (System.nanoTime() - tBk) / 1_000_000.0));
                             }
@@ -3705,7 +3707,7 @@ public class ImageSaver extends Thread {
                                     net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.estimateDepth(fCtx, bitmap);
                             if (fDepth != null) {
                                 net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyPortraitBokeh3D(
-                                        bitmap, fDepth, frontMasks, 0.95f);
+                                        bitmap, fDepth, frontMasks, PORTRAIT_BOKEH_STRENGTH);
                             }
                         }
                         // Keep front selfies SDR (has_gain_map=0, matching Vivo stock camera) so OriginOS
