@@ -215,7 +215,7 @@ void main() {
         float fineDetail = logL - fineBlur[stripIdx];
         float mag = abs(fineDetail);
         float texGate = mag / (mag + 0.025);
-        float ftDamp = 1.0 - 0.55 * shadowLiftFrac;
+        float ftDamp = 1.0;
         totalLogBoost += clamp(fineDetail * u.ft * ftDamp * texGate * scaleGate, -0.22, 0.22);
     }
     if (u.lc > 0.0) {

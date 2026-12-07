@@ -1160,6 +1160,14 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
             autoExpGain = std::max(0.78f, std::min(1.0f, pull));
         }
     }
+    if (cfg.extraExposureEv > 0.0f) {
+        // Vivid +0.4 EV default brightness. Capped so the bright end (p98) does not go past ~0.92
+        // linear: indoor/dim scenes get the full lift, bright skies/lamps keep their gradation.
+        const float want = std::exp2(cfg.extraExposureEv);
+        const float p98After = std::max(1e-4f, p98Lum * autoExpGain);
+        const float cap = std::max(1.0f, 0.92f / p98After);
+        autoExpGain *= std::min(want, cap);
+    }
     const float drRatio = (p98Lum * autoExpGain) / std::max(0.015f, p50Lum * autoExpGain);
     // Only add extra backlight lift when foreground is actually dark (not already bright midday sun)
     const float darkSceneMask = 1.0f - smoothstep(0.11f, 0.22f, p50Lum * autoExpGain);
@@ -1428,7 +1436,7 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                 });
             }
 
-            const float blendLMax = 0.80f * hiStr;
+            const float blendLMax = 0.25f * hiStr;
             const float blendCMax = 0.90f * hiStr;
             const float inv2Edge2 = 1.0f / (2.0f * 0.24f * 0.24f);
             parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
@@ -1787,8 +1795,8 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                     const float fineDetail = logLuma[i] - fineBlur[i];
                     const float mag = std::fabs(fineDetail);
                     const float texGate = mag / (mag + 0.025f);
-                    // Gently damp micro-sharpening strictly inside lifted shadows so grain stays invisible
-                    const float ftDamp = 1.0f - 0.55f * shadowLiftFrac;
+                    // Keep full micro-sharpening in Vivid shadows so detail matches Sony
+                    const float ftDamp = 1.0f;
                     totalLogBoost += std::max(-0.22f, std::min(0.22f, fineDetail * ft * ftDamp * texGate * scaleGate));
                 }
                 if (lc > 0.0f) {

@@ -515,12 +515,12 @@ public final class NpuRestorationEngine {
                 // Edge-Guarded Chroma/Luma Neural Residual Transfer:
                 // - Chroma residual (color blotch removal) runs at full strength (70-85%) everywhere
                 //   because chroma denoising never softens sharp edges.
-                // - Luma residual runs at 55-75% on flat surfaces (walls, sky, smooth shadows) but drops
-                //   smoothly toward 0-10% on high-contrast edges & micro-textures (stickers, text, hair,
-                //   fabric) so full 12MP sharpness is 100% preserved!
+                // - Luma residual is capped at 34-48% on flat surfaces and uses luminance-relative
+                //   gradient protection so dark micro-textures (wood grain, fabric, hair, tiles) retain
+                //   100% of original 12MP sharpness!
                 final float isoT = Math.max(0f, Math.min(1f, (iso - 250f) / 1350f));
                 final float chromaMix = 0.70f + 0.15f * isoT; // 70% -> 85%
-                final float lumaMixMax = 0.55f + 0.20f * isoT; // 55% -> 75% on flat areas
+                final float lumaMixMax = 0.34f + 0.14f * isoT; // 34% -> 48% on truly flat areas
 
                 int[] prevRow = new int[W];
                 int[] currRow = new int[W];
@@ -574,17 +574,20 @@ public final class NpuRestorationEngine {
                         int gX = Math.abs(((pR >> 8) & 0xFF) - ((pL >> 8) & 0xFF));
                         int gY = Math.abs(((pD >> 8) & 0xFF) - ((pU >> 8) & 0xFF));
                         int edge = Math.max(gX, gY);
-                        // Also guard against large luma suppression (where LR NAFNet flattened micro-texture)
+                        // Luminance-relative 4-neighbor gradient so dark micro-textures are protected
+                        // just as strictly as bright edges (small pixel delta in dark areas = high contrast!)
+                        int lumG = (g0 < 16) ? 16 : g0;
+                        float relEdge = (edge * 128.0f) / lumG;
                         float absDy = Math.abs(dY);
-                        float edgeScore = edge + absDy * 1.5f;
-                        // edgeScore <= 10 -> flat (1.0x lumaMixMax); edgeScore >= 34 -> sharp detail (0.08x)
+                        float edgeScore = relEdge + absDy * 1.8f;
+                        // edgeScore <= 7 -> flat (1.0x lumaMixMax); edgeScore >= 20 -> sharp detail (0.04x)
                         float flatFactor;
-                        if (edgeScore <= 10f) {
+                        if (edgeScore <= 7f) {
                             flatFactor = 1.0f;
-                        } else if (edgeScore >= 34f) {
-                            flatFactor = 0.08f;
+                        } else if (edgeScore >= 20f) {
+                            flatFactor = 0.04f;
                         } else {
-                            flatFactor = 1.0f - 0.92f * ((edgeScore - 10f) / 24f);
+                            flatFactor = 1.0f - 0.96f * ((edgeScore - 7f) / 13f);
                         }
                         float lumaMix = lumaMixMax * flatFactor;
 
