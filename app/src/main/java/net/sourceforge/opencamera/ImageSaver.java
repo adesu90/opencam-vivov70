@@ -962,10 +962,9 @@ public class ImageSaver extends Thread {
                                     outputBitmap = mutableCopy;
                                 }
                             }
-                            if (totalCropFactor >= 4.0f) {
-                                net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.enhanceHighZoomInPlace(
-                                        appContext, outputBitmap, totalCropFactor);
-                            }
+                            // Real-ESRGAN-x4plus (FLOAT32, 12 tiles) disabled: NNAPI falls back to CPU on Vivo V70
+                            // and takes 3-5+ minutes (hitting Short Foreground Service timeout on 20x zoom).
+                            // 4x EWA SR ROI + Vulkan RL + Lanczos-3 already delivers crisp ~5s 20x zoom photos!
                             // On-demand Qualcomm AI Hub NAFNet-DeNoise (night ISO >= 800) & NAFNet-DeBlur (zoom >= 6x or slow shutter >= 1/30s)
                             net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.denoiseNightIfNeeded(
                                     appContext, outputBitmap, meta.iso);
