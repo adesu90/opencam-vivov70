@@ -18,8 +18,13 @@ import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+
+import ai.onnxruntime.OnnxJavaType;
+import ai.onnxruntime.OnnxTensor;
+import ai.onnxruntime.OrtSession;
 
 /**
  * Qualcomm Hexagon NPU Real-Time Video Object-Tracking Auto Focus Engine.
@@ -30,8 +35,12 @@ import java.util.Map;
  */
 public final class NpuVideoObjectTracker {
     private static final String TAG = "NpuVideoTracker";
+    private static final String MODEL_QNN_DIR = "models/yolox_qnn";
     private static final String MODEL_ASSET = "models/yolox_w8a8.tflite";
     private static final float MIN_CONF = 0.35f;
+    private static final float QNN_BOX_SCALE = 4.4156622886657715f;
+    private static final int QNN_BOX_ZP = 51;
+    private static final float QNN_SCORE_SCALE = 0.0038128546439111233f;
 
     private static final String[] COCO_LABELS = {
             "Person", "Bicycle", "Car", "Motorcycle", "Airplane", "Bus", "Train", "Truck", "Boat", "Traffic Light",
@@ -74,6 +83,11 @@ public final class NpuVideoObjectTracker {
     }
 
     private static final Object LOCK = new Object();
+    private static HexagonQnnRunner.QnnSession qnnSession = null;
+    private static byte[] reusableQnnInArr = null;
+    private static byte[] reusableQnnBoxes = null;
+    private static byte[] reusableQnnScores = null;
+    private static byte[] reusableQnnClasses = null;
     private static Interpreter interp = null;
     private static Delegate delegate = null;
     private static String delegateName = "NONE";
@@ -100,6 +114,13 @@ public final class NpuVideoObjectTracker {
     private static void ensureInitialized(Context context) {
         if (initAttempted) return;
         initAttempted = true;
+        // 1. Prefer native Qualcomm Hexagon HTP (NPU) via ONNX Runtime QNN EP
+        qnnSession = HexagonQnnRunner.openAssetDir(context, MODEL_QNN_DIR, "yolox");
+        if (qnnSession != null) {
+            delegateName = qnnSession.providerName;
+            return;
+        }
+        // 2. Fallback to TFLite if QNN HTP is unavailable
         MappedByteBuffer buf = loadModelFile(context.getApplicationContext());
         if (buf == null) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -159,6 +180,9 @@ public final class NpuVideoObjectTracker {
         }
         synchronized (LOCK) {
             ensureInitialized(context);
+            if (qnnSession != null) {
+                return detectQnn(previewBitmap, preferX, preferY, preferClassId);
+            }
             if (interp == null) return null;
 
             Bitmap scaled = null;
@@ -329,6 +353,119 @@ public final class NpuVideoObjectTracker {
             } finally {
                 if (scaled != null && scaled != previewBitmap) scaled.recycle();
             }
+        }
+    }
+
+    /** Native Qualcomm Hexagon HTP (NPU) YOLOX inference (w8a8 UINT8 NCHW [1,3,640,640]). */
+    private static TrackedObject detectQnn(Bitmap previewBitmap,
+                                           float preferX, float preferY, int preferClassId) {
+        Bitmap scaled = null;
+        try {
+            final long t0 = System.nanoTime();
+            final int inH = (int) qnnSession.inputShape[2]; // 640
+            final int inW = (int) qnnSession.inputShape[3]; // 640
+            final int nPx = inW * inH;
+
+            scaled = (previewBitmap.getWidth() == inW && previewBitmap.getHeight() == inH)
+                    ? previewBitmap
+                    : Bitmap.createScaledBitmap(previewBitmap, inW, inH, false);
+            if (reusablePx == null || reusablePx.length != nPx) reusablePx = new int[nPx];
+            scaled.getPixels(reusablePx, 0, inW, 0, 0, inW, inH);
+
+            final int inBytes = 3 * nPx;
+            if (reusableQnnInArr == null || reusableQnnInArr.length != inBytes) {
+                reusableQnnInArr = new byte[inBytes];
+            }
+            if (reusableInBuf == null || reusableInBuf.capacity() != inBytes) {
+                reusableInBuf = ByteBuffer.allocateDirect(inBytes);
+            }
+            final int gOff = nPx, bOff = 2 * nPx;
+            for (int i = 0; i < nPx; i++) {
+                int p = reusablePx[i];
+                reusableQnnInArr[i]        = (byte) ((p >> 16) & 0xFF);
+                reusableQnnInArr[gOff + i] = (byte) ((p >> 8) & 0xFF);
+                reusableQnnInArr[bOff + i] = (byte) (p & 0xFF);
+            }
+            reusableInBuf.rewind();
+            reusableInBuf.put(reusableQnnInArr);
+            reusableInBuf.rewind();
+
+            final int numDet = (int) qnnSession.outputShapes[1][1]; // 8400
+            if (reusableQnnBoxes == null || reusableQnnBoxes.length != numDet * 4) {
+                reusableQnnBoxes = new byte[numDet * 4];
+                reusableQnnScores = new byte[numDet];
+                reusableQnnClasses = new byte[numDet];
+            }
+
+            try (OnnxTensor inTensor = OnnxTensor.createTensor(
+                         qnnSession.env, reusableInBuf, new long[]{1, 3, inH, inW}, OnnxJavaType.UINT8);
+                 OrtSession.Result res = qnnSession.session.run(
+                         Collections.singletonMap(qnnSession.inputName, inTensor))) {
+                ByteBuffer bBox = ((OnnxTensor) res.get(0)).getByteBuffer();
+                ByteBuffer bSc  = ((OnnxTensor) res.get(1)).getByteBuffer();
+                ByteBuffer bCls = ((OnnxTensor) res.get(2)).getByteBuffer();
+                bBox.rewind(); bBox.get(reusableQnnBoxes);
+                bSc.rewind();  bSc.get(reusableQnnScores);
+                bCls.rewind(); bCls.get(reusableQnnClasses);
+            }
+
+            final float invW = 1.0f / inW;
+            final float invH = 1.0f / inH;
+            final boolean hasPrefer = (preferX >= 0f && preferY >= 0f);
+            float bestRank = -1f;
+            float bestL = 0, bestT = 0, bestR = 0, bestB = 0, bestScore = 0;
+            int bestCls = -1;
+
+            for (int i = 0; i < numDet; i++) {
+                float sc = (reusableQnnScores[i] & 0xFF) * QNN_SCORE_SCALE;
+                if (sc < MIN_CONF) continue;
+                int cls = reusableQnnClasses[i] & 0xFF;
+                if (cls < 0 || cls >= COCO_LABELS.length) continue;
+
+                int off = i * 4;
+                float x1 = ((reusableQnnBoxes[off] & 0xFF) - QNN_BOX_ZP) * QNN_BOX_SCALE * invW;
+                float y1 = ((reusableQnnBoxes[off + 1] & 0xFF) - QNN_BOX_ZP) * QNN_BOX_SCALE * invH;
+                float x2 = ((reusableQnnBoxes[off + 2] & 0xFF) - QNN_BOX_ZP) * QNN_BOX_SCALE * invW;
+                float y2 = ((reusableQnnBoxes[off + 3] & 0xFF) - QNN_BOX_ZP) * QNN_BOX_SCALE * invH;
+                if (x2 <= x1 || y2 <= y1) continue;
+                x1 = Math.max(0f, Math.min(1f, x1));
+                y1 = Math.max(0f, Math.min(1f, y1));
+                x2 = Math.max(0f, Math.min(1f, x2));
+                y2 = Math.max(0f, Math.min(1f, y2));
+                float area = (x2 - x1) * (y2 - y1);
+                if (area < 0.0025f || area > 0.92f) continue;
+
+                float cx = 0.5f * (x1 + x2);
+                float cy = 0.5f * (y1 + y2);
+                float rank;
+                if (hasPrefer) {
+                    float dx = cx - preferX, dy = cy - preferY;
+                    float prox = Math.max(0.05f, 1.0f - (float) Math.sqrt(dx * dx + dy * dy) * 2.2f);
+                    float clsStick = (preferClassId >= 0 && cls == preferClassId) ? 1.45f : 1.0f;
+                    rank = sc * prox * clsStick * classPriority(cls);
+                } else {
+                    float dx = cx - 0.5f, dy = cy - 0.5f;
+                    float centerWeight = Math.max(0.25f, 1.0f - (dx * dx + dy * dy) * 1.4f);
+                    float sizeWeight = (float) Math.sqrt(Math.min(0.45f, area));
+                    rank = sc * centerWeight * sizeWeight * classPriority(cls);
+                }
+                if (rank > bestRank) {
+                    bestRank = rank;
+                    bestL = x1; bestT = y1; bestR = x2; bestB = y2;
+                    bestScore = sc;
+                    bestCls = cls;
+                }
+            }
+
+            double ms = (System.nanoTime() - t0) / 1_000_000.0;
+            if (bestCls < 0) return null;
+            return new TrackedObject(bestL, bestT, bestR, bestB, bestScore, bestCls,
+                    COCO_LABELS[bestCls], ms, qnnSession.providerName, System.currentTimeMillis());
+        } catch (Throwable e) {
+            Log.w(TAG, "YOLOX QNN HTP detect failed: " + e.getMessage());
+            return null;
+        } finally {
+            if (scaled != null && scaled != previewBitmap) scaled.recycle();
         }
     }
 }

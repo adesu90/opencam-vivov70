@@ -2,7 +2,7 @@
 
 > **Khusus Vivo V70 5G (`V2538` / `PD2529`)** — Dioptimalkan khusus untuk hardware **Qualcomm Snapdragon 7 Gen 4 (`SM7750`)**, **GPU Adreno (TM) 722**, **Qualcomm Hexagon HTP / NPU (QNN & LiteRT)**, sensor utama **Sony IMX766 (f/1.88 + Hardware OIS)**, dan **OriginOS 6 (Android 16 / API 36)**.
 
-Fork dari [Open Camera OMT](https://github.com/ysdede/opencamera-omt) & [Open Camera](https://opencamera.org.uk/) dengan pipeline **Hybrid CPU + GPU Vulkan 1.1 Compute + AI On-Device** (~10 detik per foto Ultra Detail RAW), profil warna **Vivid** (warna persis Sony α6000 + *shadow-only lift & denoise* + AI netral-warna + YOLOX Subject-Tracking AF), **ZEISS Natural HDR**, dan **Sony α6000 (100% Pure GPU+CPU)**, **Portrait Bokeh 3D** (HDR otomatis nonaktif di mode Portrait), **Android 14+ Ultra HDR Gain Map** (ZEISS), video **2K/4K 60fps bitrate tinggi anti-frame-drop + AAC Stereo 48 kHz 256 kbps** dengan **Cinematic Face-Chasing & YOLOX Object-Tracking AF**, penyimpanan langsung ke **`DCIM/Camera`** (menyatu dengan galeri Vivo), serta dukungan **Open Media Transport (OMT)** streaming.
+Fork dari [Open Camera OMT](https://github.com/ysdede/opencamera-omt) & [Open Camera](https://opencamera.org.uk/) dengan pipeline **Hybrid CPU + GPU Vulkan 1.1 Compute + Native Qualcomm Hexagon HTP (NPU)** (**~6–7 detik** per foto Ultra Detail RAW, **~8.5 detik** Portrait 3D Bokeh, **~9.2 detik** 20× Zoom + AI SR), profil warna **Vivid** (warna persis Sony α6000 + *shadow-only lift & denoise* + AI netral-warna + YOLOX Subject-Tracking AF), **ZEISS Natural HDR**, dan **Sony α6000 (100% Pure GPU+CPU)**, **Portrait Bokeh 3D** (HDR otomatis nonaktif di mode Portrait), **Android 14+ Ultra HDR Gain Map** (ZEISS), video **2K/4K 60fps bitrate tinggi anti-frame-drop + AAC Stereo 48 kHz 256 kbps** dengan **Cinematic Face-Chasing & YOLOX Object-Tracking AF**, penyimpanan langsung ke **`DCIM/Camera`** (menyatu dengan galeri Vivo), serta dukungan **Open Media Transport (OMT)** streaming.
 
 ---
 
@@ -30,35 +30,36 @@ Fork dari [Open Camera OMT](https://github.com/ysdede/opencamera-omt) & [Open Ca
 ## Fitur Utama
 
 ### 1. Ultra Detail v3 — Hybrid CPU + GPU Vulkan Mirrorless Engine (`libultraraw.so`)
-- **Kecepatan ~10 detik/foto**: merge multi-frame berjalan penuh di **Vulkan GPU (Adreno 722)** (`sr2x_ewa.comp`) dengan *single-channel clipping takeover*.
+- **Kecepatan ~6–7 detik/foto & anti-panas**: seluruh tahap berat (*merge* `sr2x_ewa.comp`, Radial RL `rl_deconv.comp`, Vivid Tone-Map + Shadow Lift `tone_map.comp`, dan 2-skala Shadow Denoise `shadow_denoise.comp` + `shadow_denoise_coarse.comp`) berjalan penuh di **Vulkan GPU (Adreno 722)** dengan worker thread dibatasi 4 core (`THREAD_PRIORITY_DEFAULT`) agar tetap dingin.
 - **Adaptive Multi-Frame ZSL Dual-Exposure RAW Burst**:
-  - **8 frame** di siang hari / zoom normal (`ISO < 400`, `< 10x`), **10 frame** di malam hari (`ISO >= 400`), dan **12 frame** *lucky-frame* pada telephoto jauh (`>= 10x`).
+  - **8 frame** di siang hari / zoom normal (`ISO < 400`, `< 10x`), **10 frame** di malam hari (`ISO >= 400`), dan **12 frame** *lucky-frame* pada telephoto jauh (`>= 10x`), dengan pengaman shutter OIS (`1/25s` pada `ISO >= 1000`, `1/30s` pada `ISO >= 500`).
   - Pengaman *long exposure* otomatis (`≥ 4s` mengambil 1 frame RAW utuh; `1s–3,9s` mengambil 3 frame).
   - **Mode Portrait (depan & belakang)**: seluruh HDR & Ultra HDR Gain Map dinonaktifkan total agar tidak menyilaukan; kamera depan tetap menjalankan 5-frame `0 EV` MFNR bersih.
-- **Shadow-Only Lift & Denoise untuk Profil `Vivid` (Linear RAW 16-bit)**:
-  - Mengangkat **hanya area gelap** (`+0.65 EV`, *grey-closing guard* menjaga kabel/ranting tipis terhadap langit tetap gelap tajam) + *5×5 edge-preserving bilateral luma denoise* & *1/4-grid luma-guided chroma denoise* khusus bayangan (`lum < 0.28`).
+- **Shadow-Only Lift & 2-Scale High-ISO Denoise untuk Profil `Vivid` (Vulkan GPU Linear RAW)**:
+  - Mengangkat **hanya area gelap** (`+0.65 EV`, *grey-closing guard* menjaga kabel/ranting tipis terhadap langit tetap gelap tajam) + 2-skala shadow denoise (*coarse 1/2-res 7×7* untuk high-ISO + *5×5 edge-preserving bilateral luma* & *1/4-grid luma-guided chroma*) khusus bayangan (`lum < 0.28`).
   - Area terang dan langit (`lum >= 0.28`) **0% disentuh** (identik persis Sony Standard).
 - **Radial Lateral CA + Backlit LoCA Defringe** + **7-iterasi Radial Damped Richardson-Lucy** di Vulkan GPU.
 
-### 2. AI On-Device (LiteRT + Qualcomm QNN HTP)
+### 2. AI On-Device — Native Qualcomm Hexagon HTP (`QNN_HTP`) + LiteRT
 Dokumentasi teknis lengkap tersedia di [docs/ultra-detail-npu-features.md](docs/ultra-detail-npu-features.md).
 
-- **Model berat yang tidak berdampak nyata dihapus** (`SegFormer`, `ConvNeXt`, `FCN-ResNet50` dihapus dari pipeline untuk memangkas waktu proses secara drastis).
-- **YOLOX Subject-Tracking AF (`yolox_w8a8.tflite`)**: aktif di **Video** (`~5.5 Hz`) dan di **preview Foto/Portrait profil `Vivid`** (`~3.8 Hz`) untuk mengunci fokus otomatis ke kepala/subjek utama; otomatis berhenti saat *Tap-to-Focus* atau *Manual Focus*.
-- **Portrait Bokeh 3D**: blur lensa melingkar (*24-tap Vogel disc*) bertingkat sesuai jarak 3D `Depth-Anything-V2` + proteksi tepi rambut `selfie_multiclass` (tab **PORTRAIT** khusus sebelum PHOTO).
+- **100% Native Hexagon HTP (Zero CPU Fallback)** melalui [HexagonQnnRunner.java](app/src/main/java/net/sourceforge/opencamera/ultraraw/HexagonQnnRunner.java) + **ONNX Runtime QNN 1.29.0** (`libQnnHtp.so` + `ADSP_LIBRARY_PATH` + `session.disable_cpu_ep_fallback = 1`) dengan **persistent HTP graph context cache** (`files/qnn_cache/*_htp_ctx.onnx`), sehingga model tidak pernah di-compile ulang tiap jepretan (init dari cache hanya `128–243 ms`).
+- **YOLOX Subject-Tracking AF (`yolox_qnn/`)**: berjalan native di **Hexagon HTP** (`init=243ms` dari cache), aktif di **Video** (`~5.5 Hz`) dan di **preview Foto/Portrait profil `Vivid`** (`~1.3 Hz`, otomatis jeda saat saving / *Tap-to-Focus* / *Manual Focus*).
+- **Real-ESRGAN-x4plus 20× Zoom SR (`real_esrgan_qnn/`)**: berjalan native di **Hexagon HTP** (`init=128ms`, 30 tile `576×688` dengan 8px overlap anti-seam = **`2.05s`**) + *edge-protected subtle blend* (`8–20%`) agar noise berkurang tanpa halusinasi huruf/teks.
+- **Portrait Bokeh 3D (`midas_qnn/`)**: peta kedalaman 3D **MiDaS-V2 (`w8a8`)** di **Hexagon HTP** (inferensi hanya **`11.5 ms`**!) + blur lensa melingkar (*24-tap Vogel disc*) + proteksi tepi rambut `selfie_multiclass`.
 - **Selfie Kamera Depan (`Vivid` & `ZEISS`)**:
   - **5-Frame Smart HDR + Temporal MFNR**: frame utama `+0.6 EV` di sensor + frame `-2 EV` penyelamat highlight monitor/jendela, *tight ghost-rejection*, denoise chroma 1/4-res, *detail-aware unsharp*, dan *strip* gainmap lama dari HAL agar wajah cerah alami di Galeri.
   - **Selfie AI Polish**: `selfie_multiclass_256x256.tflite` + `face_landmark_with_attention.tflite` (*catchlight* mata & *under-eye soft lift*).
 
-| No | Model (`app/src/main/assets/models/`) | Sumber | Ukuran | Status & Fungsi |
+| No | Model (`app/src/main/assets/models/`) | Runtime & Akselerator | Ukuran | Status & Fungsi |
 |---|---|---|---:|---|
-| 1 | `selfie_multiclass_256x256.tflite` | Google MediaPipe | 16.0 MB | **Aktif** — segmentasi 6 kelas wajah/kulit/rambut (*dark-subject lift* netral-warna `Vivid`/`ZEISS`, *skin polish* selfie, guard rambut Portrait) |
-| 2 | `face_landmark_with_attention.tflite` | Google MediaPipe | 2.4 MB | **Aktif (on-demand)** — 478 titik wajah (*catchlight* mata & *under-eye soft lift*) |
-| 3 | `depth_anything_v2_float.tflite` | Qualcomm AI Hub v0.68.0 | 94.3 MB | **Aktif (Portrait only)** — peta kedalaman 3D (`518×518`) untuk **Portrait Bokeh 3D** |
-| 4 | `real_esrgan_x4plus_float.tflite` | Qualcomm AI Hub v0.68.0 | 63.9 MB | **Aktif (zoom `>= 4x`)** — 4× Super-Resolution (`128→512`) |
-| 5 | `yolox_w8a8.tflite` | Qualcomm AI Hub v0.68.0 | 9.0 MB | **Aktif** — Deteksi 80 kelas COCO INT8 untuk **Video & Vivid Photo Subject-Tracking AF** |
-| 6 | `nafnet_denoise/*.onnx`* | Qualcomm AI Hub v0.68.0 | 444 MB | **Siap QNN HTP (`DENOISE_ENABLED = false`)** — ONNX Runtime QNN 1.29.0 (`53 ms/tile`, dinonaktifkan demi budget ~10 dtk) |
-| 7 | `nafnet_deblur_w8a8.tflite` | Qualcomm AI Hub v0.68.0 | 69.3 MB | **Nonaktif** — cadangan lokal (terlalu lambat di CPU) |
+| 1 | `yolox_qnn/` (`w8a8` ONNX) | **Hexagon HTP (`QNN_HTP`)** | 34.0 MB | **Aktif** — Deteksi 80 kelas COCO (`init=243ms` cache) untuk **Video & Vivid Photo Subject-Tracking AF** |
+| 2 | `real_esrgan_qnn/` (`w8a8` ONNX) | **Hexagon HTP (`QNN_HTP`)** | 65.0 MB | **Aktif (zoom `>= 4x`)** — 4× Super-Resolution (`init=128ms`, 30 tiles `2.05s`, blend 8–20% anti-halusinasi teks) |
+| 3 | `midas_qnn/` (`w8a8` ONNX) | **Hexagon HTP (`QNN_HTP`)** | 64.0 MB | **Aktif (Portrait only)** — Peta kedalaman 3D `256×256` (**`11.5 ms`** inferensi) untuk **Portrait Bokeh 3D** |
+| 4 | `selfie_multiclass_256x256.tflite` | Google MediaPipe (LiteRT) | 16.0 MB | **Aktif** — segmentasi 6 kelas wajah/kulit/rambut (*dark-subject lift* netral-warna `Vivid`/`ZEISS`, *skin polish* selfie, guard rambut Portrait) |
+| 5 | `face_landmark_with_attention.tflite` | Google MediaPipe (LiteRT) | 2.4 MB | **Aktif (on-demand)** — 478 titik wajah (*catchlight* mata & *under-eye soft lift*) |
+| 6 | `yolox_w8a8.tflite` | LiteRT (fallback cadangan) | 9.0 MB | **Fallback** — hanya dipakai jika QNN HTP tidak tersedia |
+| 7 | `nafnet_denoise/*.onnx`* | **Hexagon HTP (`QNN_HTP`)** | 444 MB | **Siap QNN HTP (`DENOISE_ENABLED = false`)** — `53 ms/tile`, dinonaktifkan demi kecepatan ~6–7 dtk |
 
 > \* File >100 MB (`nafnet_denoise/`) dikecualikan dari Git via `.gitignore` dan dapat diunduh langsung dari repositori publik Qualcomm AI Hub (`v0.68.0`).
 
