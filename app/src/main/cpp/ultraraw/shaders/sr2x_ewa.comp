@@ -258,6 +258,12 @@ void main() {
     }
 
     bool refNearClip = (u.hasHighlightFrames != 0) && (refRawNormMax >= u.clipKnee);
+    // Single-Channel Clipping Takeover (matches the CPU path): a channel clipped in the reference
+    // (bright sky blue, green-clipped white) is handed to the -EV frame so it keeps its colour.
+    vec3 refChanClipW = vec3(0.0);
+    if (u.hasHighlightFrames != 0) {
+        refChanClipW = smoothstep(vec3(min(u.clipKnee, 0.82)), vec3(min(u.clipCeil, 0.94)), refArr);
+    }
     float refAnchorSatScale = (u.hasHighlightFrames != 0)
             ? (1.0 - 0.94 * smoothstep(u.clipKnee, u.clipCeil, refRawNormMax))
             : 1.0;
@@ -403,6 +409,9 @@ void main() {
                     float invSig = isHl ? (invTauSigma2[rgbCh] / af.evScale) : invTauSigma2[rgbCh];
                     float r2 = (diff * diff) * invSig;
                     robustW = (frameBaseW * sampleSatW * hlFrameWeight) / (1.0 + r2 * r2);
+                    if (u.hasHighlightFrames != 0 && refChanClipW[rgbCh] > 0.0) {
+                        robustW *= isHl ? refChanClipW[rgbCh] : (1.0 - refChanClipW[rgbCh]);
+                    }
                 }
                 if (robustW < 0.01) continue;
 

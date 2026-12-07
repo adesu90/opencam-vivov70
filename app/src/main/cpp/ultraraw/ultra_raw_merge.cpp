@@ -1,4 +1,7 @@
 #include "ultra_raw_types.h"
+#include <cstdio>
+#include <chrono>
+#include <android/log.h>
 #include "ultra_raw_vulkan.h"
 
 #include <cmath>
@@ -260,7 +263,8 @@ inline float sampleSamePhaseBicubic(
 //      2+ extra stops of unclipped linear highlight detail!
 // 3. Downsamples each completed 2x strip back to 1x (4096x3072) via separable 8-tap Lanczos2 with
 //    local anti-ringing clamping -> delivers true 3-channel RGB per pixel free of Bayer demosaic blur!
-void mergeMultiFrameSuperResRgb(
+static void mergeMultiFrameSuperResRgbImpl(
+        bool allowGpu,
         const std::vector<std::vector<uint16_t>>& frames,
         int refIndex,
         const std::vector<bool>& frameAccepted,
@@ -317,6 +321,7 @@ void mergeMultiFrameSuperResRgb(
     std::vector<GpuAltFrameDesc> altFrames;
     altFrames.reserve(numFrames);
     bool hasHighlightFrames = false;
+    bool hasBrightFrames = false;
     for (int f = 0; f < numFrames; ++f) {
         if (f == refIndex || !frameAccepted[f]) continue;
         float ev = (frameEvScales && f < static_cast<int>(frameEvScales->size()))
@@ -326,6 +331,7 @@ void mergeMultiFrameSuperResRgb(
         float gw = 1.0f / (1.0f + 3.0f * gyro * gyro);
         bool isHl = (ev >= 1.35f);
         if (isHl) hasHighlightFrames = true;
+        if (ev <= 0.85f) hasBrightFrames = true;
         altFrames.push_back({f, ev, gw, isHl});
     }
     const int numAlt = static_cast<int>(altFrames.size());
@@ -373,10 +379,10 @@ void mergeMultiFrameSuperResRgb(
     // Automatically falls through to CPU below if Vulkan is unavailable or encounters any error.
     const int srScale = (cfg.zoomSrScale == 4 && W >= 16 && H >= 16) ? 4
                       : ((cfg.zoomSrScale == 2 && W >= 8 && H >= 8) ? 2 : 1);
-    if (cfg.use2xAnisotropicSr
+    if (allowGpu && cfg.use2xAnisotropicSr
             && srScale == 1
-            && !cfg.naturalHdr // Natural HDR uses +EV shadow frames: handle on CPU (GPU shader fusion
-                                // only models 0EV + -EV highlight frames, not brighter +EV frames)
+            && !hasBrightFrames // the GPU shader models 0EV + -EV highlight frames only; a burst
+                                // with +EV shadow frames is fused on the CPU
             && tryGpuMergeMultiFrameSuperResRgb(
                     frames, refIndex, refRgb, altFrames, hasHighlightFrames,
                     motionFields, meta, cfg, invRange, wb, lanczosK, outRgbLinear)) {
@@ -899,6 +905,59 @@ void mergeAlignedBayerFrames(
             }
         }
     });
+}
+
+
+static void dbgWriteHalf(const std::vector<float>& rgb, int W, int H, const std::string& path) {
+    const int hw = W / 2, hh = H / 2;
+    std::vector<float> half(static_cast<size_t>(hw) * hh * 3);
+    for (int y = 0; y < hh; ++y)
+        for (int x = 0; x < hw; ++x)
+            for (int c = 0; c < 3; ++c) {
+                const size_t a = (static_cast<size_t>(2 * y) * W + 2 * x) * 3 + c;
+                const size_t b = a + static_cast<size_t>(W) * 3;
+                half[(static_cast<size_t>(y) * hw + x) * 3 + c] = 0.25f * (rgb[a] + rgb[a + 3] + rgb[b] + rgb[b + 3]);
+            }
+    if (FILE* f = std::fopen(path.c_str(), "wb")) {
+        const int32_t hdr[2] = {hw, hh};
+        std::fwrite(hdr, sizeof(hdr), 1, f);
+        std::fwrite(half.data(), sizeof(float), half.size(), f);
+        std::fclose(f);
+    }
+}
+
+void mergeMultiFrameSuperResRgb(
+        const std::vector<std::vector<uint16_t>>& frames,
+        int refIndex,
+        const std::vector<bool>& frameAccepted,
+        const std::vector<MotionField>& motionFields,
+        const UltraRawMetadata& meta,
+        const PipelineConfig& cfg,
+        std::vector<float>& outRgbLinear,
+        const std::vector<float>* frameEvScales,
+        const std::vector<float>* frameGyroMotion,
+        bool* outUsedGpu) {
+    bool usedGpu = false;
+    const auto t0 = std::chrono::steady_clock::now();
+    mergeMultiFrameSuperResRgbImpl(true, frames, refIndex, frameAccepted, motionFields, meta, cfg,
+            outRgbLinear, frameEvScales, frameGyroMotion, &usedGpu);
+    if (outUsedGpu) *outUsedGpu = usedGpu;
+    __android_log_print(ANDROID_LOG_INFO, "UltraRawNative", "MERGE_ONLY %s %.1fms", usedGpu ? "GPU" : "CPU",
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    // Debug A/B (files/debug_merge_ab + rear dumps): also fuse the same burst on the CPU, write both
+    bool abFlag = false;
+    if (usedGpu && g_debugCapture && !g_debugDir.empty()) {
+        if (FILE* ff = std::fopen((g_debugDir + "/debug_merge_ab").c_str(), "rb")) { abFlag = true; std::fclose(ff); }
+    }
+    if (abFlag) {
+        std::vector<float> cpuOut;
+        mergeMultiFrameSuperResRgbImpl(false, frames, refIndex, frameAccepted, motionFields, meta, cfg,
+                cpuOut, frameEvScales, frameGyroMotion, nullptr);
+        if (cpuOut.size() == outRgbLinear.size()) {
+            dbgWriteHalf(outRgbLinear, meta.width, meta.height, g_debugDir + "/rear_merge_gpu_half.f32");
+            dbgWriteHalf(cpuOut, meta.width, meta.height, g_debugDir + "/rear_merge_cpu_half.f32");
+        }
+    }
 }
 
 } // namespace ultraraw

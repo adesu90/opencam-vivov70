@@ -364,6 +364,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {        long debug_time = 0;
+        net.sourceforge.opencamera.ultraraw.NpuBenchmark.runIfFlagged(getApplicationContext());
         if (MyDebug.LOG) {
             Log.d(TAG, "onCreate: " + this);
             debug_time = System.currentTimeMillis();

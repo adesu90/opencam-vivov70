@@ -120,7 +120,12 @@ public final class NpuRestorationEngine {
      * On-demand NAFNet-DeBlur (Qualcomm AI Hub w8a8) for high zoom (>= 6x) or slow shutter (>= 1/30s).
      */
     public static boolean deblurIfNeeded(Context context, Bitmap bitmap, float totalCropFactor, long exposureTimeNs) {
-        boolean trigger = (totalCropFactor >= 6.0f) || (exposureTimeNs >= 33_000_000L);
+        // Disabled: on this device the model runs on the CPU (~38 s for one photo) and it works on a
+        // 1920x720 rescale of the frame (wrong aspect) that is upscaled back, which loses detail.
+        // Shake blur is already handled by the multi-frame merge (blurry frames are rejected).
+        // Re-enable only with full-resolution tiles on a real NPU path.
+        final boolean deblurEnabled = false;
+        boolean trigger = deblurEnabled && ((totalCropFactor >= 6.0f) || (exposureTimeNs >= 33_000_000L));
         if (!trigger || context == null || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()) {
             return false;
         }

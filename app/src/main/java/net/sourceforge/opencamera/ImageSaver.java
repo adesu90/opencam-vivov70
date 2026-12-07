@@ -983,9 +983,14 @@ public class ImageSaver extends Thread {
                             java.util.concurrent.Future<net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.SceneContext> fClass =
                                     npuInferPool.submit(() -> net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.classifyScene(appContext, npuBmp));
 
-                            // Run Depth-Anything-V2 on current thread concurrently with the 3 pool tasks
-                            net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.DepthResult depthRes =
-                                    net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.estimateDepth(appContext, npuBmp);
+                            // Depth-Anything-V2 (~3.5 s, runs on the CPU: NNAPI does not take these float
+                            // models on this device) only when 3D Portrait Bokeh needs it; for normal
+                            // photos its only use was a +2.5% foreground brightness nudge.
+                            final boolean portraitBokehOn = android.preference.PreferenceManager.getDefaultSharedPreferences(appContext)
+                                    .getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
+                            net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.DepthResult depthRes = portraitBokehOn
+                                    ? net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.estimateDepth(appContext, npuBmp)
+                                    : null;
 
                             net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks npuPersonMasks = null;
                             net.sourceforge.opencamera.ultraraw.NpuSceneMasker.SceneMasks sceneMasks = null;
@@ -996,7 +1001,9 @@ public class ImageSaver extends Thread {
 
                             // On-demand heavy models: FCN-ResNet50 (126MB) ONLY if ConvNeXt detects an animal,
                             // and 478-pt Face Landmarker ONLY if Selfie Multiclass detects skin/face!
-                            if (sceneMasks != null && sceneCtx != null && sceneCtx.animalScore >= 0.05f) {
+                            // FCN-ResNet50 costs ~8.7 s on the CPU: only when ConvNeXt is fairly sure there is
+                            // an animal (false positives on plain scenes sit at 0.06-0.17)
+                            if (sceneMasks != null && sceneCtx != null && sceneCtx.animalScore >= 0.35f) {
                                 sceneMasks = net.sourceforge.opencamera.ultraraw.NpuSceneMasker.populateAnimalMask(
                                         appContext, npuBmp, sceneMasks);
                             }
@@ -1050,8 +1057,6 @@ public class ImageSaver extends Thread {
                             double intelApplyMs = (System.nanoTime() - tIntelApply) / 1_000_000.0;
 
                             // Optional 3D Portrait Bokeh (Depth-Anything-V2 + Selfie Multiclass hair protection)
-                            boolean portraitBokehOn = android.preference.PreferenceManager.getDefaultSharedPreferences(appContext)
-                                    .getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
                             boolean appliedBokeh = false;
                             if (portraitBokehOn && depthRes != null) {
                                 long tBk = System.nanoTime();
