@@ -1914,6 +1914,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
         jint depthW,
         jint depthH,
         jbyteArray subjectMaskArr,
+        jbyteArray hairMaskArr,
         jint maskW,
         jint maskH,
         jfloat bokehStrength) {
@@ -1936,7 +1937,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
     std::vector<float> depthF(D);
     for (size_t i = 0; i < D; ++i) depthF[i] = static_cast<float>(rawDepth[i]) * (1.0f / 255.0f);
 
-    std::vector<float> subjF, subjFocus;
+    std::vector<float> subjF, subjFocus, hairZone, strandZone;
     bool hasSubj = false;
     if (subjectMaskArr != nullptr && maskW > 1 && maskH > 1) {
         const size_t M = static_cast<size_t>(maskW) * maskH;
@@ -1950,25 +1951,72 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
                 sSum += subjF[i];
             }
             hasSubj = (sSum / static_cast<double>(M)) >= 0.015;
-            if (hasSubj) {
-                // Hair guard: grow the person mask by one cell (~16 px at 12 MP) so wispy hair at the
-                // mask edge, where the 256x256 segmentation is unsure, stays sharp.
-                std::vector<float> grown(M);
+            if (hasSubj && hairMaskArr != nullptr
+                    && static_cast<size_t>(env->GetArrayLength(hairMaskArr)) >= M) {
+                // Hair guard: grow ONLY the hair class by one cell (~12-16 px) so wispy strands at the
+                // edge of the 256x256 segmentation stay sharp. Skin/clothes keep the tight mask, so
+                // background next to a cheek or shoulder (chair mesh, wall) is not protected.
+                std::vector<uint8_t> rawHair(M);
+                env->GetByteArrayRegion(hairMaskArr, 0, static_cast<jsize>(M), reinterpret_cast<jbyte*>(rawHair.data()));
+                std::vector<float> prot(subjF);
                 for (int y = 0; y < maskH; ++y) {
                     for (int x = 0; x < maskW; ++x) {
-                        float v = 0.0f;
+                        float h = 0.0f;
                         for (int dy = -1; dy <= 1; ++dy) {
                             const int sy = std::max(0, std::min(maskH - 1, y + dy));
                             for (int dx = -1; dx <= 1; ++dx) {
                                 const int sx = std::max(0, std::min(maskW - 1, x + dx));
-                                v = std::max(v, subjF[static_cast<size_t>(sy) * maskW + sx]);
+                                h = std::max(h, rawHair[static_cast<size_t>(sy) * maskW + sx] * (1.0f / 255.0f));
                             }
                         }
-                        grown[static_cast<size_t>(y) * maskW + x] = v;
+                        float& pv = prot[static_cast<size_t>(y) * maskW + x];
+                        pv = std::max(pv, h);
                     }
                 }
-                subjFocus = subjF;   // focal plane uses the original (un-grown) mask
-                subjF.swap(grown);
+                subjFocus = subjF;   // focal plane uses the original person mask
+                subjF.swap(prot);
+                // Flyaway zone: hair grown by 3 cells (~40 px). Single strands sticking out over the
+                // background are far thinner than a mask cell; inside this zone they are found by
+                // their local contrast instead (see the strand guard after the CoC refinement).
+                // Wide zone (~24 cells, ~290 px) for the full-resolution flyaway strand guard:
+                // separable max dilation of the hair class.
+                {
+                    const int R = 24;
+                    std::vector<float> tmp(M), hz(M);
+                    for (size_t i = 0; i < M; ++i) hz[i] = rawHair[i] > 100 ? 1.0f : 0.0f;
+                    for (int y = 0; y < maskH; ++y)
+                        for (int x = 0; x < maskW; ++x) {
+                            float v = 0.0f;
+                            for (int dx = std::max(0, x - R); dx <= std::min(maskW - 1, x + R) && v < 1.0f; ++dx)
+                                v = std::max(v, hz[static_cast<size_t>(y) * maskW + dx]);
+                            tmp[static_cast<size_t>(y) * maskW + x] = v;
+                        }
+                    strandZone.assign(M, 0.0f);
+                    for (int y = 0; y < maskH; ++y)
+                        for (int x = 0; x < maskW; ++x) {
+                            float v = 0.0f;
+                            for (int dy = std::max(0, y - R); dy <= std::min(maskH - 1, y + R) && v < 1.0f; ++dy)
+                                v = std::max(v, tmp[static_cast<size_t>(dy) * maskW + x]);
+                            strandZone[static_cast<size_t>(y) * maskW + x] = v;
+                        }
+                }
+                hairZone.assign(M, 0.0f);
+                for (int y = 0; y < maskH; ++y) {
+                    for (int x = 0; x < maskW; ++x) {
+                        float h = 0.0f;
+                        for (int dy = -3; dy <= 3; ++dy) {
+                            const int sy = std::max(0, std::min(maskH - 1, y + dy));
+                            for (int dx = -3; dx <= 3; ++dx) {
+                                const int sx = std::max(0, std::min(maskW - 1, x + dx));
+                                h = std::max(h, rawHair[static_cast<size_t>(sy) * maskW + sx] * (1.0f / 255.0f));
+                            }
+                        }
+                        {
+                            const float t = std::max(0.0f, std::min(1.0f, (h - 0.25f) / 0.35f));
+                            hairZone[static_cast<size_t>(y) * maskW + x] = t * t * (3.0f - 2.0f * t);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1986,7 +2034,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
             const int my = std::min(maskH - 1, (y * maskH) / depthH);
             for (int x = 0; x < depthW; ++x) {
                 const int mx = std::min(maskW - 1, (x * maskW) / depthW);
-                const float sp = subjFocus[static_cast<size_t>(my) * maskW + mx];
+                const float sp = (subjFocus.empty() ? subjF : subjFocus)[static_cast<size_t>(my) * maskW + mx];
                 if (sp > 0.35f) {
                     const float dv = depthF[static_cast<size_t>(y) * depthW + x];
                     focusSum += static_cast<double>(dv) * sp;
@@ -2079,9 +2127,15 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
                 float bgCoc = smoothstep(0.07f, 0.56f, focusDepth - dv);
                 float fgCoc = 0.55f * smoothstep(0.18f, 0.52f, dv - focusDepth);
                 float coc = std::max(bgCoc, fgCoc);
-                // Hair & subject protection: keep sharp subject 100% crisp
                 if (hasSubj) {
-                    coc *= (1.0f - smoothstep(0.12f, 0.50f, sp));
+                    // Anything outside the person that is not in front of them gets at least a
+                    // moderate blur: the 256 px depth map often rates the chair/wall right beside
+                    // the head as "same depth", which left a sharp band of background around the face.
+                    if (dv <= focusDepth + 0.10f) {
+                        coc = std::max(coc, 0.60f);
+                    }
+                    // Hair & subject protection
+                    coc *= (1.0f - smoothstep(0.30f, 0.70f, sp));
                 }
                 cocMap[hRow + x] = coc;
             }
@@ -2123,6 +2177,35 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
             }
         });
         cocMap.swap(cocRefined);
+    }
+
+    // 2c. Flyaway hair strand guard: near the hair, keep pixels with fine high-contrast line detail
+    // sharp (thin strands over a plain wall); the plain wall around them still gets the blur.
+    if (!hairZone.empty()) {
+        std::vector<float> cocG(cocMap);
+        ultraraw::parallelFor(0, hh, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const int my = std::min(maskH - 1, (y * maskH) / hh);
+                const size_t row = static_cast<size_t>(y) * hw;
+                for (int x = 0; x < hw; ++x) {
+                    const float c0 = cocMap[row + x];
+                    if (c0 < 0.02f) continue;
+                    const int mx = std::min(maskW - 1, (x * maskW) / hw);
+                    const float zone = hairZone[static_cast<size_t>(my) * maskW + mx];
+                    if (zone < 0.02f) continue;
+                    float sum = 0.0f;
+                    for (int dy = -2; dy <= 2; ++dy) {
+                        const size_t sRow = static_cast<size_t>(std::max(0, std::min(hh - 1, y + dy))) * hw;
+                        for (int dx = -2; dx <= 2; ++dx) {
+                            sum += guideP[sRow + std::max(0, std::min(hw - 1, x + dx))];
+                        }
+                    }
+                    const float detail = std::fabs(guideP[row + x] - sum * (1.0f / 25.0f));
+                    cocG[row + x] = c0 * (1.0f - zone * smoothstep(0.012f, 0.040f, detail));
+                }
+            }
+        });
+        cocMap.swap(cocG);
     }
 
     // 3. 24-tap Vogel Golden-Angle Circular Optical Disc Bokeh with foreground occlusion guard & specular bloom
@@ -2179,6 +2262,31 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
         }
     });
 
+    // 4a. Full-resolution flyaway strand detector: a pixel clearly darker than its 9x9 surroundings
+    // while those surroundings are bright (strand over a wall/sky). Dark textures like chair mesh and
+    // the dark side of object edges (surround not bright enough) are not matched.
+    std::vector<uint8_t> lum8;
+    std::vector<uint16_t> boxH;
+    const bool strandGuard = !strandZone.empty();
+    if (strandGuard) {
+        lum8.resize(N);
+        boxH.resize(N);
+        ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const size_t row = static_cast<size_t>(y) * width;
+                for (int x = 0; x < width; ++x) {
+                    const uint32_t p = pixels[row + x];
+                    lum8[row + x] = static_cast<uint8_t>((77 * ((p >> 16) & 0xFF) + 150 * ((p >> 8) & 0xFF) + 29 * (p & 0xFF)) >> 8);
+                }
+                for (int x = 0; x < width; ++x) {
+                    int sum = 0;
+                    for (int dx = -4; dx <= 4; ++dx) sum += lum8[row + std::max(0, std::min(width - 1, x + dx))];
+                    boxH[row + x] = static_cast<uint16_t>(sum);
+                }
+            }
+        });
+    }
+
     // 4. Composite full-res sharp foreground with smooth bilinear-upsampled 3D optical bokeh background
     ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
         auto toSrgb8 = [](float v) -> uint32_t {
@@ -2201,7 +2309,28 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
                               + (cocMap[hRow1 + hx0] * (1.0f - htx) + cocMap[hRow1 + hx1] * htx) * hty;
                 if (c < 0.03f) continue;
 
-                const float blend = smoothstep(0.03f, 0.22f, c);
+                float blend = smoothstep(0.03f, 0.22f, c);
+                if (strandGuard) {
+                    const int my = std::min(maskH - 1, (y * maskH) / height);
+                    const int mx = std::min(maskW - 1, (x * maskW) / width);
+                    if (strandZone[static_cast<size_t>(my) * maskW + mx] > 0.5f) {
+                        int sum = 0;
+                        for (int dy = -4; dy <= 4; ++dy)
+                            sum += boxH[static_cast<size_t>(std::max(0, std::min(height - 1, y + dy))) * width + x];
+                        const float mean = static_cast<float>(sum) * (1.0f / 81.0f);
+                        // darkest pixel in 3x3 = 1 px dilation, so a strand stays continuous incl. its soft edge
+                        int lmin = 255;
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            const size_t r = static_cast<size_t>(std::max(0, std::min(height - 1, y + dy))) * width;
+                            for (int dx = -1; dx <= 1; ++dx)
+                                lmin = std::min(lmin, static_cast<int>(lum8[r + std::max(0, std::min(width - 1, x + dx))]));
+                        }
+                        const float darker = mean - static_cast<float>(lmin);
+                        const float g = smoothstep(3.0f, 10.0f, darker) * smoothstep(140.0f, 180.0f, mean);
+                        blend *= (1.0f - g);
+                        if (blend < 0.01f) continue;
+                    }
+                }
                 const float br = (bokehR[hRow0 + hx0] * (1.0f - htx) + bokehR[hRow0 + hx1] * htx) * (1.0f - hty)
                                + (bokehR[hRow1 + hx0] * (1.0f - htx) + bokehR[hRow1 + hx1] * htx) * hty;
                 const float bg = (bokehG[hRow0 + hx0] * (1.0f - htx) + bokehG[hRow0 + hx1] * htx) * (1.0f - hty)
@@ -2317,10 +2446,13 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeDenoiseFrontBur
                 }
             }
 
-            // Robust ghost-rejected temporal accumulation. Alignment is whole-pixel/global only, so a
-            // loose tolerance averaged slightly shifted pores/lashes together (= blur). Tight sigma:
-            // flat regions (noise only) still merge, real texture that doesn't line up is rejected.
-            const float inv2Sig2 = 1.0f / (2.0f * 10.0f * 10.0f);
+            // Ghost-rejected temporal accumulation with PATCH-based weights. Deciding per pixel made
+            // neighbouring pixels on textured areas (pores, cotton) flip between "merged" and
+            // "rejected", which left a mottled, painted look. The weight now comes from the mean
+            // absolute luma difference over a 5x5 patch, so it is spatially coherent: flat/noise areas
+            // merge smoothly, misaligned texture is rejected as a whole. A per-pixel outlier guard
+            // still rejects moving edges.
+            std::vector<uint8_t> dMap(N, 255);
             ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
                 for (int y = yBegin; y < yEnd; ++y) {
                     const int sy = y + bestDy;
@@ -2330,19 +2462,65 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeDenoiseFrontBur
                     for (int x = 0; x < width; ++x) {
                         const int sx = x + bestDx;
                         if (sx < 0 || sx >= width) continue;
-                        const uint32_t bp = basePx[bRow + x];
                         const uint32_t ep = extPx[eRow + sx];
-                        const int br = (bp >> 16) & 0xFF, bg = (bp >> 8) & 0xFF, bb = bp & 0xFF;
-                        const int er = (ep >> 16) & 0xFF, eg = (ep >> 8) & 0xFF, eb = ep & 0xFF;
-                        const int diff = std::max(std::abs(er - br), std::max(std::abs(eg - bg), std::abs(eb - bb)));
-                        if (diff < 28) {
-                            const float w = std::exp(-static_cast<float>(diff * diff) * inv2Sig2);
-                            const size_t idx = bRow + x;
-                            accR[idx] += static_cast<float>(er) * w;
-                            accG[idx] += static_cast<float>(eg) * w;
-                            accB[idx] += static_cast<float>(eb) * w;
-                            accW[idx] += w;
+                        const int el = (77 * ((ep >> 16) & 0xFF) + 150 * ((ep >> 8) & 0xFF) + 29 * (ep & 0xFF)) >> 8;
+                        dMap[bRow + x] = static_cast<uint8_t>(std::abs(static_cast<int>(baseLuma[bRow + x]) - el));
+                    }
+                }
+            });
+            // 5x5 box sum: horizontal then vertical (max 25*255 fits in uint16)
+            std::vector<uint16_t> hSum(N), pSum(N);
+            ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+                for (int y = yBegin; y < yEnd; ++y) {
+                    const size_t row = static_cast<size_t>(y) * width;
+                    for (int x = 0; x < width; ++x) {
+                        int sum = 0;
+                        for (int dx = -2; dx <= 2; ++dx) {
+                            const int nx = std::max(0, std::min(width - 1, x + dx));
+                            sum += dMap[row + nx];
                         }
+                        hSum[row + x] = static_cast<uint16_t>(sum);
+                    }
+                }
+            });
+            ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+                for (int y = yBegin; y < yEnd; ++y) {
+                    for (int x = 0; x < width; ++x) {
+                        int sum = 0;
+                        for (int dy = -2; dy <= 2; ++dy) {
+                            const int ny = std::max(0, std::min(height - 1, y + dy));
+                            sum += hSum[static_cast<size_t>(ny) * width + x];
+                        }
+                        pSum[static_cast<size_t>(y) * width + x] = static_cast<uint16_t>(sum);
+                    }
+                }
+            });
+            // weight(meanDiff): noise floor ~2 levels is free, then Gaussian falloff (sigma 4)
+            float wLut[256];
+            for (int i = 0; i < 256; ++i) {
+                const float md = std::max(0.0f, static_cast<float>(i) * 0.25f - 2.0f);
+                wLut[i] = (md > 10.0f) ? 0.0f : std::exp(-md * md / (2.0f * 4.0f * 4.0f));
+            }
+            ultraraw::parallelFor(0, height, numThreads, [&](int yBegin, int yEnd) {
+                for (int y = yBegin; y < yEnd; ++y) {
+                    const int sy = y + bestDy;
+                    if (sy < 0 || sy >= height) continue;
+                    const size_t bRow = static_cast<size_t>(y) * width;
+                    const size_t eRow = static_cast<size_t>(sy) * width;
+                    for (int x = 0; x < width; ++x) {
+                        const int sx = x + bestDx;
+                        if (sx < 0 || sx >= width) continue;
+                        const size_t idx = bRow + x;
+                        if (dMap[idx] > 40) continue; // moving edge / ghost
+                        // mean diff in quarter levels: pSum/25*4
+                        const int q = std::min(255, (static_cast<int>(pSum[idx]) * 4 + 12) / 25);
+                        const float w = wLut[q];
+                        if (w < 0.01f) continue;
+                        const uint32_t ep = extPx[eRow + sx];
+                        accR[idx] += static_cast<float>((ep >> 16) & 0xFF) * w;
+                        accG[idx] += static_cast<float>((ep >> 8) & 0xFF) * w;
+                        accB[idx] += static_cast<float>(ep & 0xFF) * w;
+                        accW[idx] += w;
                     }
                 }
             });

@@ -283,6 +283,7 @@ public final class UltraRawProcessor {
                 pixels, w, h,
                 depthRes.depthMap, depthRes.width, depthRes.height,
                 personMasks != null ? personMasks.subjectMask : null,
+                personMasks != null ? personMasks.hairMask : null,
                 personMasks != null ? personMasks.width : 0,
                 personMasks != null ? personMasks.height : 0,
                 bokehStrength);
@@ -409,7 +410,7 @@ public final class UltraRawProcessor {
     private static native void nativeApplyPortraitBokeh3D(
             int[] argbPixels, int width, int height,
             byte[] depthMap, int depthW, int depthH,
-            byte[] subjectMask, int maskW, int maskH,
+            byte[] subjectMask, byte[] hairMask, int maskW, int maskH,
             float bokehStrength);
     private static native void nativeDenoiseFrontBurst(
             int[] baseArgb,

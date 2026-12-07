@@ -73,8 +73,8 @@ import org.xmlpull.v1.XmlSerializer;
  */
 public class ImageSaver extends Thread {
     private static final String TAG = "ImageSaver";
-    // Portrait background blur: gentle (max disc radius ~19 px at 12 MP, was ~44 px at 1.0)
-    private static final float PORTRAIT_BOKEH_STRENGTH = 0.55f;
+    // Portrait background blur: gentle (max disc radius ~14 px at 12 MP, was ~44 px at 1.0)
+    private static final float PORTRAIT_BOKEH_STRENGTH = 0.40f;
 
     static final String hdr_suffix = "_HDR";
     static final String nr_suffix = "_NR";
