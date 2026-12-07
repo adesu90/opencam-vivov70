@@ -44,6 +44,11 @@ layout(std140, binding = 0) uniform ToneParams {
     int hReg;
     int offReg;
     float extraShadowEv;
+
+    float highlightWhitePoint;
+    float pad0;
+    float pad1;
+    float pad2;
 } u;
 
 layout(push_constant) uniform StripPC {
@@ -105,7 +110,7 @@ float samplePyrBilinear(int baseOff, int w, int h, float fx, float fy) {
     return mix(mix(p00, p10, tx), mix(p01, p11, tx), ty);
 }
 
-float filmicTonemapWide(float x, float compression) {
+float filmicTonemapWide(float x, float compression, float whitePtIn) {
     if (x <= 0.0) return 0.0;
     float toe = x * (x + 0.010) / (x + 0.024);
     const float a = 2.51;
@@ -114,7 +119,7 @@ float filmicTonemapWide(float x, float compression) {
     const float d = 0.59;
     const float e = 0.14;
     float aces = (toe * (a * toe + b)) / (toe * (c * toe + d) + e);
-    const float whitePt = 3.8;
+    float whitePt = max(2.5, whitePtIn);
     float comp = max(0.35, compression);
     float rawReinhard = (toe * (1.0 + toe / (whitePt * whitePt))) / (1.0 + toe * comp);
     float maxReinhard = (whitePt * (1.0 + 1.0 / whitePt)) / (1.0 + whitePt * comp);
@@ -242,7 +247,7 @@ void main() {
 
     // 3. Wide-latitude luminance-preserving filmic highlight roll-off
     float lumBoosted = max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
-    float mappedLum = filmicTonemapWide(lumBoosted, u.comp);
+    float mappedLum = filmicTonemapWide(lumBoosted, u.comp, u.highlightWhitePoint);
     if (u.colorProfile == COLOR_PROFILE_SONY_STANDARD) {
         float brillMask = smoothstep01(0.16, 0.44, mappedLum)
                         * (1.0 - smoothstep01(0.68, 0.90, mappedLum));

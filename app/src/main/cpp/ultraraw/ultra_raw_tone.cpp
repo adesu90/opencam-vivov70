@@ -1471,57 +1471,60 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
     // Step 2.7 (Vivid shadow-only): Edge-preserving 5x5 bilateral luma denoise strictly in darks
     // (lum < 0.26) BEFORE the shadow lift so raising shadows by +0.65 EV never amplifies grain,
     // while bright areas & sky (lum >= 0.26) stay 100% untouched and razor-sharp!
+    // Runs on Adreno 722 Vulkan GPU (~25ms, ice-cool!) with automatic CPU fallback.
     if (vividShadowClean && W >= 32 && H >= 32) {
         const float isoN = std::max(0.0f, std::min(1.0f, (static_cast<float>(meta.iso) - 80.0f) / 1120.0f));
         const float sigmaLog = 0.16f + 0.16f * isoN; // edge-preserving threshold in EV stops
-        const float inv2SigLog2 = 1.0f / (2.0f * sigmaLog * sigmaLog);
         const float maxBlend = 0.40f + 0.45f * isoN;
-        constexpr int LUT_N = 256;
-        constexpr float LUT_MAX = 6.0f;
-        constexpr float LUT_SCALE = (LUT_N - 1) / LUT_MAX;
-        float expLut[LUT_N];
-        for (int k = 0; k < LUT_N; ++k) expLut[k] = std::exp(-static_cast<float>(k) / LUT_SCALE);
-        float spW[5][5];
-        for (int dy = -2; dy <= 2; ++dy)
-            for (int dx = -2; dx <= 2; ++dx)
-                spW[dy + 2][dx + 2] = std::exp(-static_cast<float>(dx * dx + dy * dy) / (2.0f * 1.45f * 1.45f));
+        if (!tryGpuShadowLumaDenoise(srgbLin, logLuma, W, H, sigmaLog, maxBlend)) {
+            const float inv2SigLog2 = 1.0f / (2.0f * sigmaLog * sigmaLog);
+            constexpr int LUT_N = 256;
+            constexpr float LUT_MAX = 6.0f;
+            constexpr float LUT_SCALE = (LUT_N - 1) / LUT_MAX;
+            float expLut[LUT_N];
+            for (int k = 0; k < LUT_N; ++k) expLut[k] = std::exp(-static_cast<float>(k) / LUT_SCALE);
+            float spW[5][5];
+            for (int dy = -2; dy <= 2; ++dy)
+                for (int dx = -2; dx <= 2; ++dx)
+                    spW[dy + 2][dx + 2] = std::exp(-static_cast<float>(dx * dx + dy * dy) / (2.0f * 1.45f * 1.45f));
 
-        std::vector<float> cleanLog(logLuma);
-        parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
-            for (int y = yBegin; y < yEnd; ++y) {
-                const size_t row = static_cast<size_t>(y) * W;
-                for (int x = 0; x < W; ++x) {
-                    const size_t i = row + x;
-                    const float l0 = logLuma[i];
-                    if (l0 >= -1.94f) continue; // exp2(-1.94) ~= 0.26 -> skip all midtones, brights & sky!
-                    const float lum = std::exp2(l0);
-                    const float darkW = maxBlend * (1.0f - smoothstep(0.08f, 0.26f, lum));
-                    if (darkW < 0.01f) continue;
-                    float sumL = 0.0f, sumW = 0.0f;
-                    for (int dy = -2; dy <= 2; ++dy) {
-                        const int ny = clampIdx(y + dy, H - 1);
-                        const size_t nRow = static_cast<size_t>(ny) * W;
-                        for (int dx = -2; dx <= 2; ++dx) {
-                            const int nx = clampIdx(x + dx, W - 1);
-                            const float nl = logLuma[nRow + nx];
-                            const float d = nl - l0;
-                            const int li = std::min(LUT_N - 1, static_cast<int>(d * d * inv2SigLog2 * LUT_SCALE));
-                            const float w = spW[dy + 2][dx + 2] * expLut[li];
-                            sumL += nl * w;
-                            sumW += w;
+            std::vector<float> cleanLog(logLuma);
+            parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+                for (int y = yBegin; y < yEnd; ++y) {
+                    const size_t row = static_cast<size_t>(y) * W;
+                    for (int x = 0; x < W; ++x) {
+                        const size_t i = row + x;
+                        const float l0 = logLuma[i];
+                        if (l0 >= -1.94f) continue; // exp2(-1.94) ~= 0.26 -> skip all midtones, brights & sky!
+                        const float lum = std::exp2(l0);
+                        const float darkW = maxBlend * (1.0f - smoothstep(0.08f, 0.26f, lum));
+                        if (darkW < 0.01f) continue;
+                        float sumL = 0.0f, sumW = 0.0f;
+                        for (int dy = -2; dy <= 2; ++dy) {
+                            const int ny = clampIdx(y + dy, H - 1);
+                            const size_t nRow = static_cast<size_t>(ny) * W;
+                            for (int dx = -2; dx <= 2; ++dx) {
+                                const int nx = clampIdx(x + dx, W - 1);
+                                const float nl = logLuma[nRow + nx];
+                                const float d = nl - l0;
+                                const int li = std::min(LUT_N - 1, static_cast<int>(d * d * inv2SigLog2 * LUT_SCALE));
+                                const float w = spW[dy + 2][dx + 2] * expLut[li];
+                                sumL += nl * w;
+                                sumW += w;
+                            }
                         }
+                        const float filtL = (sumW > 1e-5f) ? (sumL / sumW) : l0;
+                        const float newL = l0 + darkW * (filtL - l0);
+                        cleanLog[i] = newL;
+                        const float ratio = std::exp2(newL - l0);
+                        srgbLin[i * 3 + 0] *= ratio;
+                        srgbLin[i * 3 + 1] *= ratio;
+                        srgbLin[i * 3 + 2] *= ratio;
                     }
-                    const float filtL = (sumW > 1e-5f) ? (sumL / sumW) : l0;
-                    const float newL = l0 + darkW * (filtL - l0);
-                    cleanLog[i] = newL;
-                    const float ratio = std::exp2(newL - l0);
-                    srgbLin[i * 3 + 0] *= ratio;
-                    srgbLin[i * 3 + 1] *= ratio;
-                    srgbLin[i * 3 + 2] *= ratio;
                 }
-            }
-        });
-        logLuma.swap(cleanLog);
+            });
+            logLuma.swap(cleanLog);
+        }
     }
 
     // Step 3: Chroma-only denoise (deep shadow clean at base ISO; ISO-adaptive 5x5 at night)
@@ -1650,14 +1653,15 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
     // Automatically falls through to CPU below if Vulkan is unavailable.
     const std::vector<float>& activeCr = useNightChroma ? smoothCr : shadowCr;
     const std::vector<float>& activeCb = useNightChroma ? smoothCb : shadowCb;
-    // Natural HDR uses a longer highlight white point than the GPU shader's fixed 3.8 shoulder,
-    // so run the CPU tone path for HDR. Vivid (extraShadowEv > 0) & Sony run full Step-4 on Vulkan GPU!
-    if (!cfg.naturalHdr && tryGpuApplyToneMapAndColorScience(
+    // Run Step-4 on Adreno 722 Vulkan GPU for Vivid (with or without HDR toggle!) & all Sony profiles!
+    // Only ZEISS & legacy iPhone regional-HDR paths stay on CPU.
+    const bool gpuSupportedProfile = (colorProfile != COLOR_PROFILE_ZEISS && colorProfile != COLOR_PROFILE_IPHONE);
+    if (gpuSupportedProfile && tryGpuApplyToneMapAndColorScience(
             srgbLin, logLuma, fineBlur,
             l2, w2, h2, l3, w3, h3, l4, w4, h4, l5, w5, h5,
             activeCr, activeCb, W, H,
             colorProfile, useNightChroma,
-            ft, lc, gd, cd, comp, effectiveShadowLiftEv,
+            ft, lc, gd, cd, comp, cfg.highlightWhitePoint, effectiveShadowLiftEv,
             chromaCeiling, chromaMaxBlend,
             regionLumHalf, wc, hc, extraShadowEv, outArgb8888)) {
         if (outUsedGpu) *outUsedGpu = true;

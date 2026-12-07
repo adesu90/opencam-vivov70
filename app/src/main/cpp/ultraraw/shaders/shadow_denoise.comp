@@ -1,0 +1,85 @@
+#version 450
+
+// Vivid Shadow-Only 5x5 Edge-Preserving Bilateral Luma Denoise on Vulkan 1.1 Compute GPU (Adreno 722):
+// Strictly denoises dark shadow pixels (lum < 0.26, i.e., log2(lum) < -1.94) BEFORE shadow lift
+// so raising shadows never amplifies shot grain, while bright areas & sky (lum >= 0.26) are 0% touched!
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform ShadowDnPC {
+    int W;
+    int H;
+    int stripY0;
+    int stripRows;
+    int haloY0;
+    int haloRows;
+    float inv2SigLog2;
+    float maxBlend;
+} pc;
+
+layout(std430, binding = 0) readonly buffer InLogLumaBuf {
+    float inLogLuma[];
+};
+
+layout(std430, binding = 1) buffer SrgbLinBuf {
+    float srgbLin[];
+};
+
+layout(std430, binding = 2) writeonly buffer OutLogLumaBuf {
+    float outLogLuma[];
+};
+
+float smoothstep01(float edge0, float edge1, float x) {
+    float t = clamp((x - edge0) / max(1e-6, edge1 - edge0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int ly = int(gl_GlobalInvocationID.y);
+    if (x >= pc.W || ly >= pc.stripRows) {
+        return;
+    }
+    int y = pc.stripY0 + ly;
+    int hy = y - pc.haloY0;
+    int haloIdx = hy * pc.W + x;
+    int stripIdx = ly * pc.W + x;
+
+    float l0 = inLogLuma[haloIdx];
+    if (l0 >= -1.94) { // exp2(-1.94) ~= 0.26 -> bright areas & sky 100% untouched!
+        outLogLuma[stripIdx] = l0;
+        return;
+    }
+    float lum = exp2(l0);
+    float darkW = pc.maxBlend * (1.0 - smoothstep01(0.08, 0.26, lum));
+    if (darkW < 0.01) {
+        outLogLuma[stripIdx] = l0;
+        return;
+    }
+
+    const float inv2Sp2 = 1.0 / (2.0 * 1.45 * 1.45);
+    float sumL = 0.0;
+    float sumW = 0.0;
+    for (int dy = -2; dy <= 2; ++dy) {
+        int nhy = clamp(hy + dy, 0, pc.haloRows - 1);
+        int nRow = nhy * pc.W;
+        float dy2 = float(dy * dy);
+        for (int dx = -2; dx <= 2; ++dx) {
+            int nx = clamp(x + dx, 0, pc.W - 1);
+            float nl = inLogLuma[nRow + nx];
+            float d = nl - l0;
+            float w = exp(-(float(dx * dx) + dy2) * inv2Sp2 - d * d * pc.inv2SigLog2);
+            sumL += nl * w;
+            sumW += w;
+        }
+    }
+    float filtL = (sumW > 1e-5) ? (sumL / sumW) : l0;
+    float newL = l0 + darkW * (filtL - l0);
+    outLogLuma[stripIdx] = newL;
+
+    float ratio = exp2(newL - l0);
+    int rgbIdx = stripIdx * 3;
+    srgbLin[rgbIdx + 0] *= ratio;
+    srgbLin[rgbIdx + 1] *= ratio;
+    srgbLin[rgbIdx + 2] *= ratio;
+}

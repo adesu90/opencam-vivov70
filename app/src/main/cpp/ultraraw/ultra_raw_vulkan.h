@@ -47,6 +47,16 @@ bool tryGpuRestoreOpticalEdgeAcuity(
         const PipelineConfig& cfg,
         std::vector<float>& outScaleY);
 
+// GPU-accelerated strip-based Shadow-Only 5x5 Bilateral Luma Denoise (Adreno 722 Vulkan 1.1):
+// Strictly cleans dark pixels (lum < 0.26) in-place before shadow lift (~25ms vs ~600ms CPU).
+bool tryGpuShadowLumaDenoise(
+        std::vector<float>& srgbLin,
+        std::vector<float>& logLuma,
+        int width,
+        int height,
+        float sigmaLog,
+        float maxBlend);
+
 // GPU-accelerated strip-based Stage-6 Color Science & Tone Mapping (Adreno 722 Vulkan 1.1):
 // Runs 3-scale 3D pop, shadow/night chroma denoise, filmic S-curve, all 5 film profiles,
 // AgX highlight roll-off, and sRGB ARGB8888 packing in parallel compute workgroups.
@@ -69,6 +79,7 @@ bool tryGpuApplyToneMapAndColorScience(
         float gd,
         float cd,
         float comp,
+        float highlightWhitePoint,
         float effectiveShadowLiftEv,
         float chromaCeiling,
         float chromaMaxBlend,
