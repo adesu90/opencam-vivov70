@@ -73,6 +73,9 @@ import org.xmlpull.v1.XmlSerializer;
  */
 public class ImageSaver extends Thread {
     private static final String TAG = "ImageSaver";
+    // Portrait background blur is switched off (user decision 2026-12-07: results were never good
+    // enough); Portrait keeps its other behaviour (5x zoom cap, no HDR/gain map) and saves a normal photo.
+    private static final boolean PORTRAIT_BOKEH_ENABLED = false;
     // Portrait background blur: gentle (max disc radius ~14 px at 12 MP, was ~44 px at 1.0)
     private static final float PORTRAIT_BOKEH_STRENGTH = 0.40f;
 
@@ -985,7 +988,7 @@ public class ImageSaver extends Thread {
                             final boolean bokehPref = android.preference.PreferenceManager.getDefaultSharedPreferences(appContext)
                                     .getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
                             java.util.concurrent.Future<net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks> fPerson =
-                                    (!iphoneRear || bokehPref)
+                                    (!iphoneRear || (bokehPref && PORTRAIT_BOKEH_ENABLED))
                                             ? npuInferPool.submit(() -> net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.analyze(appContext, npuBmp))
                                             : null;
                             // SegFormer scene masks, ConvNeXt scene class and FCN animal masks were removed:
@@ -997,7 +1000,7 @@ public class ImageSaver extends Thread {
                             // photos its only use was a +2.5% foreground brightness nudge.
                             final boolean portraitBokehOn = android.preference.PreferenceManager.getDefaultSharedPreferences(appContext)
                                     .getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
-                            net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.DepthResult depthRes = portraitBokehOn
+                            net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.DepthResult depthRes = (portraitBokehOn && PORTRAIT_BOKEH_ENABLED)
                                     ? net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.estimateDepth(appContext, npuBmp)
                                     : null;
 
@@ -3702,7 +3705,7 @@ public class ImageSaver extends Thread {
                         // Optional 3D Portrait Bokeh on front selfie (runs Depth-Anything-V2 on-demand only when enabled)
                         boolean frontBokehOn = android.preference.PreferenceManager.getDefaultSharedPreferences(fCtx)
                                 .getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
-                        if (frontBokehOn) {
+                        if (frontBokehOn && PORTRAIT_BOKEH_ENABLED) {
                             net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.DepthResult fDepth =
                                     net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.estimateDepth(fCtx, bitmap);
                             if (fDepth != null) {
@@ -3720,6 +3723,12 @@ public class ImageSaver extends Thread {
                     } catch (Throwable fIntelErr) {
                         Log.w(TAG, "Front NPU intelligence skipped: " + fIntelErr.getMessage());
                     }
+                    // Last step: two-scale structure sharpening (fine detail + mid-scale local contrast)
+                    // like the stock vivo selfie, after look/skin polish so it is not softened again.
+                    long tSharp = System.nanoTime();
+                    boolean sharpened = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.sharpenFrontStructure(bitmap);
+                    Log.i(TAG, String.format(Locale.US, "FRONT_STRUCTURE_SHARPEN [applied=%b time=%.1fms]",
+                            sharpened, (System.nanoTime() - tSharp) / 1_000_000.0));
                 }
             }
         }

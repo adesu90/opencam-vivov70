@@ -296,6 +296,24 @@ public final class UltraRawProcessor {
      * Aligns and averages extra 0 EV frames (ghost-rejected) to cut noise variance by up to 4x (-6 dB),
      * then cleans residual chroma blotches and flat-wall grain while preserving eye/lash/hair sharpness.
      */
+    /**
+     * Front selfie structure sharpening: soft-cored fine unsharp mask (sigma 1) plus mid-scale
+     * local contrast (sigma ~4), luma only, clamped against halos. Makes lashes, brows, pores and
+     * stubble crisp without bringing back noise on flat skin.
+     */
+    public static boolean sharpenFrontStructure(Bitmap bitmap) {
+        if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()) {
+            return false;
+        }
+        int w = bitmap.getWidth();
+        int h = bitmap.getHeight();
+        int[] pixels = new int[w * h];
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
+        nativeSharpenFrontStructure(pixels, w, h, 0.65f, 2.0f, 0.20f);
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
+        return true;
+    }
+
     public static boolean denoiseFrontBurst(Bitmap baseBitmap, java.util.List<Bitmap> extraBaseBitmaps) {
         if (!nativeLoaded || baseBitmap == null || baseBitmap.isRecycled() || !baseBitmap.isMutable()) {
             return false;
@@ -412,6 +430,8 @@ public final class UltraRawProcessor {
             byte[] depthMap, int depthW, int depthH,
             byte[] subjectMask, byte[] hairMask, int maskW, int maskH,
             float bokehStrength);
+    private static native void nativeSharpenFrontStructure(
+            int[] argbPixels, int width, int height, float fineAmount, float coring, float clarity);
     private static native void nativeDenoiseFrontBurst(
             int[] baseArgb,
             int[][] extraBaseArgbs,

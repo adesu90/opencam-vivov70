@@ -2355,6 +2355,142 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
 }
 
 JNIEXPORT void JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeSharpenFrontStructure(
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jintArray argbArr,
+        jint width,
+        jint height,
+        jfloat fineAmount,
+        jfloat coring,
+        jfloat clarity) {
+    if (argbArr == nullptr || width < 32 || height < 32) return;
+    const size_t N = static_cast<size_t>(width) * height;
+    if (static_cast<size_t>(env->GetArrayLength(argbArr)) < N) return;
+    std::vector<uint32_t> px(N);
+    env->GetIntArrayRegion(argbArr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(px.data()));
+    const int numThreads = ultraraw::clampNumThreads(0);
+    auto smoothstep = [](float e0, float e1, float x) -> float {
+        float t = std::max(0.0f, std::min(1.0f, (x - e0) / std::max(1e-5f, e1 - e0)));
+        return t * t * (3.0f - 2.0f * t);
+    };
+
+    // luma + sigma-1 blur (separable 7 taps)
+    std::vector<float> lum(N), tmp(N), b1(N);
+    ultraraw::parallelFor(0, height, numThreads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const size_t row = static_cast<size_t>(y) * width;
+            for (int x = 0; x < width; ++x) {
+                const uint32_t p = px[row + x];
+                lum[row + x] = 0.299f * ((p >> 16) & 0xFF) + 0.587f * ((p >> 8) & 0xFF) + 0.114f * (p & 0xFF);
+            }
+        }
+    });
+    static constexpr float kG1[7] = {0.00443f, 0.05399f, 0.24197f, 0.39894f, 0.24197f, 0.05399f, 0.00443f};
+    ultraraw::parallelFor(0, height, numThreads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const size_t row = static_cast<size_t>(y) * width;
+            for (int x = 0; x < width; ++x) {
+                float a = 0.0f;
+                for (int d = -3; d <= 3; ++d) a += kG1[d + 3] * lum[row + std::max(0, std::min(width - 1, x + d))];
+                tmp[row + x] = a;
+            }
+        }
+    });
+    ultraraw::parallelFor(0, height, numThreads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const size_t row = static_cast<size_t>(y) * width;
+            for (int x = 0; x < width; ++x) {
+                float a = 0.0f;
+                for (int d = -3; d <= 3; ++d)
+                    a += kG1[d + 3] * tmp[static_cast<size_t>(std::max(0, std::min(height - 1, y + d))) * width + x];
+                b1[row + x] = a;
+            }
+        }
+    });
+
+    // sigma-4 blur done at half resolution (sigma 2, 13 taps), sampled bilinearly
+    const int hw = (width + 1) / 2, hh = (height + 1) / 2;
+    const size_t HN = static_cast<size_t>(hw) * hh;
+    std::vector<float> hl(HN), ht(HN), hb(HN);
+    ultraraw::parallelFor(0, hh, numThreads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const int sy0 = std::min(height - 1, 2 * y), sy1 = std::min(height - 1, 2 * y + 1);
+            for (int x = 0; x < hw; ++x) {
+                const int sx0 = std::min(width - 1, 2 * x), sx1 = std::min(width - 1, 2 * x + 1);
+                hl[static_cast<size_t>(y) * hw + x] = 0.25f * (b1[static_cast<size_t>(sy0) * width + sx0] + b1[static_cast<size_t>(sy0) * width + sx1]
+                        + b1[static_cast<size_t>(sy1) * width + sx0] + b1[static_cast<size_t>(sy1) * width + sx1]);
+            }
+        }
+    });
+    float kG2[13];
+    {
+        float sum = 0.0f;
+        for (int d = -6; d <= 6; ++d) { kG2[d + 6] = std::exp(-d * d / 8.0f); sum += kG2[d + 6]; }
+        for (float& k : kG2) k /= sum;
+    }
+    ultraraw::parallelFor(0, hh, numThreads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const size_t row = static_cast<size_t>(y) * hw;
+            for (int x = 0; x < hw; ++x) {
+                float a = 0.0f;
+                for (int d = -6; d <= 6; ++d) a += kG2[d + 6] * hl[row + std::max(0, std::min(hw - 1, x + d))];
+                ht[row + x] = a;
+            }
+        }
+    });
+    ultraraw::parallelFor(0, hh, numThreads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const size_t row = static_cast<size_t>(y) * hw;
+            for (int x = 0; x < hw; ++x) {
+                float a = 0.0f;
+                for (int d = -6; d <= 6; ++d)
+                    a += kG2[d + 6] * ht[static_cast<size_t>(std::max(0, std::min(hh - 1, y + d))) * hw + x];
+                hb[row + x] = a;
+            }
+        }
+    });
+
+    const float maxBoost = 20.0f;
+    ultraraw::parallelFor(0, height, numThreads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const size_t row = static_cast<size_t>(y) * width;
+            const float hyf = std::max(0.0f, std::min(static_cast<float>(hh - 1), (y + 0.5f) * 0.5f - 0.5f));
+            const int hy0 = static_cast<int>(hyf), hy1 = std::min(hh - 1, hy0 + 1);
+            const float ty = hyf - hy0;
+            for (int x = 0; x < width; ++x) {
+                const size_t i = row + x;
+                const float Y = lum[i];
+                // fine detail with soft coring (residual grain on flat skin stays untouched)
+                float hp = Y - b1[i];
+                const float ah = std::fabs(hp);
+                const float fine = (ah <= coring) ? 0.0f
+                        : (hp > 0 ? 1.0f : -1.0f) * (ah - coring) * smoothstep(coring, coring * 2.5f, ah);
+                // mid-scale local contrast (clarity), eased off in deep shadows / near white
+                const float hxf = std::max(0.0f, std::min(static_cast<float>(hw - 1), (x + 0.5f) * 0.5f - 0.5f));
+                const int hx0 = static_cast<int>(hxf), hx1 = std::min(hw - 1, hx0 + 1);
+                const float tx = hxf - hx0;
+                const float b4 = (hb[static_cast<size_t>(hy0) * hw + hx0] * (1.0f - tx) + hb[static_cast<size_t>(hy0) * hw + hx1] * tx) * (1.0f - ty)
+                               + (hb[static_cast<size_t>(hy1) * hw + hx0] * (1.0f - tx) + hb[static_cast<size_t>(hy1) * hw + hx1] * tx) * ty;
+                const float tone = smoothstep(15.0f, 60.0f, Y) * (1.0f - smoothstep(225.0f, 250.0f, Y));
+                float boost = fineAmount * fine + clarity * (b1[i] - b4) * tone;
+                // brightening on bright skin reads as shine / oily sparkle: keep darkening detail
+                // (pores, lashes, stubble) but damp the brightening half there
+                if (boost > 0.0f) boost *= 1.0f - 0.65f * smoothstep(140.0f, 210.0f, Y);
+                boost = std::max(-maxBoost, std::min(maxBoost, boost));
+                if (std::fabs(boost) < 0.25f) continue;
+                const uint32_t p = px[i];
+                const int r = std::max(0, std::min(255, static_cast<int>(((p >> 16) & 0xFF) + boost + 0.5f)));
+                const int g = std::max(0, std::min(255, static_cast<int>(((p >> 8) & 0xFF) + boost + 0.5f)));
+                const int b = std::max(0, std::min(255, static_cast<int>((p & 0xFF) + boost + 0.5f)));
+                px[i] = (p & 0xFF000000u) | (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+            }
+        }
+    });
+    env->SetIntArrayRegion(argbArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(px.data()));
+}
+
+JNIEXPORT void JNICALL
 Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeDenoiseFrontBurst(
         JNIEnv* env,
         jclass /*clazz*/,

@@ -2740,7 +2740,8 @@ public class DrawPreview {
 
     private static final int IOS_YELLOW = Color.rgb(255, 214, 10);
     public static final float IOS_SUN_TRAVEL_DP = 60f;
-    private long ios_box_start = -1;
+    private long ios_box_start = -1;    // when the box appeared (drives the one-time pop-in)
+    private long ios_box_activity = -1; // last tap/drag (drives visibility and fade-out)
     private float ios_box_x, ios_box_y;
     private boolean ios_exposure_dragging;
     private boolean ios_ae_af_locked;
@@ -2752,13 +2753,16 @@ public class DrawPreview {
         ios_box_x = x;
         ios_box_y = y;
         ios_box_start = System.currentTimeMillis();
+        ios_box_activity = ios_box_start;
     }
 
     /** Keeps the box fully visible (e.g. while the exposure sun is dragged). */
     public void setIosExposureDragging(boolean dragging) {
         ios_exposure_dragging = dragging;
+        // only refresh the fade timer: restarting ios_box_start replayed the pop-in on every
+        // finger move, so the box kept flashing big/small while the exposure was dragged
         if( ios_box_start != -1 )
-            ios_box_start = System.currentTimeMillis();
+            ios_box_activity = System.currentTimeMillis();
     }
 
     public void setIosAeAfLocked(boolean locked) {
@@ -2770,7 +2774,7 @@ public class DrawPreview {
     }
 
     private boolean iosBoxVisible(long now) {
-        return ios_box_start != -1 && (ios_exposure_dragging || now - ios_box_start < 2700);
+        return ios_box_start != -1 && (ios_exposure_dragging || now - ios_box_activity < 2700);
     }
 
     /** True if a visible focus box (or its sun) is within radius of (x, y) in view coordinates. */
@@ -2783,11 +2787,13 @@ public class DrawPreview {
     }
 
     private void drawIosFocusBox(Canvas canvas, long now) {
-        long t = ios_box_start == -1 ? 10000 : now - ios_box_start;
-        // pop in from 1.45x, settle quickly
+        long tPop = ios_box_start == -1 ? 10000 : now - ios_box_start;
+        long t = ios_box_activity == -1 ? 10000 : now - ios_box_activity;
+        // pop in from 1.45x once when the box appears, settle quickly
         float scale = 1f;
-        if( t < 260 ) {
-            float f = t / 260f;
+        if( tPop < 260 ) {
+            long t0 = tPop;
+            float f = t0 / 260f;
             f = 1f - (1f - f) * (1f - f);
             scale = 1.45f - 0.45f * f;
         }
@@ -2837,6 +2843,32 @@ public class DrawPreview {
                     sunX + (float) Math.cos(ang) * r1, sunY + (float) Math.sin(ang) * r1, ios_paint);
         }
         ios_paint.setStyle(Paint.Style.FILL);
+
+        // EV value beside the sun while adjusting (and while a non-zero EV is set)
+        if( ios_exposure_dragging || exp != 0 ) {
+            float step = preview.getExposureStep() > 0f ? preview.getExposureStep() : 1f / 3f;
+            float ev = exp * step;
+            String label = Math.abs(ev) < 0.05f ? "0.0" : String.format(java.util.Locale.US, "%+.1f", ev);
+            ios_paint.setTextSize(12f * scale_dp);
+            ios_paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            ios_paint.setFontFeatureSettings("tnum");
+            boolean rightSide = sunX > ios_box_x;
+            float tw = ios_paint.measureText(label);
+            float tx = rightSide ? sunX + 13 * scale_dp : sunX - 13 * scale_dp - tw;
+            if( tx + tw > canvas.getWidth() - 4 * scale_dp ) tx = sunX - 13 * scale_dp - tw;
+            if( tx < 4 * scale_dp ) tx = sunX + 13 * scale_dp;
+            float ty = sunY - (ios_paint.ascent() + ios_paint.descent()) / 2f;
+            ios_paint.setColor(0x99000000);
+            ios_paint.setAlpha((int) (a * 0.45f));
+            ios_paint.setStyle(Paint.Style.STROKE);
+            ios_paint.setStrokeWidth(2.5f * scale_dp);
+            canvas.drawText(label, tx, ty, ios_paint); // soft dark outline for readability
+            ios_paint.setStyle(Paint.Style.FILL);
+            ios_paint.setColor(IOS_YELLOW);
+            ios_paint.setAlpha(a);
+            canvas.drawText(label, tx, ty, ios_paint);
+            ios_paint.setFontFeatureSettings(null);
+        }
     }
 
     /** iOS focus square: thin yellow outline with short ticks at the middle of each side. */
