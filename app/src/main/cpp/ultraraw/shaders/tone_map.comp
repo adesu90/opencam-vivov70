@@ -208,7 +208,7 @@ void main() {
                 (float(x) + 0.5) * 0.5 - 0.5, (float(y) + 0.5) * 0.5 - 0.5));
         shadowLiftFrac = (1.0 - smoothstep01(0.025, 0.20, regLum))
                        * (1.0 - smoothstep01(0.12, 0.28, lum))
-                       * smoothstep01(0.0015, 0.012, lum);
+                       * smoothstep01(0.010, 0.055, lum);
         totalLogBoost += u.extraShadowEv * shadowLiftFrac;
     }
     if (u.ft > 0.0) {

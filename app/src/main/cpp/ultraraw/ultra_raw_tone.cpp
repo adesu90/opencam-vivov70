@@ -1780,7 +1780,7 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                             (static_cast<float>(y) + 0.5f) * 0.5f - 0.5f));
                     shadowLiftFrac = (1.0f - smoothstep(0.025f, 0.20f, regLum))
                                    * (1.0f - smoothstep(0.12f, 0.28f, lum))
-                                   * smoothstep(0.0015f, 0.012f, lum);
+                                   * smoothstep(0.010f, 0.055f, lum);
                     totalLogBoost += extraShadowEv * shadowLiftFrac;
                 }
                 if (ft > 0.0f) {
