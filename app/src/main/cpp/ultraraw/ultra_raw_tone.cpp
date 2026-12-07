@@ -1341,6 +1341,133 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
         }
     }
 
+    // Step 2.65 (Vivid high-ISO >= 700, shadow-only): Coarse 1/2-res 7x7 joint-bilateral luma + chroma
+    // denoise (effective 14x14 px footprint) to erase 8-16 px medium-frequency wall/shadow blotches at
+    // ISO 900-3200 while keeping edges, furniture & bright areas (lum >= 0.28) 100% razor-sharp!
+    if (vividShadowClean && meta.iso >= 700 && W >= 64 && H >= 64) {
+        const float hiIsoT = std::max(0.0f, std::min(1.0f, (static_cast<float>(meta.iso) - 700.0f) / 1100.0f));
+        const float hiStr = hiIsoT * hiIsoT * (3.0f - 2.0f * hiIsoT);
+        if (hiStr > 0.01f) {
+            const int wh = W / 2, hh = H / 2;
+            const size_t Nh = static_cast<size_t>(wh) * hh;
+            constexpr float kEps = 0.004f;
+            std::vector<float> Lh(Nh), Crh(Nh), Cbh(Nh), Lh2(Nh), Crh2(Nh), Cbh2(Nh);
+            parallelFor(0, hh, numThreads, [&](int yBegin, int yEnd) {
+                for (int y = yBegin; y < yEnd; ++y) {
+                    for (int x = 0; x < wh; ++x) {
+                        float sl = 0.0f, sr = 0.0f, sb = 0.0f;
+                        for (int dy = 0; dy < 2; ++dy) {
+                            const size_t row = static_cast<size_t>(y * 2 + dy) * W + x * 2;
+                            for (int dx = 0; dx < 2; ++dx) {
+                                const size_t i = row + dx;
+                                const float r = srgbLin[i * 3], g = srgbLin[i * 3 + 1], b = srgbLin[i * 3 + 2];
+                                const float lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                                sl += logLuma[i];
+                                sr += (r - lum) / (lum + kEps);
+                                sb += (b - lum) / (lum + kEps);
+                            }
+                        }
+                        const size_t o = static_cast<size_t>(y) * wh + x;
+                        Lh[o] = 0.25f * sl; Crh[o] = 0.25f * sr; Cbh[o] = 0.25f * sb;
+                    }
+                }
+            });
+            constexpr int LUT_N = 256;
+            constexpr float LUT_MAX = 6.0f;
+            constexpr float LUT_SCALE = (LUT_N - 1) / LUT_MAX;
+            float expLut[LUT_N];
+            for (int k = 0; k < LUT_N; ++k) expLut[k] = std::exp(-static_cast<float>(k) / LUT_SCALE);
+            float spW7[7][7];
+            for (int dy = -3; dy <= 3; ++dy)
+                for (int dx = -3; dx <= 3; ++dx)
+                    spW7[dy + 3][dx + 3] = std::exp(-static_cast<float>(dx * dx + dy * dy) / (2.0f * 2.1f * 2.1f));
+            const float sigL = 0.20f + 0.14f * hiStr;
+            const float inv2SigL2 = 1.0f / (2.0f * sigL * sigL);
+            const float inv2SigC2 = 1.0f / (2.0f * 0.28f * 0.28f);
+
+            parallelFor(0, hh, numThreads, [&](int yBegin, int yEnd) {
+                for (int y = yBegin; y < yEnd; ++y) {
+                    const size_t row = static_cast<size_t>(y) * wh;
+                    for (int x = 0; x < wh; ++x) {
+                        const size_t o = row + x;
+                        const float l0 = Lh[o];
+                        if (l0 >= -1.80f) { // exp2(-1.80) ~= 0.29 -> skip bright regions!
+                            Lh2[o] = l0; Crh2[o] = Crh[o]; Cbh2[o] = Cbh[o];
+                            continue;
+                        }
+                        const float cr0 = Crh[o], cb0 = Cbh[o];
+                        float wSumL = 0.0f, aL = 0.0f;
+                        float wSumC = 0.0f, aCr = 0.0f, aCb = 0.0f;
+                        for (int dy = -3; dy <= 3; ++dy) {
+                            const int ny = clampIdx(y + dy, hh - 1);
+                            const size_t nRow = static_cast<size_t>(ny) * wh;
+                            for (int dx = -3; dx <= 3; ++dx) {
+                                const size_t q = nRow + clampIdx(x + dx, wh - 1);
+                                const float sw = spW7[dy + 3][dx + 3];
+                                const float dl = Lh[q] - l0;
+                                const float argL = dl * dl * inv2SigL2;
+                                const int li = std::min(LUT_N - 1, static_cast<int>(argL * LUT_SCALE));
+                                const float wl = sw * expLut[li];
+                                wSumL += wl; aL += wl * Lh[q];
+
+                                const float dcr = Crh[q] - cr0, dcb = Cbh[q] - cb0;
+                                const float argC = argL * 0.6f + (dcr * dcr + dcb * dcb) * inv2SigC2;
+                                const int ci = std::min(LUT_N - 1, static_cast<int>(argC * LUT_SCALE));
+                                const float wc2 = sw * expLut[ci];
+                                wSumC += wc2; aCr += wc2 * Crh[q]; aCb += wc2 * Cbh[q];
+                            }
+                        }
+                        Lh2[o]  = (wSumL > 1e-5f) ? (aL / wSumL) : l0;
+                        Crh2[o] = (wSumC > 1e-5f) ? (aCr / wSumC) : cr0;
+                        Cbh2[o] = (wSumC > 1e-5f) ? (aCb / wSumC) : cb0;
+                    }
+                }
+            });
+
+            const float blendLMax = 0.80f * hiStr;
+            const float blendCMax = 0.90f * hiStr;
+            const float inv2Edge2 = 1.0f / (2.0f * 0.24f * 0.24f);
+            parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+                for (int y = yBegin; y < yEnd; ++y) {
+                    const float fy = (static_cast<float>(y) + 0.5f) * 0.5f - 0.5f;
+                    const size_t row = static_cast<size_t>(y) * W;
+                    for (int x = 0; x < W; ++x) {
+                        const size_t i = row + x;
+                        const float l0 = logLuma[i];
+                        if (l0 >= -1.84f) continue; // exp2(-1.84) ~= 0.28 -> bright areas/sky 0% touched!
+                        const float lum = std::exp2(l0);
+                        const float darkGate = 1.0f - smoothstep(0.10f, 0.28f, lum);
+                        if (darkGate < 0.01f) continue;
+                        const float fx = (static_cast<float>(x) + 0.5f) * 0.5f - 0.5f;
+                        const float lup = sampleBilinearFloat(Lh, wh, hh, fx, fy);
+                        const float dl = l0 - lup;
+                        const float edgeKeep = std::exp(-dl * dl * inv2Edge2);
+                        const float kl = blendLMax * darkGate * edgeKeep;
+                        const float kc = blendCMax * darkGate * edgeKeep;
+                        if (kl < 0.01f && kc < 0.01f) continue;
+
+                        const float targetL = sampleBilinearFloat(Lh2, wh, hh, fx, fy);
+                        const float newL = l0 + kl * (targetL - l0);
+                        const float ratio = std::exp2(newL - l0);
+                        logLuma[i] = newL;
+
+                        float r = srgbLin[i * 3] * ratio;
+                        float g = srgbLin[i * 3 + 1] * ratio;
+                        float b = srgbLin[i * 3 + 2] * ratio;
+                        const float nLum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                        const float ncr = (r - nLum) / (nLum + kEps), ncb = (b - nLum) / (nLum + kEps);
+                        const float ncr2 = ncr + kc * (sampleBilinearFloat(Crh2, wh, hh, fx, fy) - ncr);
+                        const float ncb2 = ncb + kc * (sampleBilinearFloat(Cbh2, wh, hh, fx, fy) - ncb);
+                        r = std::max(0.0f, nLum + ncr2 * (nLum + kEps));
+                        b = std::max(0.0f, nLum + ncb2 * (nLum + kEps));
+                        g = std::max(0.0f, (nLum - 0.2126f * r - 0.0722f * b) / 0.7152f);
+                        srgbLin[i * 3] = r; srgbLin[i * 3 + 1] = g; srgbLin[i * 3 + 2] = b;
+                    }
+                }
+            });
+        }
+    }
+
     // Step 2.7 (Vivid shadow-only): Edge-preserving 5x5 bilateral luma denoise strictly in darks
     // (lum < 0.26) BEFORE the shadow lift so raising shadows by +0.65 EV never amplifies grain,
     // while bright areas & sky (lum >= 0.26) stay 100% untouched and razor-sharp!

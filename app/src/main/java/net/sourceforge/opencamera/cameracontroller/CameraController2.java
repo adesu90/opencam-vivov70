@@ -9485,9 +9485,17 @@ public class CameraController2 extends CameraController {
                     }
                     if (!camera_settings.has_iso && capture_result_has_exposure_time && capture_result_has_iso
                             && capture_result_exposure_time > 0L && capture_result_iso > 0) {
-                        final long maxHandheldShutterNs = (capture_result_iso >= 1600)
-                                ? 33_333_333L  // 1/30s in very dark scenes
-                                : (capture_result_iso >= 800 ? 20_000_000L : 16_666_667L); // 1/50s..1/60s crisp handheld
+                        // Leverage Hardware OIS in dark rooms (1/25s..1/30s) so ISO isn't forced 2x higher!
+                        final long maxHandheldShutterNs;
+                        if (supports_optical_stabilization) {
+                            maxHandheldShutterNs = (capture_result_iso >= 1000)
+                                    ? 40_000_000L  // 1/25s OIS dark room (cuts ISO & shot noise in half!)
+                                    : (capture_result_iso >= 500 ? 33_333_333L : 16_666_667L); // 1/30s indoor, 1/60s daylight
+                        } else {
+                            maxHandheldShutterNs = (capture_result_iso >= 1600)
+                                    ? 33_333_333L
+                                    : (capture_result_iso >= 800 ? 20_000_000L : 16_666_667L);
+                        }
                         ultraBaseExpNs = capture_result_exposure_time;
                         ultraBaseIso = capture_result_iso;
                         if (ultraBaseExpNs > maxHandheldShutterNs) {
