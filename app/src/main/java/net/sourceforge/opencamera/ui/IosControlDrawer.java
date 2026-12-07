@@ -48,8 +48,8 @@ public class IosControlDrawer extends FrameLayout {
 
     private final String[] timerLabels = {"Off", "3s", "5s", "10s"};
     private final String[] timerValues = {"0", "3", "5", "10"};
-    private final String[] styleLabels = {"iPhone", "Sony", "Chrome", "Warm", "Mono", "ZEISS"};
-    private final String[] styleValues = {"iphone", "sony_standard", "classic_chrome", "rich_warm", "monochrome", "zeiss"};
+    private final String[] styleLabels = {"Vivid", "Sony", "Chrome", "Warm", "Mono", "ZEISS"};
+    private final String[] styleValues = {"vivid", "sony_standard", "classic_chrome", "rich_warm", "monochrome", "zeiss"};
 
     public IosControlDrawer(MainActivity activity) {
         super(activity);
@@ -266,6 +266,7 @@ public class IosControlDrawer extends FrameLayout {
 
     private void showStyles() {
         String cur = prefs.getString(PreferenceKeys.UltraDetailColorProfilePreferenceKey, "zeiss");
+        if ("iphone".equals(cur)) cur = "vivid";
         showDetail(iconImage(R.drawable.ic_ios_styles, dp(10)), chips(styleLabels, styleValues, cur, value -> {
             prefs.edit().putString(PreferenceKeys.UltraDetailColorProfilePreferenceKey, value).apply();
             main_activity.getMainUI().updateColorProfilePreview();

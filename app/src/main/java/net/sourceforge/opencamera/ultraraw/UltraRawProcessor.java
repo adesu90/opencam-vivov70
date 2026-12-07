@@ -62,10 +62,13 @@ public final class UltraRawProcessor {
     public static final int COLOR_PROFILE_A6000_VIVID    = 4;
     public static final int COLOR_PROFILE_ZEISS          = 5;
     public static final int COLOR_PROFILE_IPHONE         = 6;
+    public static final int COLOR_PROFILE_VIVID          = 7;
 
     public static int colorProfileFromPreference(String prefValue) {
         if (prefValue == null) return COLOR_PROFILE_SONY_STANDARD;
         switch (prefValue) {
+            case "vivid":
+                return COLOR_PROFILE_VIVID;
             case "a6000_vivid":
                 return COLOR_PROFILE_SONY_STANDARD;
             case "classic_chrome":
@@ -200,32 +203,6 @@ public final class UltraRawProcessor {
         int[] pixels = new int[w * h];
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
         nativeApplyIphoneJpegLook(pixels, w, h);
-        bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
-        return true;
-    }
-
-    /**
-     * Full-scene Hexagon NPU semantic refinement for iPhone 16 mode:
-     * edge-aware guided sky, vegetation, water/sea, mountain/earth, architecture & animal masks.
-     */
-    public static boolean applyNpuSceneRefinement(
-            Bitmap bitmap,
-            NpuSceneMasker.SceneMasks masks,
-            boolean neutralColorOnly) {
-        if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()
-                || masks == null || !masks.hasAnySceneContent()) {
-            return false;
-        }
-        int w = bitmap.getWidth();
-        int h = bitmap.getHeight();
-        int[] pixels = new int[w * h];
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
-        nativeApplyNpuSceneRefinement(
-                pixels, w, h,
-                masks.skyMask, masks.vegMask, masks.waterMask,
-                masks.earthMask, masks.archMask, masks.animalMask,
-                masks.width, masks.height,
-                neutralColorOnly);
         bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
         return true;
     }
@@ -418,11 +395,6 @@ public final class UltraRawProcessor {
             int colorProfile, boolean isFrontSelfie);
     private static native void nativeApplyIphoneJpegLook(
             int[] argbPixels, int width, int height);
-    private static native void nativeApplyNpuSceneRefinement(
-            int[] argbPixels, int width, int height,
-            byte[] skyMask, byte[] vegMask, byte[] waterMask,
-            byte[] earthMask, byte[] archMask, byte[] animalMask,
-            int maskW, int maskH, boolean neutralColorOnly);
     private static native void nativeApplyNpuIntelligenceRefinement(
             int[] argbPixels, int width, int height,
             float foodScore, float flowerScore, float sunsetScore, float nightScore,

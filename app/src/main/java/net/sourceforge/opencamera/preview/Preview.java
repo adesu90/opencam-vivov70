@@ -1130,11 +1130,33 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
     private float videoLastAfX = -1f, videoLastAfY = -1f;
     private long videoLastAfUpdateMs = 0L;
     private boolean videoTrackerRunning = false;
-    private static final long VIDEO_TRACK_INTERVAL_MS = 180L; // ~5.5 Hz on separate preview stream (0 frame drop!)
+    private static final long VIDEO_TRACK_INTERVAL_MS = 180L; // ~5.5 Hz in Video mode (0 frame drop!)
+    private static final long PHOTO_TRACK_INTERVAL_MS = 260L; // ~3.8 Hz in Vivid Photo preview
+
+    private boolean isVividPhotoTrackerEnabled() {
+        if (is_video || camera_controller == null) return false;
+        if (camera_controller.getFacing() == CameraController.Facing.FACING_FRONT) return false;
+        String prof = android.preference.PreferenceManager.getDefaultSharedPreferences(getContext())
+                .getString(net.sourceforge.opencamera.PreferenceKeys.UltraDetailColorProfilePreferenceKey, "zeiss");
+        return "vivid".equals(prof) || "iphone".equals(prof);
+    }
+
+    private boolean shouldRunSubjectTracker() {
+        return is_video || isVividPhotoTrackerEnabled();
+    }
+
+    public void refreshSubjectTracker() {
+        if (camera_controller == null || preview_started_state != PREVIEW_STARTED) return;
+        if (shouldRunSubjectTracker()) {
+            startVideoObjectTracker();
+        } else {
+            stopVideoObjectTracker();
+        }
+    }
 
     public net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject getTrackedVideoObject() {
         net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject obj = trackedVideoObject;
-        if (obj == null || !is_video) return null;
+        if (obj == null || !shouldRunSubjectTracker()) return null;
         if (System.currentTimeMillis() - obj.timestampMs > 900L) return null;
         return obj;
     }
@@ -1142,12 +1164,13 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
     private final Runnable videoTrackerTick = new Runnable() {
         @Override
         public void run() {
-            if (!videoTrackerRunning || !is_video || camera_controller == null
+            if (!videoTrackerRunning || !shouldRunSubjectTracker() || camera_controller == null
                     || preview_started_state != PREVIEW_STARTED) {
                 return;
             }
-            videoTrackerHandler.postDelayed(this, VIDEO_TRACK_INTERVAL_MS);
-            if (isFocusModeManual() || !videoTrackerBusy.compareAndSet(false, true)) {
+            videoTrackerHandler.postDelayed(this, is_video ? VIDEO_TRACK_INTERVAL_MS : PHOTO_TRACK_INTERVAL_MS);
+            if (isFocusModeManual() || (!is_video && (tap_focus_over_faces || phase == PHASE_TAKING_PHOTO))
+                    || !videoTrackerBusy.compareAndSet(false, true)) {
                 return;
             }
             View surfaceView = (cameraSurface != null) ? cameraSurface.getView() : null;
@@ -1210,7 +1233,9 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
 
                         final net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject finalDet = det;
                         videoTrackerHandler.post(() -> {
-                            if (!videoTrackerRunning || !is_video || camera_controller == null || isFocusModeManual()) {
+                            if (!videoTrackerRunning || !shouldRunSubjectTracker() || camera_controller == null
+                                    || isFocusModeManual()
+                                    || (!is_video && (tap_focus_over_faces || phase == PHASE_TAKING_PHOTO))) {
                                 return;
                             }
                             if (canvasView != null) {
@@ -8415,7 +8440,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                         }
                         setPreviewPaused(false);
                         setupContinuousFocusMove();
-                        if (is_video) {
+                        if (shouldRunSubjectTracker()) {
                             startVideoObjectTracker();
                         } else {
                             stopVideoObjectTracker();

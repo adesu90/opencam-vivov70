@@ -1,8 +1,8 @@
 # OpenCam Vivo V70 (Open Camera OMT — Vivo V70 Edition)
 
-> **Khusus Vivo V70 5G (`V2538` / `PD2529`)** — Dioptimalkan khusus untuk hardware **Qualcomm Snapdragon 7 Gen 4 (`SM7750`)**, **GPU Adreno (TM) 722**, **Qualcomm Hexagon NPU (NNAPI)**, sensor utama **Sony IMX766 (f/1.88 + Hardware OIS)**, dan **OriginOS 6 (Android 16 / API 36)**.
+> **Khusus Vivo V70 5G (`V2538` / `PD2529`)** — Dioptimalkan khusus untuk hardware **Qualcomm Snapdragon 7 Gen 4 (`SM7750`)**, **GPU Adreno (TM) 722**, **Qualcomm Hexagon HTP / NPU (QNN & LiteRT)**, sensor utama **Sony IMX766 (f/1.88 + Hardware OIS)**, dan **OriginOS 6 (Android 16 / API 36)**.
 
-Fork dari [Open Camera OMT](https://github.com/ysdede/opencamera-omt) & [Open Camera](https://opencamera.org.uk/) dengan pipeline **Hybrid CPU + GPU Vulkan 1.1 Compute + 10 Model Qualcomm Hexagon NPU**, profil warna **iPhone 16 Smart HDR**, **ZEISS Natural HDR**, dan **Sony α6000 (100% Pure GPU+CPU)**, **Portrait Bokeh 3D**, **Semantic AWB**, **Android 14+ Ultra HDR Gain Map**, video **2K/4K 60fps bitrate tinggi anti-frame-drop + AAC Stereo 48 kHz 256 kbps** dengan **Cinematic Face-Chasing & YOLOX Object-Tracking AF**, penyimpanan langsung ke **`DCIM/Camera`** (menyatu dengan galeri Vivo), serta dukungan **Open Media Transport (OMT)** streaming.
+Fork dari [Open Camera OMT](https://github.com/ysdede/opencamera-omt) & [Open Camera](https://opencamera.org.uk/) dengan pipeline **Hybrid CPU + GPU Vulkan 1.1 Compute + AI On-Device** (~10 detik per foto Ultra Detail RAW), profil warna **Vivid** (warna persis Sony α6000 + *shadow-only lift & denoise* + AI netral-warna + YOLOX Subject-Tracking AF), **ZEISS Natural HDR**, dan **Sony α6000 (100% Pure GPU+CPU)**, **Portrait Bokeh 3D** (HDR otomatis nonaktif di mode Portrait), **Android 14+ Ultra HDR Gain Map** (ZEISS), video **2K/4K 60fps bitrate tinggi anti-frame-drop + AAC Stereo 48 kHz 256 kbps** dengan **Cinematic Face-Chasing & YOLOX Object-Tracking AF**, penyimpanan langsung ke **`DCIM/Camera`** (menyatu dengan galeri Vivo), serta dukungan **Open Media Transport (OMT)** streaming.
 
 ---
 
@@ -11,73 +11,66 @@ Fork dari [Open Camera OMT](https://github.com/ysdede/opencamera-omt) & [Open Ca
 | Komponen | Spesifikasi Vivo V70 5G (`V2538`) |
 |---|---|
 | **OS** | OriginOS 6 (Android 16 / API 36), kompatibel penuh **16 KB ELF page size** |
-| **SoC / GPU / NPU** | Qualcomm Snapdragon 7 Gen 4 (`SM7750`) / **Adreno (TM) 722** (Vulkan 1.3) / **Hexagon NPU (NNAPI)** |
+| **SoC / GPU / NPU** | Qualcomm Snapdragon 7 Gen 4 (`SM7750`) / **Adreno (TM) 722** (Vulkan 1.3) / **Hexagon HTP (Qualcomm QNN 1.29 & LiteRT)** |
 | **Kamera Utama (ID 0)** | **Sony IMX766** 50MP Quad-Bayer → Camera2 `RAW_SENSOR` `4096×3072` (12,6 MP), f/1.88, **Hardware OIS**, `LEVEL_3`, ISO `50–3200`, Shutter `1/13.849s – 31,97s` |
-| **Kamera Depan (ID 1)** | Samsung S5KJN1 (`4080×3072`), Autofocus, **5-Frame Smart HDR + Temporal MFNR** (`1× -2 EV` + `4× 0 EV`) + Hexagon NPU Selfie Pipeline, 4K60 |
+| **Kamera Depan (ID 1)** | Samsung S5KJN1 (`4080×3072`), Autofocus, **5-Frame Smart HDR + Temporal MFNR** (`+0.6 EV` sensor base + `-2 EV` highlight saver) + Selfie AI Pipeline (SDR bersih tanpa Gain Map), 4K60 |
 
 ---
 
 ## Perbandingan Profil Warna & Akselerasi Hardware
 
-| Profil | Pipeline Utama | Hexagon NPU (7 Model Foto) | Ultra HDR Gain Map | Karakteristik |
+| Profil | Pipeline Utama | AI On-Device (Kamera Belakang) | Ultra HDR Gain Map | Karakteristik |
 |---|---|---|---|---|
-| **iPhone (`iphone`)** | Multi-Frame RAW (CPU + Vulkan GPU) | **Aktif Penuh** (Warna + Kecerdasan) | **Aktif** (`ISO 21496-1`) | Kalibrasi referensi iPhone 16 Smart HDR, highlight padat natural, warna adaptif per objek, penghalusan kulit NPU |
-| **ZEISS (`zeiss`)** | Multi-Frame RAW (CPU + Vulkan GPU) | **Aktif — Netral Warna** (`neutralColorOnly = true`) | **Aktif** (`ISO 21496-1`) | **100% warna asli vivo ZEISS CCM** (nol pergeseran warna iPhone), Natural HDR anti-halo, area gelap terbuka natural, detail optik tajam |
-| **Sony (`sony_standard`, `classic_chrome`, `rich_warm`, `monochrome`)** | Multi-Frame RAW (CPU + Vulkan GPU) | **Nonaktif (0 model)** | **Nonaktif** | **100% murni CPU + Vulkan GPU** tanpa pemrosesan NPU sama sekali |
+| **Vivid (`vivid`)** | Multi-Frame RAW (CPU + Vulkan GPU) | **Aktif — Netral Warna** (`neutralColorOnly = true`) + **YOLOX Subject-Tracking AF** di preview Foto | **Nonaktif** | **100% warna & langit identik Sony Standard** (`lum >= 0.28` nol perubahan) + *Shadow-Only Region Lift* (`+0.65 EV`) & *Shadow-Only Luma+Chroma Denoise* di Linear RAW + AI *dark-subject lift* (`<= +0.30 EV`), mata, Portrait Bokeh 3D, & zoom `>= 4x`. Di kamera depan, menjalankan pipeline selfie iPhone utuh |
+| **ZEISS (`zeiss`)** | Multi-Frame RAW (CPU + Vulkan GPU) | **Aktif — Netral Warna** (`neutralColorOnly = true`) | **Aktif** (`ISO 21496-1`, nonaktif di Portrait) | **100% warna asli vivo ZEISS CCM**, Natural HDR anti-halo, area gelap terbuka natural, detail optik tajam |
+| **Sony (`sony_standard`, `classic_chrome`, `rich_warm`, `monochrome`)** | Multi-Frame RAW (CPU + Vulkan GPU) | **Nonaktif (0 model)** | **Nonaktif** | **100% murni CPU + Vulkan GPU** tanpa pemrosesan AI sama sekali |
 
 ---
 
 ## Fitur Utama
 
 ### 1. Ultra Detail v3 — Hybrid CPU + GPU Vulkan Mirrorless Engine (`libultraraw.so`)
+- **Kecepatan ~10 detik/foto**: merge multi-frame berjalan penuh di **Vulkan GPU (Adreno 722)** (`sr2x_ewa.comp`) dengan *single-channel clipping takeover*.
 - **Adaptive Multi-Frame ZSL Dual-Exposure RAW Burst**:
-  - **8 frame** di siang hari / zoom normal (`ISO < 400`, `< 10x`) untuk proses cepat & bebas ghosting.
-  - **10 frame** di malam hari (`ISO >= 400`) dan **12 frame** *lucky-frame* pada telephoto jauh (`>= 10x`).
+  - **8 frame** di siang hari / zoom normal (`ISO < 400`, `< 10x`), **10 frame** di malam hari (`ISO >= 400`), dan **12 frame** *lucky-frame* pada telephoto jauh (`>= 10x`).
   - Pengaman *long exposure* otomatis (`≥ 4s` mengambil 1 frame RAW utuh; `1s–3,9s` mengambil 3 frame).
-- **Akselerasi Hybrid CPU (6-thread NEON) + GPU Vulkan (Adreno 722)**:
-  - **2× Anisotropic EWA Super-Resolution** + Dual-Exposure Linear RAW Fusion + 8-tap Anti-Ringing Lanczos2.
-  - **Radial Lateral Chromatic Aberration (CA)** + **Backlit LoCA Blue/Purple Defringe** (menghilangkan tepi biru/ungu pada kabel & ranting melawan langit cerah).
-  - **7-iterasi Spatially-Varying Radial Damped Richardson-Lucy** di Vulkan GPU + **Halo-Free Bilateral Natural HDR** + *Perona-Malik edge damping* (**0% halo putih & 0% efek cat air**).
-- **Android 14+ Ultra HDR Gain Map (`ISO 21496-1`)**: highlight cerah menyala autentik di layar AMOLED HDR (aktif di profil **iPhone** & **ZEISS**).
+  - **Mode Portrait (depan & belakang)**: seluruh HDR & Ultra HDR Gain Map dinonaktifkan total agar tidak menyilaukan; kamera depan tetap menjalankan 5-frame `0 EV` MFNR bersih.
+- **Shadow-Only Lift & Denoise untuk Profil `Vivid` (Linear RAW 16-bit)**:
+  - Mengangkat **hanya area gelap** (`+0.65 EV`, *grey-closing guard* menjaga kabel/ranting tipis terhadap langit tetap gelap tajam) + *5×5 edge-preserving bilateral luma denoise* & *1/4-grid luma-guided chroma denoise* khusus bayangan (`lum < 0.28`).
+  - Area terang dan langit (`lum >= 0.28`) **0% disentuh** (identik persis Sony Standard).
+- **Radial Lateral CA + Backlit LoCA Defringe** + **7-iterasi Radial Damped Richardson-Lucy** di Vulkan GPU.
 
-### 2. Suite 10 Model Flagship Qualcomm Hexagon NPU (Parallel + On-Demand)
+### 2. AI On-Device (LiteRT + Qualcomm QNN HTP)
 Dokumentasi teknis lengkap tersedia di [docs/ultra-detail-npu-features.md](docs/ultra-detail-npu-features.md).
 
-- **Inferensi Paralel**: `Selfie Multiclass`, `SegFormer-Base`, `ConvNeXt-Base`, dan `Depth-Anything-V2` berjalan bersamaan di 4 thread paralel.
-- **On-Demand Smart Gating**: `NAFNet-DeNoise` (ONNX) hanya jalan malam `ISO >= 800`; `NAFNet-DeBlur` hanya jalan zoom `>= 6x` atau shutter lambat `>= 1/30s`; `FCN-ResNet50` hanya jalan saat `ConvNeXt-Base` mendeteksi hewan; `Face Landmarker 478-pt` hanya jalan saat wajah terdeteksi; `Real-ESRGAN-x4plus` hanya jalan pada zoom `>= 4x`.
-- **Semantic Auto White Balance (AWB)**: memakai masker `SegFormer-Base` (permukaan netral dinding/beton/langit-langit) untuk mengoreksi warna lampu neon/kuning campuran dengan proteksi golden-hour/sunset.
-- **Portrait Bokeh 3D**: blur lensa melingkar (*24-tap Vogel disc*) bertingkat sesuai jarak 3D `Depth-Anything-V2` + proteksi tepi rambut `selfie_multiclass` + *specular bokeh orb bloom* (switch **Portrait Bokeh 3D** di Pengaturan).
-- **Selfie Kamera Depan (Smart HDR + MFNR + Crystal Clarity)**:
-  - **5-Frame Smart HDR + Temporal MFNR** (`1× -2 EV` + `4× 0 EV`, ISP `NOISE_REDUCTION_MODE_HIGH_QUALITY`): menyelaraskan & merata-ratakan 4 frame `0 EV` dengan *ghost-rejection* (**-6 dB lebih bersih**) + *5×5 Joint-Bilateral YCbCr denoise* (menghapus bercak warna & bintik dinding/plafon), lalu **Highlight-Only Fusion** dari frame `-2 EV` agar layar monitor/jendela di belakang tetap jelas tidak silau.
-  - **NPU Selfie Polish & Foreground Crystal Clarity**: deteksi kulit wajah via `selfie_multiclass_256x256.tflite` dengan +25% *edge-preserving bilateral polish*, **Chroma Micro-Smoothing (~18%)**, **Subtle Reflector Lift (`+0.10 EV`)**, kontrol kilap zona-T, **Under-Eye Soft Shadow Lift (`+0.13 EV`)**, *Clean Black Anchor*, serta **Foreground-Only Micro-Acutance** khusus mata/bulu mata/alis/rambut/baju (tanpa menajamkan noise latar belakang).
+- **Model berat yang tidak berdampak nyata dihapus** (`SegFormer`, `ConvNeXt`, `FCN-ResNet50` dihapus dari pipeline untuk memangkas waktu proses secara drastis).
+- **YOLOX Subject-Tracking AF (`yolox_w8a8.tflite`)**: aktif di **Video** (`~5.5 Hz`) dan di **preview Foto/Portrait profil `Vivid`** (`~3.8 Hz`) untuk mengunci fokus otomatis ke kepala/subjek utama; otomatis berhenti saat *Tap-to-Focus* atau *Manual Focus*.
+- **Portrait Bokeh 3D**: blur lensa melingkar (*24-tap Vogel disc*) bertingkat sesuai jarak 3D `Depth-Anything-V2` + proteksi tepi rambut `selfie_multiclass` (tab **PORTRAIT** khusus sebelum PHOTO).
+- **Selfie Kamera Depan (`Vivid` & `ZEISS`)**:
+  - **5-Frame Smart HDR + Temporal MFNR**: frame utama `+0.6 EV` di sensor + frame `-2 EV` penyelamat highlight monitor/jendela, *tight ghost-rejection*, denoise chroma 1/4-res, *detail-aware unsharp*, dan *strip* gainmap lama dari HAL agar wajah cerah alami di Galeri.
+  - **Selfie AI Polish**: `selfie_multiclass_256x256.tflite` + `face_landmark_with_attention.tflite` (*catchlight* mata & *under-eye soft lift*).
 
-| No | Model (`app/src/main/assets/models/`) | Sumber | Ukuran | Fungsi |
+| No | Model (`app/src/main/assets/models/`) | Sumber | Ukuran | Status & Fungsi |
 |---|---|---|---:|---|
-| 1 | `real_esrgan_x4plus_float.tflite` | Qualcomm AI Hub v0.68.0 | 63.9 MB | 4× Super-Resolution (`128→512`) saat zoom `>= 4x` |
-| 2 | `depth_anything_v2_float.tflite` | Qualcomm AI Hub v0.68.0 | 94.3 MB | Peta kedalaman 3D (`518×518`) & **Portrait Bokeh 3D** |
-| 3 | `segformer_base_float.tflite` | Qualcomm AI Hub v0.68.0 | 14.4 MB | Segmentasi Transformer 150-kelas ADE20K + **Semantic AWB** |
-| 4 | `fcn_resnet50_float.tflite`* | Qualcomm AI Hub v0.68.0 | 125.6 MB | Segmentasi hewan PASCAL VOC (`520×520`, on-demand) |
-| 5 | `convnext_base_float.tflite`* | Qualcomm AI Hub v0.68.0 | 338.0 MB | Klasifikasi 1000-kelas ImageNet (food, flower, sunset, night, animal scan) |
-| 6 | `selfie_multiclass_256x256.tflite` | Google MediaPipe | 16.0 MB | Segmentasi 6 kelas wajah/kulit/rambut + *backlight fill* & *skin polish* |
-| 7 | `face_landmark_with_attention.tflite` | Google MediaPipe | 2.4 MB | 478 titik wajah (*catchlight* mata/iris & *under-eye soft lift*) |
-| 8 | `nafnet_deblur_w8a8.tflite` | Qualcomm AI Hub v0.68.0 | 69.3 MB | AI Anti-Blur / Motion Deblur INT8 (`360×640`, on-demand zoom `>= 6x` / shutter `>= 1/30s`) |
-| 9 | `nafnet_denoise/*.onnx`* | Qualcomm AI Hub v0.68.0 | 444 MB | AI Night Denoise ONNX `w8a16` (on-demand malam `ISO >= 800`) |
-| 10 | `yolox_w8a8.tflite` | Qualcomm AI Hub v0.68.0 | 9.0 MB | Deteksi 80 kelas COCO INT8 untuk **Video AI Object-Tracking AF** |
+| 1 | `selfie_multiclass_256x256.tflite` | Google MediaPipe | 16.0 MB | **Aktif** — segmentasi 6 kelas wajah/kulit/rambut (*dark-subject lift* netral-warna `Vivid`/`ZEISS`, *skin polish* selfie, guard rambut Portrait) |
+| 2 | `face_landmark_with_attention.tflite` | Google MediaPipe | 2.4 MB | **Aktif (on-demand)** — 478 titik wajah (*catchlight* mata & *under-eye soft lift*) |
+| 3 | `depth_anything_v2_float.tflite` | Qualcomm AI Hub v0.68.0 | 94.3 MB | **Aktif (Portrait only)** — peta kedalaman 3D (`518×518`) untuk **Portrait Bokeh 3D** |
+| 4 | `real_esrgan_x4plus_float.tflite` | Qualcomm AI Hub v0.68.0 | 63.9 MB | **Aktif (zoom `>= 4x`)** — 4× Super-Resolution (`128→512`) |
+| 5 | `yolox_w8a8.tflite` | Qualcomm AI Hub v0.68.0 | 9.0 MB | **Aktif** — Deteksi 80 kelas COCO INT8 untuk **Video & Vivid Photo Subject-Tracking AF** |
+| 6 | `nafnet_denoise/*.onnx`* | Qualcomm AI Hub v0.68.0 | 444 MB | **Siap QNN HTP (`DENOISE_ENABLED = false`)** — ONNX Runtime QNN 1.29.0 (`53 ms/tile`, dinonaktifkan demi budget ~10 dtk) |
+| 7 | `nafnet_deblur_w8a8.tflite` | Qualcomm AI Hub v0.68.0 | 69.3 MB | **Nonaktif** — cadangan lokal (terlalu lambat di CPU) |
 
-> \* File >100 MB (`convnext_base_float.tflite`, `fcn_resnet50_float.tflite`, `nafnet_denoise/`) dikecualikan dari Git via `.gitignore` dan dapat diunduh langsung dari repositori publik Qualcomm AI Hub (`v0.68.0`).
+> \* File >100 MB (`nafnet_denoise/`) dikecualikan dari Git via `.gitignore` dan dapat diunduh langsung dari repositori publik Qualcomm AI Hub (`v0.68.0`).
 
 ### 3. Video 2K/4K 60fps Anti-Frame-Drop, Audio 256 kbps & Cinematic Face-Chasing AF
 - **Bitrate Video Otomatis Ultra-Mulus**: **60 Mbps** (1080p 60fps), **100 Mbps** (2K 60fps), **120 Mbps** (4K 60fps) + dukungan **HEVC 10-bit HLG10/HDR10**.
 - **Audio Video Studio**: default **AAC Stereo 48 kHz 256 kbps** (`CAMCORDER` dual-mic DSP).
 - **Anti-Frame-Drop Hardware**: vendor tag Qualcomm `StreamBasedFPSTable` + mode ISP `FAST` pada `>= 50fps` + kombinasi **Hardware OIS + Android 13+ Preview/EIS Stabilization**.
-- **Cinematic Face-Chasing + YOLOX Object-Tracking AF (0 Frame Drop)**:
-  - Prioritas 1: mengikuti wajah bergerak secara kontinu pada **30–60 fps** dengan *rack focus* sinematik (cukup tap wajah/objek lain untuk memindahkan fokus).
-  - Prioritas 2: saat wajah menoleh atau memotret hewan/kendaraan, `yolox_w8a8.tflite` di stream preview terpisah (`~5.5 Hz`) menahan fokus di zona kepala/objek tanpa menyentuh jalur rekam 2K/4K 60fps.
-- **Pemilih Langsung Resolusi & FPS**: tap badge resolusi/FPS di atas (`4K · 60` / `2K · 60`) langsung membuka panel chip **RESOLUTION (`720p · 1080p · 2K · 4K`)** & **FPS (`Auto · 24 · 30 · 60`)** tepat di bawahnya.
+- **Cinematic Face-Chasing + YOLOX Object-Tracking AF (0 Frame Drop)** + pemilih langsung Resolusi & FPS di badge atas (`4K · 60` / `2K · 60`).
 
 ### 4. Kontrol Pro, Tap-to-Focus & OMT Streaming
 - **Kontrol Pro**: Manual ISO (`50–3200`), Shutter (`1/2000s – 32s`), & Manual Focus.
-- **Tap-to-Focus + Switch Face Detection**: ketuk layar menangguhkan sementara prioritas wajah agar fokus mengunci titik ketukan; switch **Face Detection** bergaya iOS di Pengaturan; perbaikan sentuhan pil zoom agar tidak memicu fokus.
+- **Tap-to-Focus + Switch Face Detection**: ketuk layar menangguhkan sementara prioritas wajah & YOLOX tracker agar fokus mengunci titik ketukan.
 - **OMT Streaming**: streaming real-time ke vMix / OBS / OMT Viewer via WiFi + mDNS.
 
 ---
@@ -86,7 +79,7 @@ Dokumentasi teknis lengkap tersedia di [docs/ultra-detail-npu-features.md](docs/
 
 ### Prasyarat
 - **JDK 17**
-- Android SDK (API 36) & **Android NDK r28 (`28.0.13004108`)**
+- Android SDK (API 36, `minSdk 24`) & **Android NDK r28 (`28.0.13004108`)**
 
 ### Build Debug APK
 ```bash
@@ -102,7 +95,7 @@ Output APK: `app/build/outputs/apk/debug/OpenCameraOMT-debug.apk`
 
 | Library | Deskripsi | Lisensi |
 |---|---|---|
-| `libultraraw.so` | Hybrid CPU + Vulkan 1.1 Compute RAW Super-Resolution, Natural HDR, Radial RL, LoCA Defringe & NPU Post-Processing | GPLv3 |
+| `libultraraw.so` | Hybrid CPU + Vulkan 1.1 Compute RAW Super-Resolution, Shadow-Only Denoise/Lift, Natural HDR, Radial RL, LoCA Defringe & AI Post-Processing | GPLv3 |
 | `libomt.so` | Open Media Transport (OMT) protocol implementation | MIT |
 | `libvmx.so` | VMX low-latency video codec | MIT |
 | `libomtbridge.so` | JNI bridge antara Open Camera dan OMT/VMX | GPLv3 |
@@ -111,6 +104,6 @@ Output APK: `app/build/outputs/apk/debug/OpenCameraOMT-debug.apk`
 
 ## Dokumentasi & Lisensi
 
-- Dokumentasi fitur Ultra Detail & 8 Model Hexagon NPU: [docs/ultra-detail-npu-features.md](docs/ultra-detail-npu-features.md)
+- Dokumentasi fitur Ultra Detail, Profil Vivid & AI On-Device: [docs/ultra-detail-npu-features.md](docs/ultra-detail-npu-features.md)
 - Catatan teknis Vivo V70 & OriginOS 6: [docs/vivo-v70-originos6-notes.md](docs/vivo-v70-originos6-notes.md)
 - Dilisensikan di bawah **GNU General Public License v3.0** ([gpl-3.0.txt](gpl-3.0.txt)).

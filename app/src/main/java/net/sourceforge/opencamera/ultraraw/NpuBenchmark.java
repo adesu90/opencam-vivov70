@@ -24,10 +24,7 @@ import java.util.Locale;
 public final class NpuBenchmark {
     private static final String TAG = "NpuBenchmark";
     private static final String[] MODELS = {
-            "models/segformer_base_float.tflite",
             "models/depth_anything_v2_float.tflite",
-            "models/convnext_base_float.tflite",
-            "models/fcn_resnet50_float.tflite",
             "models/selfie_multiclass_256x256.tflite",
     };
 

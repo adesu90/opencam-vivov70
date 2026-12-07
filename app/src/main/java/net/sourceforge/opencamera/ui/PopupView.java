@@ -152,11 +152,15 @@ public class PopupView extends LinearLayout {
                 Log.d(TAG, "PopupView time 7: " + (System.nanoTime() - debug_time));
 
             if( !preview.isVideo() && photo_mode == MyApplicationInterface.PhotoMode.UltraDetail ) {
-                // Quick Film Simulation / Color Profile selector (processed in linear RAW)
-                final List<String> profile_labels = Arrays.asList("iPhone", "Sony", "Chrome", "Warm", "Mono", "ZEISS");
-                final List<String> profile_values = Arrays.asList("iphone", "sony_standard", "classic_chrome", "rich_warm", "monochrome", "zeiss");
+                // Quick Film Simulation / Color Profile selector:
+                // Both front & rear show "Vivid" (front runs untouched iPhone selfie pipeline; rear is exact clone of Sony).
+                final List<String> profile_labels = Arrays.asList("Vivid", "Sony", "Chrome", "Warm", "Mono", "ZEISS");
+                final List<String> profile_values = Arrays.asList("vivid", "sony_standard", "classic_chrome", "rich_warm", "monochrome", "zeiss");
                 String cur_profile_val = sharedPreferences.getString(
                         PreferenceKeys.UltraDetailColorProfilePreferenceKey, "zeiss");
+                if( "iphone".equals(cur_profile_val) ) {
+                    cur_profile_val = "vivid";
+                }
                 int cur_profile_idx = profile_values.indexOf(cur_profile_val);
                 String cur_profile_label = (cur_profile_idx >= 0) ? profile_labels.get(cur_profile_idx) : "Sony";
                 addIosHeader(getResources().getString(R.string.ultra_detail_color_profile_title));

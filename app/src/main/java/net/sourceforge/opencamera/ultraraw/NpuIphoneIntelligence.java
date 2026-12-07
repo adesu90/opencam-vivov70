@@ -36,7 +36,6 @@ import java.util.Map;
 public final class NpuIphoneIntelligence {
     private static final String TAG = "NpuIphoneIntel";
 
-    private static final String CLASSIFIER_ASSET = "models/convnext_base_float.tflite";
     private static final String LANDMARK_ASSET   = "models/face_landmark_with_attention.tflite";
     private static final String DEPTH_ASSET      = "models/depth_anything_v2_float.tflite";
     private static final String ESRGAN_ASSET     = "models/real_esrgan_x4plus_float.tflite";
@@ -111,11 +110,6 @@ public final class NpuIphoneIntelligence {
 
     // ---------------------------------------------------------------- Interpreters
 
-    private static final Object CLASSIFIER_LOCK = new Object();
-    private static Interpreter classifierInterp = null;
-    private static Delegate classifierDelegate = null;
-    private static String classifierDelegateName = "NONE";
-    private static boolean classifierInitAttempted = false;
 
     private static final Object LANDMARK_LOCK = new Object();
     private static Interpreter landmarkInterp = null;
@@ -179,154 +173,6 @@ public final class NpuIphoneIntelligence {
         Log.i(TAG, tag + " ready on XNNPACK_CPU in=" + Arrays.toString(interp.getInputTensor(0).shape())
                 + " out=" + Arrays.toString(interp.getOutputTensor(0).shape()));
         return interp;
-    }
-
-    // ---------------------------------------------------------------- 1. Scene Classifier
-
-    public static SceneContext classifyScene(Context context, Bitmap sourceBitmap) {
-        if (context == null || sourceBitmap == null || sourceBitmap.isRecycled()) return null;
-        synchronized (CLASSIFIER_LOCK) {
-            if (!classifierInitAttempted) {
-                classifierInitAttempted = true;
-                try {
-                    MappedByteBuffer buf = loadModelFile(context.getApplicationContext(), CLASSIFIER_ASSET);
-                    if (buf != null) {
-                        String[] n = new String[1];
-                        Delegate[] d = new Delegate[1];
-                        classifierInterp = createInterpreter(buf, "CONVNEXT_BASE_SCENE", n, d);
-                        classifierDelegateName = n[0];
-                        classifierDelegate = d[0];
-                    }
-                } catch (Throwable e) {
-                    Log.e(TAG, "Classifier init failed: " + e.getMessage());
-                }
-            }
-            if (classifierInterp == null) return null;
-
-            Bitmap scaled = null;
-            try {
-                final long t0 = System.nanoTime();
-                Tensor inT = classifierInterp.getInputTensor(0);
-                Tensor outT = classifierInterp.getOutputTensor(0);
-                int[] inShape = inT.shape(); // [1, H, W, 3]
-                int inH = inShape[1], inW = inShape[2];
-                scaled = Bitmap.createScaledBitmap(sourceBitmap, inW, inH, true);
-                int[] px = new int[inW * inH];
-                scaled.getPixels(px, 0, inW, 0, 0, inW, inH);
-
-                // Also measure quick scene warmth (upper half) and darkness for sunset/night gating
-                double upperWarm = 0, darkPx = 0, brightPx = 0;
-                int upperCount = (inH / 2) * inW;
-                ByteBuffer inBuf;
-                if (inT.dataType() == DataType.UINT8) {
-                    inBuf = ByteBuffer.allocateDirect(inW * inH * 3);
-                    inBuf.order(ByteOrder.nativeOrder());
-                    for (int i = 0; i < px.length; i++) {
-                        int p = px[i];
-                        int r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
-                        inBuf.put((byte) r);
-                        inBuf.put((byte) g);
-                        inBuf.put((byte) b);
-                        int lum = (r * 54 + g * 183 + b * 19) >> 8;
-                        if (lum < 45) darkPx++;
-                        if (lum > 215) brightPx++;
-                        if (i < upperCount && r > b + 20 && lum > 90) upperWarm++;
-                    }
-                } else {
-                    // Qualcomm AI Hub ConvNeXt-Base expects RGB float32 in [0.0, 1.0]
-                    inBuf = ByteBuffer.allocateDirect(inW * inH * 3 * 4);
-                    inBuf.order(ByteOrder.nativeOrder());
-                    final float inv255 = 1.0f / 255.0f;
-                    for (int i = 0; i < px.length; i++) {
-                        int p = px[i];
-                        int r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
-                        inBuf.putFloat(r * inv255);
-                        inBuf.putFloat(g * inv255);
-                        inBuf.putFloat(b * inv255);
-                        int lum = (r * 54 + g * 183 + b * 19) >> 8;
-                        if (lum < 45) darkPx++;
-                        if (lum > 215) brightPx++;
-                        if (i < upperCount && r > b + 20 && lum > 90) upperWarm++;
-                    }
-                }
-                inBuf.rewind();
-
-                int numClasses = outT.shape()[outT.shape().length - 1];
-                int elemBytes = (outT.dataType() == DataType.FLOAT32) ? 4 : 1;
-                ByteBuffer outBuf = ByteBuffer.allocateDirect(numClasses * elemBytes);
-                outBuf.order(ByteOrder.nativeOrder());
-                classifierInterp.run(inBuf, outBuf);
-                outBuf.rewind();
-
-                float[] scores = new float[numClasses];
-                float maxV = -1e30f;
-                int topIdx = 0;
-                for (int c = 0; c < numClasses; c++) {
-                    float v = (outT.dataType() == DataType.FLOAT32) ? outBuf.getFloat() : ((outBuf.get() & 0xFF) / 255.0f);
-                    scores[c] = v;
-                    if (v > maxV) {
-                        maxV = v;
-                        topIdx = c;
-                    }
-                }
-                // Check if output is already probabilities or raw logits
-                float sumP = 0f;
-                for (float v : scores) sumP += v;
-                if (sumP < 0.9f || sumP > 1.1f || maxV > 1.05f) {
-                    float expSum = 0f;
-                    for (int c = 0; c < numClasses; c++) {
-                        scores[c] = (float) Math.exp(scores[c] - maxV);
-                        expSum += scores[c];
-                    }
-                    float inv = 1.0f / Math.max(1e-6f, expSum);
-                    for (int c = 0; c < numClasses; c++) scores[c] *= inv;
-                }
-
-                // Aggregate ImageNet-1000 probabilities into photographic scene categories
-                float foodP = 0f, flowerP = 0f, sunsetP = 0f, nightCue = 0f;
-                // ImageNet-1000 food / dish / fruit / beverage classes (923..969)
-                for (int c = 923; c <= Math.min(969, numClasses - 1); c++) foodP += scores[c];
-                // Restaurant / dining table / bakery / plate cues (415, 504, 532, 762, 922)
-                int[] foodExtra = {415, 504, 532, 762, 922};
-                for (int c : foodExtra) if (c < numClasses) foodP += 0.5f * scores[c];
-
-                // ImageNet-1000 flower / blossom classes (985=daisy, 986=orchid, 944=artichoke, 738=pot, 987..998)
-                int[] flowerClasses = {985, 986, 309, 325, 326, 738, 946};
-                for (int c : flowerClasses) if (c < numClasses) flowerP += scores[c];
-
-                // Outdoor horizon / seashore / lakeside / valley / promontory / volcano (970..980)
-                for (int c = 970; c <= Math.min(980, numClasses - 1); c++) sunsetP += scores[c];
-                float warmSkyFrac = (float) (upperWarm / Math.max(1, upperCount));
-                float sunsetScore = Math.min(1f, (sunsetP * 0.7f + 0.5f) * Math.max(0f, (warmSkyFrac - 0.14f) / 0.30f));
-
-                // Night / city lights: dark majority + specular point lights
-                float darkFrac = (float) (darkPx / px.length);
-                float brightFrac = (float) (brightPx / px.length);
-                int[] nightClasses = {562, 629, 718, 819, 829, 858, 919}; // fountain, spotlight, pier, stage, streetcar, theater
-                for (int c : nightClasses) if (c < numClasses) nightCue += scores[c];
-                float nightScore = (darkFrac > 0.42f)
-                        ? Math.min(1f, ((darkFrac - 0.42f) / 0.30f) * (0.65f + 0.35f * Math.min(1f, brightFrac * 15f + nightCue)))
-                        : 0f;
-
-                // ImageNet-1000 animal/pet/bird/wildlife classes (0..397) for on-demand FCN-ResNet50 gating
-                float animalP = 0f;
-                for (int c = 0; c <= Math.min(397, numClasses - 1); c++) animalP += scores[c];
-
-                double ms = (System.nanoTime() - t0) / 1_000_000.0;
-                return new SceneContext(
-                        Math.min(1f, foodP * 1.4f),
-                        Math.min(1f, flowerP * 1.6f),
-                        sunsetScore,
-                        nightScore,
-                        Math.min(1f, animalP),
-                        topIdx, scores[topIdx], ms, classifierDelegateName);
-            } catch (Throwable e) {
-                Log.w(TAG, "Scene classification failed: " + e.getMessage());
-                return null;
-            } finally {
-                if (scaled != null && scaled != sourceBitmap) scaled.recycle();
-            }
-        }
     }
 
     // ---------------------------------------------------------------- 2. Face Landmarker (Eyes/Iris & Lips)

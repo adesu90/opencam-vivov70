@@ -25,6 +25,7 @@ constexpr int COLOR_PROFILE_A6000_VIVID    = 4;
 constexpr int COLOR_PROFILE_ZEISS          = 5;
 // Bright, colourful "smartphone HDR" look calibrated to iPhone 16 reference photos
 constexpr int COLOR_PROFILE_IPHONE         = 6;
+constexpr int COLOR_PROFILE_VIVID          = 7;
 
 struct UltraRawMetadata {
     int width = 0;
@@ -116,6 +117,9 @@ struct PipelineConfig {
     // Natural HDR (multi-exposure +EV shadow frames): brighter midtone anchor, relaxed
     // highlight-headroom gain cap and no midday pull-down. Off for normal Ultra Detail.
     bool naturalHdr = false;
+    // Extra halo-free regional shadow lift (EV) on top of the profile's own tone; 0 = off.
+    // Used by the rear iPhone look, which is Sony Standard colour + slightly brighter dark areas.
+    float extraShadowEv = 0.0f;
     // Filmic highlight shoulder white point (linear scene radiance mapped to near-white).
     // Larger = longer shoulder so bright HDR skies keep gradation instead of flattening.
     float highlightWhitePoint = 3.8f;

@@ -1573,7 +1573,11 @@ public class MainUI {
         }
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(main_activity);
         String profile = prefs.getString(PreferenceKeys.UltraDetailColorProfilePreferenceKey, "zeiss");
-        if (profile == null || "sony_standard".equals(profile)) {
+        preview.refreshSubjectTracker();
+        boolean isFrontCam = (preview.getCameraController() != null
+                && preview.getCameraController().getFacing() == CameraController.Facing.FACING_FRONT);
+        if (profile == null || "sony_standard".equals(profile)
+                || (!isFrontCam && ("vivid".equals(profile) || "iphone".equals(profile)))) {
             tv.setLayerPaint(null);
             return;
         }
@@ -1616,7 +1620,7 @@ public class MainUI {
                     0,     0,     0.91f, 0, 2f,
                     0,     0,     0,     1, 0
             });
-        } else if ("iphone".equals(profile)) {
+        } else if ("iphone".equals(profile) || (isFrontCam && "vivid".equals(profile))) {
             // iPhone look approximation for the live preview: brighter, more colourful, cooler-blue
             // skies and richer greens (the saved photo gets the full per-hue / face processing)
             cm.setSaturation(1.16f);

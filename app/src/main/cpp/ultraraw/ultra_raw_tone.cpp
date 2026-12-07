@@ -798,13 +798,11 @@ static inline void applyIphoneColor(float& r, float& g, float& b, float lum, flo
             * smoothstep(0.002f, 0.012f, lum);
 
     // Luminance-preserving vibrance sculpt
-    // Tahap 1 colour retune (measured vs iPhone): a bit more general vibrance, foliage excluded
-    // from it and calmed when already dense (it was boosted in 3 stages to ~0.59 vs iPhone ~0.31),
-    // and a stronger sky boost that also reaches bright skies outside the midtone mask.
+    // A bit more general vibrance (foliage excluded from it), and a moderate sky boost that also
+    // reaches bright skies outside the midtone mask (0.40 pushed the blue channel into clipping).
     float satScale = 1.0f + cd * 1.25f * midMask * (1.0f - 0.55f * s) * (1.0f - 0.65f * skinW) * (1.0f - folW);
     satScale *= 1.0f
-            + 0.40f * skyW * (1.0f - smoothstep(0.55f, 0.85f, s)) * smoothstep(0.04f, 0.20f, lum)
-            - 0.14f * folW * smoothstep(0.30f, 0.60f, s)
+            + 0.20f * skyW * (1.0f - smoothstep(0.55f, 0.85f, s)) * smoothstep(0.04f, 0.20f, lum)
             + 0.10f * redW * (1.0f - smoothstep(0.55f, 0.85f, s))
             - 0.16f * yelW * smoothstep(0.60f, 0.90f, s)
             - 0.18f * orW
@@ -823,14 +821,8 @@ static inline void applyIphoneColor(float& r, float& g, float& b, float lum, flo
         g *= density;
         b *= density * (1.0f + 0.010f * skyW);
     }
-    if (folW > 0.0f) {
-        // Dense, calm, true-leaf green calibrated to iPhone 16 (L ~ 0.40, H ~ 88-95 deg):
-        // Optical density tames bright sunlit glare and trims excess yellow-red into authentic leaf green.
-        const float folDensity = 1.0f - 0.06f * folW;
-        r *= folDensity * (1.0f - 0.065f * folW);
-        g *= folDensity * (1.0f + 0.015f * folW);
-        b *= folDensity * (1.0f + 0.020f * folW);
-    }
+    // Foliage keeps its natural warm yellow-green (no density/hue shift, no extra desaturation):
+    // the user prefers the Sony leaf rendering (hue ~74 deg, sat ~0.55) over a cooler iPhone green.
     if (yelW > 0.0f) {
         // Golden-amber yellow (removes neon acid-green cast on yellow shirts/objects)
         r *= 1.0f + 0.045f * yelW;
@@ -873,6 +865,76 @@ static inline uint32_t dbgPackSrgb(float r, float g, float b) {
         return static_cast<uint32_t>(std::max(0, std::min(255, static_cast<int>(s * 255.0f + 0.5f))));
     };
     return 0xFF000000u | (enc(r) << 16) | (enc(g) << 8) | enc(b);
+}
+
+// Separable square min (isMax=false) or max filter of radius r on a w x h float image.
+static void minMaxFilter(std::vector<float>& img, int w, int h, int r, bool isMax, int numThreads) {
+    std::vector<float> tmp(img.size());
+    parallelFor(0, h, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const size_t row = static_cast<size_t>(y) * w;
+            for (int x = 0; x < w; ++x) {
+                float v = img[row + x];
+                for (int k = std::max(0, x - r); k <= std::min(w - 1, x + r); ++k) {
+                    v = isMax ? std::max(v, img[row + k]) : std::min(v, img[row + k]);
+                }
+                tmp[row + x] = v;
+            }
+        }
+    });
+    parallelFor(0, h, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const int y0 = std::max(0, y - r), y1 = std::min(h - 1, y + r);
+            for (int x = 0; x < w; ++x) {
+                float v = tmp[static_cast<size_t>(y) * w + x];
+                for (int k = y0; k <= y1; ++k) {
+                    const float t = tmp[static_cast<size_t>(k) * w + x];
+                    v = isMax ? std::max(v, t) : std::min(v, t);
+                }
+                img[static_cast<size_t>(y) * w + x] = v;
+            }
+        }
+    });
+}
+
+// Separable Gaussian blur (radius 3 sigma, clamped edges) on a w x h float image.
+static void gaussianBlurFloat(std::vector<float>& img, int w, int h, float sigma, int numThreads) {
+    const int r = std::max(1, static_cast<int>(std::ceil(3.0f * sigma)));
+    std::vector<float> k(2 * r + 1);
+    float ks = 0.0f;
+    for (int i = -r; i <= r; ++i) { k[i + r] = std::exp(-(i * i) / (2.0f * sigma * sigma)); ks += k[i + r]; }
+    for (float& v : k) v /= ks;
+    std::vector<float> tmp(img.size());
+    parallelFor(0, h, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            const size_t row = static_cast<size_t>(y) * w;
+            for (int x = 0; x < w; ++x) {
+                float acc = 0.0f;
+                for (int i = -r; i <= r; ++i) acc += k[i + r] * img[row + std::min(w - 1, std::max(0, x + i))];
+                tmp[row + x] = acc;
+            }
+        }
+    });
+    parallelFor(0, h, numThreads, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            for (int x = 0; x < w; ++x) {
+                float acc = 0.0f;
+                for (int i = -r; i <= r; ++i) {
+                    acc += k[i + r] * tmp[static_cast<size_t>(std::min(h - 1, std::max(0, y + i))) * w + x];
+                }
+                img[static_cast<size_t>(y) * w + x] = acc;
+            }
+        }
+    });
+}
+
+// iPhone highlight gamut guard: the gain that brings a pixel's largest channel softly under ~0.985
+// (keeps hue and saturation, only lowers brightness; avoids a flat 255 blue channel in skies).
+static inline float iphoneGamutGain(float maxC) {
+    const float knee = 0.80f, top = 0.985f;
+    if (maxC <= knee) return 1.0f;
+    const float lim = knee + (top - knee) * (1.0f - std::exp(-(maxC - knee) / (top - knee)));
+    return lim / maxC;
 }
 
 void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
@@ -1190,14 +1252,18 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
         });
     }
 
-    // Step 2.6 (iPhone): mid-ISO luma-guided chroma denoise over ALL luminances. The step-3 clean
-    // below only reaches dark pixels with a 5x5 kernel, so ISO 300-1600 walls kept blue/yellow
-    // speckle. Chroma (normalised by luminance) is joint-bilateral filtered on a 1/4 grid guided by
-    // log luma, then upsampled and blended back except where full-res luma departs from the local
-    // grid luma (edges, fine coloured detail). Luminance is preserved exactly. Off below ISO 150.
-    if (cfg.colorProfile == COLOR_PROFILE_IPHONE) {
-        const float isoT = std::max(0.0f, std::min(1.0f, (static_cast<float>(meta.iso) - 150.0f) / 1450.0f));
-        const float cdnStrength = isoT * isoT * (3.0f - 2.0f * isoT);
+    // Step 2.6: Luma-guided chroma denoise (1/4 grid joint-bilateral).
+    // - iPhone: all luminances (ISO >= 150)
+    // - Vivid (extraShadowEv > 0): strictly shadow pixels (lum < 0.28) so lifted darks have zero
+    //   colour speckle while bright areas / sky (lum >= 0.28) are 0% touched!
+    const bool vividShadowClean = (cfg.extraShadowEv > 0.0f);
+    if (cfg.colorProfile == COLOR_PROFILE_IPHONE || vividShadowClean) {
+        const float isoStart = vividShadowClean ? 80.0f : 150.0f;
+        const float isoSpan  = vividShadowClean ? 720.0f : 1450.0f;
+        const float isoT = std::max(0.0f, std::min(1.0f, (static_cast<float>(meta.iso) - isoStart) / isoSpan));
+        const float cdnStrength = vividShadowClean
+                ? (0.35f + 0.65f * isoT * isoT * (3.0f - 2.0f * isoT))
+                : (isoT * isoT * (3.0f - 2.0f * isoT));
         if (cdnStrength > 0.01f && W >= 64 && H >= 64) {
             constexpr int F = 4;
             constexpr int R = 3;
@@ -1259,9 +1325,12 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                         if (k < 0.01f) continue;
                         float r = srgbLin[i * 3], g = srgbLin[i * 3 + 1], b = srgbLin[i * 3 + 2];
                         const float lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                        const float darkGate = vividShadowClean ? (1.0f - smoothstep(0.12f, 0.28f, lum)) : 1.0f;
+                        const float ke = k * darkGate;
+                        if (ke < 0.01f) continue;
                         const float ncr = (r - lum) / (lum + kEps), ncb = (b - lum) / (lum + kEps);
-                        const float ncr2 = ncr + k * (sampleBilinearFloat(crs2, ws, hs, fx, fy) - ncr);
-                        const float ncb2 = ncb + k * (sampleBilinearFloat(cbs2, ws, hs, fx, fy) - ncb);
+                        const float ncr2 = ncr + ke * (sampleBilinearFloat(crs2, ws, hs, fx, fy) - ncr);
+                        const float ncb2 = ncb + ke * (sampleBilinearFloat(cbs2, ws, hs, fx, fy) - ncb);
                         r = std::max(0.0f, lum + ncr2 * (lum + kEps));
                         b = std::max(0.0f, lum + ncb2 * (lum + kEps));
                         g = std::max(0.0f, (lum - 0.2126f * r - 0.0722f * b) / 0.7152f);
@@ -1270,6 +1339,62 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                 }
             });
         }
+    }
+
+    // Step 2.7 (Vivid shadow-only): Edge-preserving 5x5 bilateral luma denoise strictly in darks
+    // (lum < 0.26) BEFORE the shadow lift so raising shadows by +0.65 EV never amplifies grain,
+    // while bright areas & sky (lum >= 0.26) stay 100% untouched and razor-sharp!
+    if (vividShadowClean && W >= 32 && H >= 32) {
+        const float isoN = std::max(0.0f, std::min(1.0f, (static_cast<float>(meta.iso) - 80.0f) / 1120.0f));
+        const float sigmaLog = 0.16f + 0.16f * isoN; // edge-preserving threshold in EV stops
+        const float inv2SigLog2 = 1.0f / (2.0f * sigmaLog * sigmaLog);
+        const float maxBlend = 0.40f + 0.45f * isoN;
+        constexpr int LUT_N = 256;
+        constexpr float LUT_MAX = 6.0f;
+        constexpr float LUT_SCALE = (LUT_N - 1) / LUT_MAX;
+        float expLut[LUT_N];
+        for (int k = 0; k < LUT_N; ++k) expLut[k] = std::exp(-static_cast<float>(k) / LUT_SCALE);
+        float spW[5][5];
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx)
+                spW[dy + 2][dx + 2] = std::exp(-static_cast<float>(dx * dx + dy * dy) / (2.0f * 1.45f * 1.45f));
+
+        std::vector<float> cleanLog(logLuma);
+        parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const size_t row = static_cast<size_t>(y) * W;
+                for (int x = 0; x < W; ++x) {
+                    const size_t i = row + x;
+                    const float l0 = logLuma[i];
+                    if (l0 >= -1.94f) continue; // exp2(-1.94) ~= 0.26 -> skip all midtones, brights & sky!
+                    const float lum = std::exp2(l0);
+                    const float darkW = maxBlend * (1.0f - smoothstep(0.08f, 0.26f, lum));
+                    if (darkW < 0.01f) continue;
+                    float sumL = 0.0f, sumW = 0.0f;
+                    for (int dy = -2; dy <= 2; ++dy) {
+                        const int ny = clampIdx(y + dy, H - 1);
+                        const size_t nRow = static_cast<size_t>(ny) * W;
+                        for (int dx = -2; dx <= 2; ++dx) {
+                            const int nx = clampIdx(x + dx, W - 1);
+                            const float nl = logLuma[nRow + nx];
+                            const float d = nl - l0;
+                            const int li = std::min(LUT_N - 1, static_cast<int>(d * d * inv2SigLog2 * LUT_SCALE));
+                            const float w = spW[dy + 2][dx + 2] * expLut[li];
+                            sumL += nl * w;
+                            sumW += w;
+                        }
+                    }
+                    const float filtL = (sumW > 1e-5f) ? (sumL / sumW) : l0;
+                    const float newL = l0 + darkW * (filtL - l0);
+                    cleanLog[i] = newL;
+                    const float ratio = std::exp2(newL - l0);
+                    srgbLin[i * 3 + 0] *= ratio;
+                    srgbLin[i * 3 + 1] *= ratio;
+                    srgbLin[i * 3 + 2] *= ratio;
+                }
+            }
+        });
+        logLuma.swap(cleanLog);
     }
 
     // Step 3: Chroma-only denoise (deep shadow clean at base ISO; ISO-adaptive 5x5 at night)
@@ -1336,9 +1461,9 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
             * (1.0f - smoothstep(0.14f, 0.28f, p50Lum * autoExpGain));
     const bool useRegionalHdrShadow = (colorProfile == COLOR_PROFILE_IPHONE || colorProfile == COLOR_PROFILE_ZEISS);
     const float regionalHdrScale = (colorProfile == COLOR_PROFILE_ZEISS) ? 0.85f : 1.0f;
-    // iPhone: 0.72x because the deep toe is now lifted too (blackAnchor below), so mid-shadows
-    // no longer need the full lift to read open; the full amount flattened walls/foliage (HDR look).
-    const float iphoneRegionalScale = (colorProfile == COLOR_PROFILE_IPHONE) ? 0.72f : 1.0f;
+    // iPhone: 0.50x because the deep toe is lifted too (blackAnchor below); more flattened
+    // walls/foliage and washed out sunlit wood (gate ~2x a Sony render), less left shadows heavy.
+    const float iphoneRegionalScale = (colorProfile == COLOR_PROFILE_IPHONE) ? 0.50f : 1.0f;
     const float iphoneLocalShadowEv = useRegionalHdrShadow
             ? regionalHdrScale * iphoneRegionalScale
                     * (0.12f + (0.28f + 0.78f * iphoneBacklitNeed) * iphoneLitScene + 1.10f * backlightExtraEv)
@@ -1359,6 +1484,40 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
         }
     }
 
+    // iPhone: region luminance for the shadow lift that ignores thin dark structures. A grey closing
+    // (max then min, 9 px at half res) erases wires, cables and twigs against a bright sky while large
+    // dark areas (gate, door, trees) keep their own level, so only real shadow regions get lifted.
+    const float extraShadowEv = cfg.extraShadowEv;
+    const bool iphoneThinGuard = ((colorProfile == COLOR_PROFILE_IPHONE) && useRegionalHdrShadow)
+            || extraShadowEv > 0.0f;
+    std::vector<float> regionLumHalf;
+    const int wc = (W + 1) / 2, hc = (H + 1) / 2;
+    if (iphoneThinGuard) {
+        regionLumHalf.assign(static_cast<size_t>(wc) * hc, 0.0f);
+        parallelFor(0, hc, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                for (int x = 0; x < wc; ++x) {
+                    float acc = 0.0f;
+                    for (int dy = 0; dy < 2; ++dy) {
+                        for (int dx = 0; dx < 2; ++dx) {
+                            const size_t j = (static_cast<size_t>(std::min(H - 1, 2 * y + dy)) * W
+                                    + std::min(W - 1, 2 * x + dx)) * 3;
+                            acc += 0.2126f * srgbLin[j] + 0.7152f * srgbLin[j + 1] + 0.0722f * srgbLin[j + 2];
+                        }
+                    }
+                    regionLumHalf[static_cast<size_t>(y) * wc + x] = 0.25f * acc;
+                }
+            }
+        });
+        minMaxFilter(regionLumHalf, wc, hc, 4, true, numThreads);
+        minMaxFilter(regionLumHalf, wc, hc, 4, false, numThreads);
+        gaussianBlurFloat(regionLumHalf, wc, hc, 2.25f, numThreads);
+    }
+    // iPhone: final linear RGB is kept so the highlight gamut guard can use a smooth gain map
+    const bool iphoneGamut = (colorProfile == COLOR_PROFILE_IPHONE);
+    std::vector<float> iphonePost;
+    if (iphoneGamut) iphonePost.resize(N * 3);
+
     // GPU Acceleration: execute entire Step-4 per-pixel 3D pop + chroma clean + Filmic S-curve +
     // all 5 Film Profiles + AgX highlight roll-off + sRGB ARGB8888 pack on Vulkan 1.1 GPU (Adreno 722).
     // Automatically falls through to CPU below if Vulkan is unavailable.
@@ -1366,7 +1525,8 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
     const std::vector<float>& activeCb = useNightChroma ? smoothCb : shadowCb;
     // Natural HDR uses a longer highlight white point than the GPU shader's fixed 3.8 shoulder,
     // so run the CPU tone path for HDR (preserves bright-sky gradation). GPU is used otherwise.
-    if (!cfg.naturalHdr && tryGpuApplyToneMapAndColorScience(
+    // (the extra region shadow lift only exists in the CPU path)
+    if (!cfg.naturalHdr && extraShadowEv <= 0.0f && tryGpuApplyToneMapAndColorScience(
             srgbLin, logLuma, fineBlur,
             l2, w2, h2, l3, w3, h3, l4, w4, h4, l5, w5, h5,
             activeCr, activeCb, W, H,
@@ -1441,7 +1601,12 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                     // halo can ever form along edges, while uniform shadow regions keep full micro-contrast!
                     const float logDiff = logLuma[i] - macroLog;
                     const float bilatW = std::exp(-(logDiff * logDiff) / (2.0f * 0.65f * 0.65f));
-                    const float effLum = std::max(lum, std::exp2(logLuma[i] + bilatW * (macroLog - logLuma[i])));
+                    float effLum = std::max(lum, std::exp2(logLuma[i] + bilatW * (macroLog - logLuma[i])));
+                    if (iphoneThinGuard) {
+                        effLum = std::max(effLum, sampleBilinearFloat(regionLumHalf, wc, hc,
+                                (static_cast<float>(x) + 0.5f) * 0.5f - 0.5f,
+                                (static_cast<float>(y) + 0.5f) * 0.5f - 0.5f));
+                    }
                     const float regionMask = 1.0f - smoothstep(0.025f, 0.22f, effLum);
                     const float pixelHlGuard = 1.0f - smoothstep(0.20f, 0.45f, lum);
                     // iPhone: smooth toe, deep shadows (black motorbike, under-car) get lifted with
@@ -1463,11 +1628,33 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                                            * smoothstep(0.003f, 0.050f, lum);
                     totalLogBoost += effectiveShadowLiftEv * shadowMask;
                 }
+                float shadowLiftFrac = 0.0f;
+                if (extraShadowEv > 0.0f && w5 >= 2 && h5 >= 2) {
+                    // Vivid shadow-only region lift: strictly dark regions (lum < 0.28, regLum < 0.20).
+                    // Grey-closed regionLumHalf ensures thin dark wires/twigs against bright sky stay dark,
+                    // and bright areas/sky (lum >= 0.28) receive EXACTLY 0.0 EV (100% identical to Sony!).
+                    const float fx4e = (static_cast<float>(x) + 0.5f) * 0.0625f - 0.5f;
+                    const float fx5e = (static_cast<float>(x) + 0.5f) * 0.03125f - 0.5f;
+                    const float macroLogE = 0.5f * (sampleBilinearFloat(l4, w4, h4, fx4e, fy4)
+                            + sampleBilinearFloat(l5, w5, h5, fx5e, fy5));
+                    const float dE = logLuma[i] - macroLogE;
+                    const float bwE = std::exp(-(dE * dE) / (2.0f * 0.65f * 0.65f));
+                    float regLum = std::max(lum, std::exp2(logLuma[i] + bwE * (macroLogE - logLuma[i])));
+                    regLum = std::max(regLum, sampleBilinearFloat(regionLumHalf, wc, hc,
+                            (static_cast<float>(x) + 0.5f) * 0.5f - 0.5f,
+                            (static_cast<float>(y) + 0.5f) * 0.5f - 0.5f));
+                    shadowLiftFrac = (1.0f - smoothstep(0.025f, 0.20f, regLum))
+                                   * (1.0f - smoothstep(0.12f, 0.28f, lum))
+                                   * smoothstep(0.0015f, 0.012f, lum);
+                    totalLogBoost += extraShadowEv * shadowLiftFrac;
+                }
                 if (ft > 0.0f) {
                     const float fineDetail = logLuma[i] - fineBlur[i];
                     const float mag = std::fabs(fineDetail);
                     const float texGate = mag / (mag + 0.025f);
-                    totalLogBoost += std::max(-0.22f, std::min(0.22f, fineDetail * ft * texGate * scaleGate));
+                    // Gently damp micro-sharpening strictly inside lifted shadows so grain stays invisible
+                    const float ftDamp = 1.0f - 0.55f * shadowLiftFrac;
+                    totalLogBoost += std::max(-0.22f, std::min(0.22f, fineDetail * ft * ftDamp * texGate * scaleGate));
                 }
                 if (lc > 0.0f) {
                     const float fx2 = (static_cast<float>(x) + 0.5f) * 0.25f - 0.5f;
@@ -1854,6 +2041,12 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                     }
                 }
 
+                if (iphoneGamut) {
+                    iphonePost[idx + 0] = r;
+                    iphonePost[idx + 1] = g;
+                    iphonePost[idx + 2] = b;
+                    continue;
+                }
                 const uint8_t R = linearToSrgb8(r);
                 const uint8_t G = linearToSrgb8(g);
                 const uint8_t B = linearToSrgb8(b);
@@ -1862,6 +2055,47 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
             }
         }
     });
+
+    if (iphoneGamut) {
+        // Gain map at half res: per-pixel gamut gain, opened (min then max, 9 px) so thin dark wires
+        // take the gain of the sky around them (no bright rim along cables), then smoothed.
+        std::vector<float> gainHalf(static_cast<size_t>(wc) * hc, 1.0f);
+        parallelFor(0, hc, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                for (int x = 0; x < wc; ++x) {
+                    float mx = 0.0f;
+                    for (int c = 0; c < 3; ++c) {
+                        float acc = 0.0f;
+                        for (int dy = 0; dy < 2; ++dy) {
+                            for (int dx = 0; dx < 2; ++dx) {
+                                acc += iphonePost[(static_cast<size_t>(std::min(H - 1, 2 * y + dy)) * W
+                                        + std::min(W - 1, 2 * x + dx)) * 3 + c];
+                            }
+                        }
+                        mx = std::max(mx, 0.25f * acc);
+                    }
+                    gainHalf[static_cast<size_t>(y) * wc + x] = iphoneGamutGain(mx);
+                }
+            }
+        });
+        minMaxFilter(gainHalf, wc, hc, 4, false, numThreads);
+        minMaxFilter(gainHalf, wc, hc, 4, true, numThreads);
+        gaussianBlurFloat(gainHalf, wc, hc, 3.0f, numThreads);
+        parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y) {
+                const float fy = (static_cast<float>(y) + 0.5f) * 0.5f - 0.5f;
+                for (int x = 0; x < W; ++x) {
+                    const size_t i = static_cast<size_t>(y) * W + x;
+                    const float gk = sampleBilinearFloat(gainHalf, wc, hc, (static_cast<float>(x) + 0.5f) * 0.5f - 0.5f, fy);
+                    const uint8_t R = linearToSrgb8(iphonePost[i * 3 + 0] * gk);
+                    const uint8_t G = linearToSrgb8(iphonePost[i * 3 + 1] * gk);
+                    const uint8_t B = linearToSrgb8(iphonePost[i * 3 + 2] * gk);
+                    outArgb8888[i] = (0xFFu << 24) | (static_cast<uint32_t>(R) << 16)
+                                   | (static_cast<uint32_t>(G) << 8) | static_cast<uint32_t>(B);
+                }
+            }
+        });
+    }
 }
 
 } // namespace ultraraw

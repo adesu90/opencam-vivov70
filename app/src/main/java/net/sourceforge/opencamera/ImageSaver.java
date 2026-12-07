@@ -942,17 +942,16 @@ public class ImageSaver extends Thread {
 
                     // Hexagon NPU Suite (Semantic Masking + Full-Scene + Intelligence + Ultra HDR Gainmap):
                     // Runs ONLY in iPhone (full color + intelligence) and ZEISS (100% original ZEISS
-                    // colors preserved, pure intelligence/detail/HDR/depth/eyes/zoom-SR only).
-                    // Sony & other profiles stay 100% pure CPU + Vulkan GPU with zero NPU passes.
-                    // Also skip in explicit manual ISO/Shutter/EV mode so brightness matches live preview 1:1.
-                    // Performance: runs read-only Selfie, SegFormer-Base, ConvNeXt-Base, and Depth-Anything-V2
-                    // in PARALLEL, and gates heavy FCN-ResNet50 (126MB) & Face-478pt on-demand!
-                    final boolean isIphoneOrZeiss =
-                            (colorProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_IPHONE
-                            || colorProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_ZEISS);
-                    final boolean neutralColorOnly =
+                    // Rear NPU suite runs for ZEISS and Vivid (both neutralColorOnly=true -> 0% color shift!).
+                    // - Vivid: pure-luminance backlit/dark-subject lift (<=+0.30 EV), eye catchlight,
+                    //   Portrait Bokeh 3D, >=4x Real-ESRGAN, NO Ultra HDR Gain Map.
+                    // - Sony & other profiles stay 100% pure CPU + Vulkan GPU with zero NPU passes.
+                    final boolean isZeissRear =
                             (colorProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_ZEISS);
-                    if (!honorManualExposure && isIphoneOrZeiss) {
+                    final boolean isVividRear =
+                            (colorProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_VIVID);
+                    final boolean neutralColorOnly = (isZeissRear || isVividRear);
+                    if (!honorManualExposure && (isZeissRear || isVividRear)) {
                         try {
                             if (!outputBitmap.isMutable()) {
                                 Bitmap mutableCopy = outputBitmap.copy(Bitmap.Config.ARGB_8888, true);
@@ -976,12 +975,19 @@ public class ImageSaver extends Thread {
 
                             final long tParInfer0 = System.nanoTime();
                             final Bitmap npuBmp = outputBitmap;
+                            // Rear iPhone look = Sony Standard colour + brighter dark areas (done natively):
+                            // no NPU colour/face/skin refinements. The person mask is still needed for the
+                            // hair guard of 3D Portrait Bokeh.
+                            final boolean iphoneRear = (colorProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_IPHONE);
+                            final boolean bokehPref = android.preference.PreferenceManager.getDefaultSharedPreferences(appContext)
+                                    .getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
                             java.util.concurrent.Future<net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks> fPerson =
-                                    npuInferPool.submit(() -> net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.analyze(appContext, npuBmp));
-                            java.util.concurrent.Future<net.sourceforge.opencamera.ultraraw.NpuSceneMasker.SceneMasks> fScene =
-                                    npuInferPool.submit(() -> net.sourceforge.opencamera.ultraraw.NpuSceneMasker.analyze(appContext, npuBmp, false));
-                            java.util.concurrent.Future<net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.SceneContext> fClass =
-                                    npuInferPool.submit(() -> net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.classifyScene(appContext, npuBmp));
+                                    (!iphoneRear || bokehPref)
+                                            ? npuInferPool.submit(() -> net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.analyze(appContext, npuBmp))
+                                            : null;
+                            // SegFormer scene masks, ConvNeXt scene class and FCN animal masks were removed:
+                            // measured over 12 photos they changed the image by 0.15-1.2/255 on average
+                            // (invisible) for ~1.5-2 s of CPU per photo (8.7 s more when FCN ran).
 
                             // Depth-Anything-V2 (~3.5 s, runs on the CPU: NNAPI does not take these float
                             // models on this device) only when 3D Portrait Bokeh needs it; for normal
@@ -993,22 +999,14 @@ public class ImageSaver extends Thread {
                                     : null;
 
                             net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks npuPersonMasks = null;
-                            net.sourceforge.opencamera.ultraraw.NpuSceneMasker.SceneMasks sceneMasks = null;
-                            net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.SceneContext sceneCtx = null;
-                            try { npuPersonMasks = fPerson.get(); } catch (Throwable e) { Log.w(TAG, "NPU person failed: " + e.getMessage()); }
-                            try { sceneMasks = fScene.get(); } catch (Throwable e) { Log.w(TAG, "NPU scene failed: " + e.getMessage()); }
-                            try { sceneCtx = fClass.get(); } catch (Throwable e) { Log.w(TAG, "NPU classify failed: " + e.getMessage()); }
-
-                            // On-demand heavy models: FCN-ResNet50 (126MB) ONLY if ConvNeXt detects an animal,
-                            // and 478-pt Face Landmarker ONLY if Selfie Multiclass detects skin/face!
-                            // FCN-ResNet50 costs ~8.7 s on the CPU: only when ConvNeXt is fairly sure there is
-                            // an animal (false positives on plain scenes sit at 0.06-0.17)
-                            if (sceneMasks != null && sceneCtx != null && sceneCtx.animalScore >= 0.35f) {
-                                sceneMasks = net.sourceforge.opencamera.ultraraw.NpuSceneMasker.populateAnimalMask(
-                                        appContext, npuBmp, sceneMasks);
+                            final net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.SceneContext sceneCtx = null;
+                            if (fPerson != null) {
+                                try { npuPersonMasks = fPerson.get(); } catch (Throwable e) { Log.w(TAG, "NPU person failed: " + e.getMessage()); }
                             }
+
+                            // 478-pt Face Landmarker ONLY if Selfie Multiclass detects skin/face
                             net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.FaceFeatures faceFeat =
-                                    (npuPersonMasks != null && npuPersonMasks.skinCoverage >= 0.002f)
+                                    (!iphoneRear && npuPersonMasks != null && npuPersonMasks.skinCoverage >= 0.002f)
                                             ? net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.detectFaceFeatures(
                                                     appContext, npuBmp, npuPersonMasks.faceMask,
                                                     npuPersonMasks.width, npuPersonMasks.height)
@@ -1019,7 +1017,7 @@ public class ImageSaver extends Thread {
                             boolean iphoneProfile = (colorProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_IPHONE);
                             float minSubj = iphoneProfile ? 0.008f : 0.025f;
                             float minSkin = iphoneProfile ? 0.0005f : 0.004f;
-                            if (npuPersonMasks != null && (npuPersonMasks.subjectCoverage >= minSubj || npuPersonMasks.skinCoverage >= minSkin)) {
+                            if (!iphoneRear && npuPersonMasks != null && (npuPersonMasks.subjectCoverage >= minSubj || npuPersonMasks.skinCoverage >= minSkin)) {
                                 long tNpuApply = System.nanoTime();
                                 float fillEv = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuNaturalRefinement(
                                         outputBitmap, npuPersonMasks.subjectMask, npuPersonMasks.skinMask, npuPersonMasks.faceMask,
@@ -1036,23 +1034,11 @@ public class ImageSaver extends Thread {
                             }
 
                             if (rearDbg) stageDebugDump("debug_rear", "rear_4_after_npu_person", null, outputBitmap);
-                            if (sceneMasks != null && sceneMasks.hasAnySceneContent()) {
-                                long tSceneApply = System.nanoTime();
-                                net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuSceneRefinement(
-                                        outputBitmap, sceneMasks, neutralColorOnly);
-                                double sceneApplyMs = (System.nanoTime() - tSceneApply) / 1_000_000.0;
-                                Log.i(TAG, String.format(Locale.US,
-                                        "NPU_SCENE [neutral=%b delegate=%s infer=%.1fms apply=%.1fms sky=%.1f%% veg=%.1f%% water=%.1f%% earth=%.1f%% arch=%.1f%% animal=%.1f%%]",
-                                        neutralColorOnly, sceneMasks.delegateName, sceneMasks.inferMs, sceneApplyMs,
-                                        sceneMasks.skyCoverage * 100f, sceneMasks.vegCoverage * 100f,
-                                        sceneMasks.waterCoverage * 100f, sceneMasks.earthCoverage * 100f,
-                                        sceneMasks.archCoverage * 100f, sceneMasks.animalCoverage * 100f));
-                            }
-
-                            if (rearDbg) stageDebugDump("debug_rear", "rear_5_after_npu_scene", null, outputBitmap);
                             long tIntelApply = System.nanoTime();
-                            net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuIntelligenceRefinement(
-                                    outputBitmap, sceneCtx, faceFeat, depthRes, neutralColorOnly);
+                            if (!iphoneRear) {
+                                net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuIntelligenceRefinement(
+                                        outputBitmap, sceneCtx, faceFeat, depthRes, neutralColorOnly);
+                            }
                             if (rearDbg) stageDebugDump("debug_rear", "rear_6_after_npu_intel", null, outputBitmap);
                             double intelApplyMs = (System.nanoTime() - tIntelApply) / 1_000_000.0;
 
@@ -1066,8 +1052,8 @@ public class ImageSaver extends Thread {
                                         appliedBokeh, (System.nanoTime() - tBk) / 1_000_000.0));
                             }
 
-                            // Disable Ultra HDR Gain Map in Portrait mode so background lights never glare/dim the subject
-                            boolean hasGainmap = !portraitBokehOn
+                            // Disable Ultra HDR Gain Map in Portrait mode & in Vivid (keeps Vivid natural & non-glaring)
+                            boolean hasGainmap = isZeissRear && !portraitBokehOn
                                     && net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence
                                             .attachUltraHdrGainMap(outputBitmap);
                             if (rearDbg && hasGainmap && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
@@ -3653,6 +3639,10 @@ public class ImageSaver extends Thread {
                     PreferenceKeys.UltraDetailColorProfilePreferenceKey, "zeiss");
             int frontProfile = net.sourceforge.opencamera.ultraraw.UltraRawProcessor
                     .colorProfileFromPreference(profilePref);
+            // Front camera "Vivid" (formerly "iPhone") runs the untouched front iPhone selfie pipeline
+            if( "vivid".equals(profilePref) ) {
+                frontProfile = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_IPHONE;
+            }
             boolean frontIsIphone = (frontProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_IPHONE);
             boolean frontIsZeiss = (frontProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_ZEISS);
             if( (frontIsIphone || frontIsZeiss)
@@ -3679,17 +3669,11 @@ public class ImageSaver extends Thread {
                         final Bitmap frontBmp = bitmap;
                         java.util.concurrent.Future<net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks> ffPerson =
                                 npuInferPool.submit(() -> net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.analyze(fCtx, frontBmp));
-                        java.util.concurrent.Future<net.sourceforge.opencamera.ultraraw.NpuSceneMasker.SceneMasks> ffScene =
-                                npuInferPool.submit(() -> net.sourceforge.opencamera.ultraraw.NpuSceneMasker.analyze(fCtx, frontBmp, false));
-                        net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.SceneContext fScene =
-                                net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.classifyScene(fCtx, frontBmp);
+                        // SegFormer / ConvNeXt / FCN removed here too (see the rear pipeline); on the front
+                        // camera ConvNeXt even ran serially and FCN (~8.7 s) ran on almost every selfie.
+                        final net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.SceneContext fScene = null;
                         net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks frontMasks = null;
-                        net.sourceforge.opencamera.ultraraw.NpuSceneMasker.SceneMasks sceneMasks = null;
                         try { frontMasks = ffPerson.get(); } catch (Throwable ignored) {}
-                        try { sceneMasks = ffScene.get(); } catch (Throwable ignored) {}
-                        if (sceneMasks != null && fScene != null && fScene.animalScore >= 0.05f) {
-                            sceneMasks = net.sourceforge.opencamera.ultraraw.NpuSceneMasker.populateAnimalMask(fCtx, frontBmp, sceneMasks);
-                        }
                         net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.FaceFeatures fFace =
                                 (frontMasks != null && frontMasks.skinCoverage >= 0.002f)
                                         ? net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence.detectFaceFeatures(
@@ -3706,18 +3690,6 @@ public class ImageSaver extends Thread {
                                     "FRONT_IPHONE_NPU [zeiss=%b look=%.1fms delegate=%s infer=%.1fms apply=%.1fms subj=%.1f%% skin=%.1f%% fill=+%.2fEV]",
                                     frontIsZeiss, lookMs, frontMasks.delegateName, frontMasks.inferMs, npuApplyMs,
                                     frontMasks.subjectCoverage * 100f, frontMasks.skinCoverage * 100f, fillEv));
-                        }
-                        if (sceneMasks != null && sceneMasks.hasAnySceneContent()) {
-                            long tSc = System.nanoTime();
-                            net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuSceneRefinement(
-                                    bitmap, sceneMasks, frontIsZeiss);
-                            double scApplyMs = (System.nanoTime() - tSc) / 1_000_000.0;
-                            Log.i(TAG, String.format(Locale.US,
-                                    "FRONT_NPU_SCENE [zeiss=%b delegate=%s infer=%.1fms apply=%.1fms sky=%.1f%% veg=%.1f%% water=%.1f%% earth=%.1f%% arch=%.1f%% animal=%.1f%%]",
-                                    frontIsZeiss, sceneMasks.delegateName, sceneMasks.inferMs, scApplyMs,
-                                    sceneMasks.skyCoverage * 100f, sceneMasks.vegCoverage * 100f,
-                                    sceneMasks.waterCoverage * 100f, sceneMasks.earthCoverage * 100f,
-                                    sceneMasks.archCoverage * 100f, sceneMasks.animalCoverage * 100f));
                         }
                         frontDebugDump("5_after_npu_refine", null, bitmap);
                         net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuIntelligenceRefinement(

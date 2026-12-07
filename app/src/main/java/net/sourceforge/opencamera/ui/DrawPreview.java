@@ -2688,7 +2688,7 @@ public class DrawPreview {
 
     private void drawVideoAiTrackingReticle(Canvas canvas) {
         Preview preview = main_activity.getPreview();
-        if( preview == null || !preview.isVideo() )
+        if( preview == null )
             return;
         net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject obj =
                 preview.getTrackedVideoObject();
