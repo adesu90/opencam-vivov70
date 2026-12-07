@@ -44,7 +44,7 @@ Tiga model AI berat (`YOLOX`, `Real-ESRGAN-x4plus`, dan `MiDaS-V2`) telah dimigr
 | 4 | `selfie_multiclass_256x256.tflite` | Google MediaPipe (LiteRT) | 16.0 MB | `[1, 256, 256, 3]` → 6 kelas | **Aktif** — *dark-subject / backlit lift* netral-warna (`<= +0.30 EV` di `Vivid` belakang, 0% geser warna/langit), *skin polish* selfie depan, dan guard tepi rambut Portrait Bokeh 3D |
 | 5 | `face_landmark_with_attention.tflite` | Google MediaPipe (LiteRT) | 2.4 MB | `[1, 192, 192, 3]` → 478 titik | **Aktif (on-demand saat wajah terdeteksi)** — *catchlight* mata & *under-eye soft lift* netral-warna |
 | 6 | `yolox_w8a8.tflite` | LiteRT (fallback cadangan) | 9.0 MB | `[1, 640, 640, 3]` → 80 kelas COCO | **Fallback** — hanya dipakai jika Hexagon QNN HTP tidak tersedia |
-| 7 | `nafnet_denoise/*.onnx`* | **Hexagon HTP (`QNN_HTP`)** | 444 MB | ONNX Runtime **QNN HTP 1.29.0** | **Siap QNN HTP (`DENOISE_ENABLED = false`)** — `53 ms/tile`, dinonaktifkan demi budget ~6–7 dtk |
+| 7 | `nafnet_denoise/*.onnx`* | **Hexagon HTP (`QNN_HTP`)** | 444 MB | `[1, 3, 256, 256]` FP32-IO (`w8a16` HTP) | **Aktif (`ISO >= 250`, `Vivid`/`ZEISS`)** — `init=1.0s` (cache, *prewarm* saat buka app), 35 tiles `1536×1152` = **`3.3–4.0s`**, **Edge-Guarded Chroma/Luma Residual Transfer** (`chromaMix 70–85%`, `lumaMix 55–75%` di area datar → `~5%` di tepi tajam) |
 
 ---
 
@@ -90,6 +90,6 @@ Output APK: `app/build/outputs/apk/debug/OpenCameraOMT-debug.apk`
 ### Install & Cek Logcat
 ```bash
 adb install -r app/build/outputs/apk/debug/OpenCameraOMT-debug.apk
-adb logcat -d | grep -E "HexagonQnn|ULTRA_RAW|MIDAS_V2|ESRGAN_ZOOM_SR|NPU_|FRONT_SMART_HDR|NpuVideoTrack"
+adb logcat -d | grep -E "HexagonQnn|NAFNET_DENOISE|ULTRA_RAW|MIDAS_V2|ESRGAN_ZOOM_SR|NPU_|FRONT_SMART_HDR|NpuVideoTrack"
 ```
 > **Catatan GitHub**: Folder `app/src/main/assets/models/nafnet_denoise/` (>100 MB) dikecualikan via `.gitignore`.

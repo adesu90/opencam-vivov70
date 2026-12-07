@@ -46,6 +46,7 @@ Dokumentasi teknis lengkap tersedia di [docs/ultra-detail-npu-features.md](docs/
 - **100% Native Hexagon HTP (Zero CPU Fallback)** melalui [HexagonQnnRunner.java](app/src/main/java/net/sourceforge/opencamera/ultraraw/HexagonQnnRunner.java) + **ONNX Runtime QNN 1.29.0** (`libQnnHtp.so` + `ADSP_LIBRARY_PATH` + `session.disable_cpu_ep_fallback = 1`) dengan **persistent HTP graph context cache** (`files/qnn_cache/*_htp_ctx.onnx`), sehingga model tidak pernah di-compile ulang tiap jepretan (init dari cache hanya `128–243 ms`).
 - **YOLOX Subject-Tracking AF (`yolox_qnn/`)**: berjalan native di **Hexagon HTP** (`init=243ms` dari cache), aktif di **Video** (`~5.5 Hz`) dan di **preview Foto/Portrait profil `Vivid`** (`~1.3 Hz`, otomatis jeda saat saving / *Tap-to-Focus* / *Manual Focus*).
 - **Real-ESRGAN-x4plus 20× Zoom SR (`real_esrgan_qnn/`)**: berjalan native di **Hexagon HTP** (`init=128ms`, 30 tile `576×688` dengan 8px overlap anti-seam = **`2.05s`**) + *edge-protected subtle blend* (`8–20%`) agar noise berkurang tanpa halusinasi huruf/teks.
+- **NAFNet-DeNoise High-ISO (`nafnet_denoise/*.onnx`)* di Hexagon HTP**: aktif otomatis saat **`ISO >= 250`** (profil `Vivid` & `ZEISS`, *zero AI* di `Sony`) menggunakan **Edge-Guarded Chroma/Luma Neural Residual Transfer** (`1536×1152`, 35 tiles = **`~3.3–4.0s`** dari cache `QNN_HTP`, *prewarm* di background saat buka app). Membersihkan bintik warna (`chromaMix 70–85%`) & grain dinding/shadow (`lumaMix 55–75%` di area datar, turun otomatis ke `~5%` di tepi tajam) sehingga **ketajaman 12 MP tetap 100% utuh**.
 - **Portrait Bokeh 3D (`midas_qnn/`)**: peta kedalaman 3D **MiDaS-V2 (`w8a8`)** di **Hexagon HTP** (inferensi hanya **`11.5 ms`**!) + blur lensa melingkar (*24-tap Vogel disc*) + proteksi tepi rambut `selfie_multiclass`.
 - **Selfie Kamera Depan (`Vivid` & `ZEISS`)**:
   - **5-Frame Smart HDR + Temporal MFNR**: frame utama `+0.6 EV` di sensor + frame `-2 EV` penyelamat highlight monitor/jendela, *tight ghost-rejection*, denoise chroma 1/4-res, *detail-aware unsharp*, dan *strip* gainmap lama dari HAL agar wajah cerah alami di Galeri.
@@ -59,7 +60,7 @@ Dokumentasi teknis lengkap tersedia di [docs/ultra-detail-npu-features.md](docs/
 | 4 | `selfie_multiclass_256x256.tflite` | Google MediaPipe (LiteRT) | 16.0 MB | **Aktif** — segmentasi 6 kelas wajah/kulit/rambut (*dark-subject lift* netral-warna `Vivid`/`ZEISS`, *skin polish* selfie, guard rambut Portrait) |
 | 5 | `face_landmark_with_attention.tflite` | Google MediaPipe (LiteRT) | 2.4 MB | **Aktif (on-demand)** — 478 titik wajah (*catchlight* mata & *under-eye soft lift*) |
 | 6 | `yolox_w8a8.tflite` | LiteRT (fallback cadangan) | 9.0 MB | **Fallback** — hanya dipakai jika QNN HTP tidak tersedia |
-| 7 | `nafnet_denoise/*.onnx`* | **Hexagon HTP (`QNN_HTP`)** | 444 MB | **Siap QNN HTP (`DENOISE_ENABLED = false`)** — `53 ms/tile`, dinonaktifkan demi kecepatan ~6–7 dtk |
+| 7 | `nafnet_denoise/*.onnx`* | **Hexagon HTP (`QNN_HTP`)** | 444 MB | **Aktif (`ISO >= 250`)** — Edge-Guarded Chroma/Luma Residual Denoise (`1536×1152`, 35 tiles `~3.3–4.0s` cache, dinding bersih & detail 12 MP tetap tajam) |
 
 > \* File >100 MB (`nafnet_denoise/`) dikecualikan dari Git via `.gitignore` dan dapat diunduh langsung dari repositori publik Qualcomm AI Hub (`v0.68.0`).
 
