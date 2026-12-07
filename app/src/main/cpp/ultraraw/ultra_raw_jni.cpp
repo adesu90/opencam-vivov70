@@ -262,7 +262,8 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
         cfg.naturalHdr = true;
         cfg.targetMidtoneLinear = 0.135f;
         cfg.shadowRecoveryStrength = std::max(cfg.shadowRecoveryStrength, 0.55f);
-        cfg.localContrastStrength = 0.11f;
+        cfg.localContrastStrength = 0.14f;   // was 0.11: keeps depth after the smoother toe
+        cfg.globalDepthStrength = 0.06f;     // was 0.03 (default)
         cfg.fineTextureStrength = 0.17f;
         cfg.colorDepthStrength = 0.16f;
         cfg.highlightWhitePoint = std::max(cfg.highlightWhitePoint, 5.5f);
@@ -3158,8 +3159,13 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeFuseFrontHdrJpe
 
 JNIEXPORT void JNICALL
 Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeSetDebugCapture(
-        JNIEnv* /*env*/, jclass /*clazz*/, jboolean on) {
+        JNIEnv* env, jclass /*clazz*/, jboolean on, jstring dir) {
     ultraraw::g_debugCapture = (on == JNI_TRUE);
+    ultraraw::g_debugDir.clear();
+    if (on == JNI_TRUE && dir != nullptr) {
+        const char* c = env->GetStringUTFChars(dir, nullptr);
+        if (c) { ultraraw::g_debugDir = c; env->ReleaseStringUTFChars(dir, c); }
+    }
     if (!ultraraw::g_debugCapture) {
         std::vector<uint32_t>().swap(ultraraw::g_dbgCcm);
         std::vector<uint32_t>().swap(ultraraw::g_dbgPreColor);

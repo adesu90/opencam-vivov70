@@ -448,12 +448,17 @@ public final class UltraRawProcessor {
     private static native void nativeFuseFrontHdrJpeg(
             int[] baseArgb, int[] darkArgb, int width, int height);
     private static native void nativeReleaseBatch(long handle);
-    private static native void nativeSetDebugCapture(boolean on);
+    private static native void nativeSetDebugCapture(boolean on, String dir);
     private static native int[] nativeGetDebugBuffer(int which);
 
     /** Debug only: capture the after-CCM and before-colour-profile images during the next process. */
     public static void setDebugCapture(boolean on) {
-        if (nativeLoaded) nativeSetDebugCapture(on);
+        setDebugCapture(on, null);
+    }
+
+    /** dir: when non-null, the pre-tone linear image and tone stats are also written there. */
+    public static void setDebugCapture(boolean on, String dir) {
+        if (nativeLoaded) nativeSetDebugCapture(on, dir);
     }
 
     /** which: 0 = after CCM (plain sRGB, no tone curve), 1 = before the colour profile. */

@@ -822,7 +822,9 @@ public class ImageSaver extends Thread {
 
                     double[] timingsMs = new double[7];
                     final boolean rearDbg = !isFrontCamera && debugFlagExists("debug_rear");
-                    net.sourceforge.opencamera.ultraraw.UltraRawProcessor.setDebugCapture(rearDbg);
+                    java.io.File dbgDir = main_activity.getExternalFilesDir(null);
+                    net.sourceforge.opencamera.ultraraw.UltraRawProcessor.setDebugCapture(rearDbg,
+                            (rearDbg && dbgDir != null) ? dbgDir.getAbsolutePath() : null);
                     bitmap = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.processBatchToBitmap(
                             nativeBatchHandle,
                             meta,
@@ -1096,6 +1098,22 @@ public class ImageSaver extends Thread {
                         }
                     }
 
+                    if (rearDbg) {
+                        // keep every capture's stage dumps: move files/rear_* into files/rear_<time>/
+                        java.io.File base = main_activity.getExternalFilesDir(null);
+                        if (base != null) {
+                            java.io.File sub = new java.io.File(base, "rear_" + System.currentTimeMillis());
+                            java.io.File[] fl = base.listFiles();
+                            if (sub.mkdirs() && fl != null) {
+                                for (java.io.File f : fl) {
+                                    if (f.isFile() && f.getName().startsWith("rear_")) {
+                                        //noinspection ResultOfMethodCallIgnored
+                                        f.renameTo(new java.io.File(sub, f.getName()));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     tempJpeg = File.createTempFile("ultra_detail_", ".jpg", main_activity.getCacheDir());
                     try (FileOutputStream fos = new FileOutputStream(tempJpeg)) {
                         outputBitmap.compress(Bitmap.CompressFormat.JPEG, 100, fos);

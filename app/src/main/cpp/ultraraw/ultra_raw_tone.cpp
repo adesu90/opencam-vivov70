@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <array>
+#include <cstdio>
 
 namespace ultraraw {
 
@@ -863,6 +864,7 @@ static inline void applyIphoneColor(float& r, float& g, float& b, float lum, flo
 bool g_debugCapture = false;
 std::vector<uint32_t> g_dbgCcm;
 std::vector<uint32_t> g_dbgPreColor;
+std::string g_debugDir;
 
 static inline uint32_t dbgPackSrgb(float r, float g, float b) {
     auto enc = [](float v) -> uint32_t {
@@ -1042,6 +1044,32 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                 }
         });
         g_dbgPreColor.assign(N, 0xFF000000u);
+        if (!g_debugDir.empty()) {
+            // half-resolution linear sRGB-primaries float32 (2x2 box), header: int32 w, h
+            const int hw = W / 2, hh = H / 2;
+            std::vector<float> half(static_cast<size_t>(hw) * hh * 3);
+            for (int y = 0; y < hh; ++y)
+                for (int x = 0; x < hw; ++x)
+                    for (int c = 0; c < 3; ++c) {
+                        const size_t a = (static_cast<size_t>(2 * y) * W + 2 * x) * 3 + c;
+                        const size_t b = a + static_cast<size_t>(W) * 3;
+                        half[(static_cast<size_t>(y) * hw + x) * 3 + c] =
+                                0.25f * (srgbLin[a] + srgbLin[a + 3] + srgbLin[b] + srgbLin[b + 3]);
+                    }
+            if (FILE* f = std::fopen((g_debugDir + "/rear_lin_half.f32").c_str(), "wb")) {
+                const int32_t hdr[2] = {hw, hh};
+                std::fwrite(hdr, sizeof(hdr), 1, f);
+                std::fwrite(half.data(), sizeof(float), half.size(), f);
+                std::fclose(f);
+            }
+            if (FILE* f = std::fopen((g_debugDir + "/rear_tone_stats.txt").c_str(), "w")) {
+                std::fprintf(f, "p50=%.6f p98=%.6f veil=%.6f iso=%d midTarget=%.4f shadowRec=%.3f lc=%.3f ft=%.3f gd=%.3f cd=%.3f dehaze=%.3f zoomSr=%d\n",
+                        p50Lum, p98Lum, veilingFloor, meta.iso, cfg.targetMidtoneLinear, cfg.shadowRecoveryStrength,
+                        cfg.localContrastStrength, cfg.fineTextureStrength, cfg.globalDepthStrength,
+                        cfg.colorDepthStrength, cfg.dehazeStrength, cfg.zoomSrScale);
+                std::fclose(f);
+            }
+        }
     }
 
     // Highlight-safe adaptive midtone anchor + smart Sony DRO shadow recovery:
@@ -1226,8 +1254,17 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
             * (1.0f - smoothstep(0.14f, 0.28f, p50Lum * autoExpGain));
     const bool useRegionalHdrShadow = (colorProfile == COLOR_PROFILE_IPHONE || colorProfile == COLOR_PROFILE_ZEISS);
     const float regionalHdrScale = (colorProfile == COLOR_PROFILE_ZEISS) ? 0.85f : 1.0f;
+    // iPhone: 0.72x because the deep toe is now lifted too (blackAnchor below), so mid-shadows
+    // no longer need the full lift to read open; the full amount flattened walls/foliage (HDR look).
+    const float iphoneRegionalScale = (colorProfile == COLOR_PROFILE_IPHONE) ? 0.72f : 1.0f;
     const float iphoneLocalShadowEv = useRegionalHdrShadow
-            ? regionalHdrScale * (0.12f + (0.28f + 0.78f * iphoneBacklitNeed) * iphoneLitScene + 1.10f * backlightExtraEv)
+            ? regionalHdrScale * iphoneRegionalScale
+                    * (0.12f + (0.28f + 0.78f * iphoneBacklitNeed) * iphoneLitScene + 1.10f * backlightExtraEv)
+            : 0.0f;
+    // iPhone regional highlight compression: big bright regions (overcast/bright sky, sunlit walls)
+    // are pulled down locally, edge-guided, so they keep gradation instead of piling up near white.
+    const float iphoneRegionalHlEv = (colorProfile == COLOR_PROFILE_IPHONE)
+            ? 0.30f * smoothstep(0.8f, 3.0f, p98Lum * autoExpGain)
             : 0.0f;
 
     // iPhone 16 highlight density: keep p95 calm & rich (~0.72 linear = ~0.865 sRGB) like the 7 iPhone 16 samples
@@ -1325,8 +1362,17 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                     const float effLum = std::max(lum, std::exp2(logLuma[i] + bilatW * (macroLog - logLuma[i])));
                     const float regionMask = 1.0f - smoothstep(0.025f, 0.22f, effLum);
                     const float pixelHlGuard = 1.0f - smoothstep(0.20f, 0.45f, lum);
-                    const float blackAnchor = smoothstep(0.005f, 0.032f, lum);
+                    // iPhone: smooth toe, deep shadows (black motorbike, under-car) get lifted with
+                    // their surroundings instead of being pinned to black (was a broken, blotchy toe)
+                    const float blackAnchor = (colorProfile == COLOR_PROFILE_IPHONE)
+                            ? smoothstep(0.0015f, 0.010f, lum)
+                            : smoothstep(0.005f, 0.032f, lum);
                     totalLogBoost += iphoneLocalShadowEv * regionMask * pixelHlGuard * blackAnchor;
+                    if (iphoneRegionalHlEv > 0.0f) {
+                        const float effHi = std::exp2(logLuma[i] + bilatW * (macroLog - logLuma[i]));
+                        totalLogBoost -= iphoneRegionalHlEv * smoothstep(0.35f, 1.6f, effHi)
+                                * smoothstep(0.10f, 0.40f, lum);
+                    }
                 } else if (effectiveShadowLiftEv > 0.0f) {
                     // Toe anchor: never lift the deepest blacks (prevents a grey "fog" in dark rooms).
                     // Lift ramps in only above ~0.3% and reaches full effect around 5% luminance, so
@@ -1391,7 +1437,8 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                     const float deepAnchor = 1.0f - smoothstep(0.006f, 0.085f, mappedLum);
                     const float wgMask = smoothstep(0.025f, 0.28f, mappedLum);
                     const float effWhiteGain = 1.0f + (iphoneWhiteGain - 1.0f) * wgMask;
-                    float mm = mappedLum * (1.0f + 0.03f * midLift - 0.14f * deepAnchor) * effWhiteGain;
+                    // deep anchor 0.14 -> 0.05: it crushed the toe (p8 0.03-0.06 vs iPhone 0.09-0.20)
+                    float mm = mappedLum * (1.0f + 0.03f * midLift - 0.05f * deepAnchor) * effWhiteGain;
                     if (mm > 0.78f) mm = 0.78f + 0.22f * (1.0f - std::exp(-(mm - 0.78f) / 0.22f)); // calm silky highlight shoulder
                     mappedLum = std::max(0.0f, std::min(1.0f, mm));
                 } else if (colorProfile == COLOR_PROFILE_ZEISS) {

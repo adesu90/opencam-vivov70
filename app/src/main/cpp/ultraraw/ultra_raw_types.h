@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <vector>
+#include <string>
 #include <algorithm>
 #include <thread>
 #include <functional>
@@ -268,6 +269,7 @@ void restoreOpticalEdgeAcuity(
 extern bool g_debugCapture;
 extern std::vector<uint32_t> g_dbgCcm;
 extern std::vector<uint32_t> g_dbgPreColor;
+extern std::string g_debugDir; // where the pre-tone linear dump (rear_lin_half.f32) is written
 
 void applyColorScienceAndToneMap(
         const std::vector<float>& rgbLinear,
