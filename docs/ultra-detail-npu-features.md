@@ -19,11 +19,12 @@ Dokumen ini menjelaskan arsitektur, profil warna, pipeline komputasi foto (CPU +
 
 Diimplementasikan pada `app/src/main/cpp/ultraraw/ultra_raw_merge.cpp`, `ultra_raw_jni.cpp`, dan `ultra_raw_tone.cpp`:
 
-- **Vulkan GPU Merge (~10 dtk total per foto)**:
-  - Menangkap 8–12 frame ZSL RAW, alignment sub-piksel, dan merge 2× Anisotropic EWA Super-Resolution di **Vulkan GPU (Adreno 722)** (`shaders/sr2x_ewa.comp`) dengan *single-channel clipping takeover*.
-- **Vivid Shadow-Only Lift & Denoise (16-bit Linear RAW)**:
-  - **Shadow-Only Luma-Guided Chroma Denoise** (`Step 2.6`, grid 1/4 joint-bilateral) & **Shadow-Only 5×5 Edge-Preserving Bilateral Luma Denoise** (`Step 2.7`, LUT 256-entri) dijalankan **sebelum** shadow lift dan dibatasi ketat pada `lum < 0.28`.
-  - **Region-Based Extra Shadow Lift (`+0.65 EV`)** dengan *grey-closing guard* (`regionLumHalf`) menjaga kabel/ranting tipis terhadap langit tetap gelap tajam, sementara piksel terang & langit (`lum >= 0.28`) menerima **tepat `0.0 EV`** (100% identik Sony Standard).
+- **Vulkan GPU Compute Penuh (~6–7 dtk total per foto, anti-panas)**:
+  - Menangkap 8–12 frame ZSL RAW, alignment sub-piksel, dan menjalankan **seluruh tahap berat di Vulkan GPU (Adreno 722)**: 2× Anisotropic EWA Super-Resolution (`shaders/sr2x_ewa.comp`), Radial Damped RL (`shaders/rl_deconv.comp`), Vivid Tone-Map + Shadow Lift (`shaders/tone_map.comp`), serta 2-skala Shadow Denoise (`shaders/shadow_denoise_coarse.comp` + `shaders/shadow_denoise.comp`).
+  - Worker thread dibatasi ke 4 core (`THREAD_PRIORITY_DEFAULT`) dan kualitas JPEG `96` untuk efisiensi termal & kecepatan simpan.
+- **Vivid Shadow-Only Lift & 2-Scale High-ISO Denoise (Vulkan GPU Linear RAW)**:
+  - **Coarse 1/2-Res 7×7 High-ISO Shadow Denoise** (`Step 2.65`, `shadow_denoise_coarse.comp`), **1/4-Grid Luma-Guided Chroma Denoise** (`Step 2.6`), dan **5×5 Edge-Preserving Bilateral Luma Denoise** (`Step 2.7`, `shadow_denoise.comp`) dijalankan **sebelum** shadow lift dan dibatasi ketat pada `lum < 0.28`.
+  - **Region-Based Extra Shadow Lift (`+0.65 EV`)** di `tone_map.comp` dengan *grey-closing guard* (`regionLumHalf`) menjaga kabel/ranting tipis terhadap langit tetap gelap tajam, sementara piksel terang & langit (`lum >= 0.28`) menerima **tepat `0.0 EV`** (100% identik Sony Standard).
 - **Mode Portrait (Depan & Belakang) — HDR Dinonaktifkan Total**:
   - Ultra HDR Gain Map (`has_gain_map = 0`), Camera2 `JPEG_R`, Natural HDR, dual-exposure `-EV` RAW, dan fusi `-2 EV` depan dinonaktifkan saat mode Portrait aktif agar latar belakang tidak menyilaukan.
 - **Backlit LoCA Defringe & Radial RL Deconvolution**:
@@ -33,17 +34,17 @@ Diimplementasikan pada `app/src/main/cpp/ultraraw/ultra_raw_merge.cpp`, `ultra_r
 
 ## 3. Model AI On-Device Aktif (`app/src/main/assets/models/`)
 
-Model scene yang tidak memberi dampak visual nyata (`SegFormer-Base`, `ConvNeXt-Base`, `FCN-ResNet50`) telah dihapus dari pipeline demi kecepatan (~10 detik per foto).
+Tiga model AI berat (`YOLOX`, `Real-ESRGAN-x4plus`, dan `MiDaS-V2`) telah dimigrasi penuh dari TFLite CPU ke **Qualcomm Hexagon HTP (NPU) native** via `HexagonQnnRunner.java` + **ONNX Runtime QNN 1.29.0** (`session.disable_cpu_ep_fallback = 1`, *zero CPU fallback*) dengan **persistent HTP context binary caching** (`files/qnn_cache/*_htp_ctx.onnx`). Model `.tflite` CPU lama (`depth_anything_v2_float.tflite`, `real_esrgan_x4plus_float.tflite`, `nafnet_deblur_w8a8.tflite`) telah dihapus (ukuran APK turun dari ~1.32 GB menjadi ~790 MB).
 
-| No | File Model | Sumber | Ukuran | Input → Output | Status & Fungsi |
+| No | File Model | Runtime & Akselerator | Ukuran | Input → Output | Status & Performa Terverifikasi (Vivo V70) |
 |---|---|---|---:|---|---|
-| 1 | `selfie_multiclass_256x256.tflite` | Google MediaPipe | 16.0 MB | `[1, 256, 256, 3]` → 6 kelas | **Aktif** — *dark-subject / backlit lift* netral-warna (`<= +0.30 EV` di `Vivid` belakang, 0% geser warna/langit), *skin polish* selfie depan, dan guard tepi rambut Portrait Bokeh 3D |
-| 2 | `face_landmark_with_attention.tflite` | Google MediaPipe | 2.4 MB | `[1, 192, 192, 3]` → 478 titik | **Aktif (on-demand saat wajah terdeteksi)** — *catchlight* mata & *under-eye soft lift* netral-warna |
-| 3 | `depth_anything_v2_float.tflite` | Qualcomm AI Hub v0.68.0 | 94.3 MB | `[1, 518, 518, 3]` → `[1, 518, 518, 1]` | **Aktif (Portrait only)** — peta kedalaman 3D untuk **Portrait Bokeh 3D** |
-| 4 | `real_esrgan_x4plus_float.tflite` | Qualcomm AI Hub v0.68.0 | 63.9 MB | `[1, 128, 128, 3]` → `[1, 512, 512, 3]` | **Aktif (zoom `>= 4x`)** — 4× Super-Resolution optik jarak jauh |
-| 5 | `yolox_w8a8.tflite` | Qualcomm AI Hub v0.68.0 | 9.0 MB | `[1, 640, 640, 3]` → 80 kelas COCO | **Aktif** — **Video Object-Tracking AF** (~5,5 Hz) & **Vivid Photo Subject-Tracking AF** (~3,8 Hz, otomatis jeda saat *Tap-to-Focus* / *Manual Focus*) |
-| 6 | `nafnet_denoise/*.onnx`* | Qualcomm AI Hub v0.68.0 | 444 MB | ONNX Runtime **QNN HTP 1.29.0** | **Siap QNN HTP (`DENOISE_ENABLED = false`)** — berjalan asli di Hexagon HTP (`53 ms/tile`, `libcdsprpc.so` + `ADSP_LIBRARY_PATH` + cache graf HTP), dinonaktifkan sementara demi budget waktu ~10 dtk |
-| 7 | `nafnet_deblur_w8a8.tflite` | Qualcomm AI Hub v0.68.0 | 69.3 MB | `[1, 360, 640, 3]` | **Nonaktif** — fallback CPU terlalu lambat (~38 dtk) |
+| 1 | `yolox_qnn/` (`w8a8` ONNX) | **Hexagon HTP (`QNN_HTP`)** | 34.0 MB | `[1, 3, 640, 640]` UINT8 → 80 kelas COCO | **Aktif** — `init=243ms` (cache). **Video Object-Tracking AF** (~5,5 Hz) & **Vivid Photo Subject-Tracking AF** (~1,3 Hz, jeda otomatis saat saving / *Tap-to-Focus* / *Manual Focus*) |
+| 2 | `real_esrgan_qnn/` (`w8a8` ONNX) | **Hexagon HTP (`QNN_HTP`)** | 65.0 MB | `[1, 3, 128, 128]` → `[1, 3, 512, 512]` UINT8 | **Aktif (zoom `>= 4x`)** — `init=128ms` (cache), 30 tile `576×688` + 8px overlap = **`2.05s`** (total foto 20× = **`9.24s`**), *edge-protected blend* `8–20%` anti-halusinasi huruf |
+| 3 | `midas_qnn/` (`w8a8` ONNX) | **Hexagon HTP (`QNN_HTP`)** | 64.0 MB | `[1, 3, 256, 256]` → `[1, 1, 256, 256]` UINT8 | **Aktif (Portrait only)** — compile 1× `2.63s` lalu cache, inferensi **`11.5 ms`** untuk **Portrait Bokeh 3D** (`applied=true`, total foto `8.50s`) |
+| 4 | `selfie_multiclass_256x256.tflite` | Google MediaPipe (LiteRT) | 16.0 MB | `[1, 256, 256, 3]` → 6 kelas | **Aktif** — *dark-subject / backlit lift* netral-warna (`<= +0.30 EV` di `Vivid` belakang, 0% geser warna/langit), *skin polish* selfie depan, dan guard tepi rambut Portrait Bokeh 3D |
+| 5 | `face_landmark_with_attention.tflite` | Google MediaPipe (LiteRT) | 2.4 MB | `[1, 192, 192, 3]` → 478 titik | **Aktif (on-demand saat wajah terdeteksi)** — *catchlight* mata & *under-eye soft lift* netral-warna |
+| 6 | `yolox_w8a8.tflite` | LiteRT (fallback cadangan) | 9.0 MB | `[1, 640, 640, 3]` → 80 kelas COCO | **Fallback** — hanya dipakai jika Hexagon QNN HTP tidak tersedia |
+| 7 | `nafnet_denoise/*.onnx`* | **Hexagon HTP (`QNN_HTP`)** | 444 MB | ONNX Runtime **QNN HTP 1.29.0** | **Siap QNN HTP (`DENOISE_ENABLED = false`)** — `53 ms/tile`, dinonaktifkan demi budget ~6–7 dtk |
 
 ---
 
@@ -63,14 +64,15 @@ Sensor kamera depan Vivo V70 mengemas `RAW_SENSOR` dalam MIPI RAW10 sehingga Ult
 
 | Komponen | Lokasi File |
 |---|---|
-| Vulkan GPU Merge & Shaders | `app/src/main/cpp/ultraraw/ultra_raw_merge.cpp`, `shaders/sr2x_ewa.comp` |
+| Vulkan GPU Merge, RL, Tone & Shadow Denoise Shaders | `app/src/main/cpp/ultraraw/ultra_raw_merge.cpp`, `shaders/{sr2x_ewa,rl_deconv,tone_map,shadow_denoise,shadow_denoise_coarse}.comp` |
 | Tone Mapping, Vivid Shadow-Only Lift & Denoise | `app/src/main/cpp/ultraraw/ultra_raw_tone.cpp` |
 | JNI Bridge, Profile Config & AI Refinement (C++) | `app/src/main/cpp/ultraraw/ultra_raw_jni.cpp` |
+| Shared Qualcomm Hexagon HTP QNN Loader & Cache | `app/src/main/java/net/sourceforge/opencamera/ultraraw/HexagonQnnRunner.java` |
 | Java Native Wrapper | `app/src/main/java/net/sourceforge/opencamera/ultraraw/UltraRawProcessor.java` |
 | Person/Face/Skin Masker | `app/src/main/java/net/sourceforge/opencamera/ultraraw/NpuSemanticMasker.java` |
-| Face 478-pt, Depth-Anything-V2, Real-ESRGAN, Ultra HDR | `app/src/main/java/net/sourceforge/opencamera/ultraraw/NpuIphoneIntelligence.java` |
+| Face 478-pt, MiDaS-V2 Depth (QNN HTP), Real-ESRGAN (QNN HTP), Ultra HDR | `app/src/main/java/net/sourceforge/opencamera/ultraraw/NpuIphoneIntelligence.java` |
 | Qualcomm QNN HTP Restoration Engine & Benchmark | `app/src/main/java/net/sourceforge/opencamera/ultraraw/NpuRestorationEngine.java`, `NpuBenchmark.java` |
-| YOLOX Subject-Tracking AF (Video & Vivid Photo) | `app/src/main/java/net/sourceforge/opencamera/ultraraw/NpuVideoObjectTracker.java`, `preview/Preview.java` |
+| YOLOX Subject-Tracking AF (QNN HTP — Video & Vivid Photo) | `app/src/main/java/net/sourceforge/opencamera/ultraraw/NpuVideoObjectTracker.java`, `preview/Preview.java` |
 | Orkestrasi Simpan Foto & Gating Profil | `app/src/main/java/net/sourceforge/opencamera/ImageSaver.java` |
 
 ---
@@ -88,6 +90,6 @@ Output APK: `app/build/outputs/apk/debug/OpenCameraOMT-debug.apk`
 ### Install & Cek Logcat
 ```bash
 adb install -r app/build/outputs/apk/debug/OpenCameraOMT-debug.apk
-adb logcat -d | grep -E "ULTRA_RAW|NPU_|FRONT_SMART_HDR|NpuVideoTrack"
+adb logcat -d | grep -E "HexagonQnn|ULTRA_RAW|MIDAS_V2|ESRGAN_ZOOM_SR|NPU_|FRONT_SMART_HDR|NpuVideoTrack"
 ```
 > **Catatan GitHub**: Folder `app/src/main/assets/models/nafnet_denoise/` (>100 MB) dikecualikan via `.gitignore`.

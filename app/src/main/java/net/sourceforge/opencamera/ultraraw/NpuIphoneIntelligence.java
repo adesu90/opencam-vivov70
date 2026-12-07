@@ -16,11 +16,17 @@ import org.tensorflow.lite.nnapi.NnApiDelegate;
 import java.io.FileInputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+
+import ai.onnxruntime.OnnxJavaType;
+import ai.onnxruntime.OnnxTensor;
+import ai.onnxruntime.OrtSession;
 
 /**
  * Qualcomm Hexagon NPU Intelligence Suite for iPhone 16 Mode.
@@ -37,8 +43,8 @@ public final class NpuIphoneIntelligence {
     private static final String TAG = "NpuIphoneIntel";
 
     private static final String LANDMARK_ASSET   = "models/face_landmark_with_attention.tflite";
-    private static final String DEPTH_ASSET      = "models/depth_anything_v2_float.tflite";
-    private static final String ESRGAN_ASSET     = "models/real_esrgan_x4plus_float.tflite";
+    private static final String DEPTH_QNN_DIR    = "models/midas_qnn";
+    private static final String ESRGAN_QNN_DIR   = "models/real_esrgan_qnn";
 
     public static final int DEPTH_SIZE = 256;
 
@@ -118,15 +124,11 @@ public final class NpuIphoneIntelligence {
     private static boolean landmarkInitAttempted = false;
 
     private static final Object DEPTH_LOCK = new Object();
-    private static Interpreter depthInterp = null;
-    private static Delegate depthDelegate = null;
-    private static String depthDelegateName = "NONE";
+    private static HexagonQnnRunner.QnnSession depthQnn = null;
     private static boolean depthInitAttempted = false;
 
     private static final Object SR_LOCK = new Object();
-    private static Interpreter srInterp = null;
-    private static Delegate srDelegate = null;
-    private static String srDelegateName = "NONE";
+    private static HexagonQnnRunner.QnnSession srQnn = null;
     private static boolean srInitAttempted = false;
 
     private NpuIphoneIntelligence() {}
@@ -314,79 +316,90 @@ public final class NpuIphoneIntelligence {
         }
     }
 
-    // ---------------------------------------------------------------- 3. Monocular 3D Depth (MiDaS)
+    // ---------------------------------------------------------------- 3. Monocular 3D Depth (MiDaS-V2 w8a8 on Hexagon HTP)
 
     public static DepthResult estimateDepth(Context context, Bitmap sourceBitmap) {
         if (context == null || sourceBitmap == null || sourceBitmap.isRecycled()) return null;
         synchronized (DEPTH_LOCK) {
             if (!depthInitAttempted) {
                 depthInitAttempted = true;
-                try {
-                    MappedByteBuffer buf = loadModelFile(context.getApplicationContext(), DEPTH_ASSET);
-                    if (buf != null) {
-                        String[] n = new String[1];
-                        Delegate[] d = new Delegate[1];
-                        depthInterp = createInterpreter(buf, "DEPTH_ANYTHING_V2", n, d);
-                        depthDelegateName = n[0];
-                        depthDelegate = d[0];
-                    }
-                } catch (Throwable e) {
-                    Log.e(TAG, "MiDaS depth init failed: " + e.getMessage());
-                }
+                depthQnn = HexagonQnnRunner.openAssetDir(context, DEPTH_QNN_DIR, "midas_v2", false);
             }
-            if (depthInterp == null) return null;
+            if (depthQnn == null) return null;
 
             Bitmap scaled = null;
             try {
                 final long t0 = System.nanoTime();
-                Tensor inT = depthInterp.getInputTensor(0);
-                Tensor outT = depthInterp.getOutputTensor(0);
-                int[] inShape = inT.shape(); // [1, 256, 256, 3]
-                int inH = inShape[1], inW = inShape[2];
+                final int inH = (int) depthQnn.inputShape[2]; // 256
+                final int inW = (int) depthQnn.inputShape[3]; // 256
+                final int nPx = inW * inH;
                 scaled = Bitmap.createScaledBitmap(sourceBitmap, inW, inH, true);
-                int[] px = new int[inW * inH];
+                int[] px = new int[nPx];
                 scaled.getPixels(px, 0, inW, 0, 0, inW, inH);
 
-                // Qualcomm AI Hub Depth-Anything-V2 expects RGB float32 in [0.0, 1.0] (internal ImageNet norm)
-                ByteBuffer inBuf = ByteBuffer.allocateDirect(inW * inH * 3 * 4);
-                inBuf.order(ByteOrder.nativeOrder());
-                final float inv255 = 1.0f / 255.0f;
-                for (int p : px) {
-                    inBuf.putFloat(((p >> 16) & 0xFF) * inv255);
-                    inBuf.putFloat(((p >> 8) & 0xFF) * inv255);
-                    inBuf.putFloat((p & 0xFF) * inv255);
+                // MiDaS-V2 w8a8 UINT8 NCHW [1, 3, 256, 256]: q = clamp(round((v/255)/scale) + zp, 0, 255)
+                final float qMul = 1.0f / (255.0f * 0.00487531116232276f);
+                final int qZp = 24;
+                byte[] inArr = new byte[3 * nPx];
+                final int gOff = nPx, bOff = 2 * nPx;
+                for (int i = 0; i < nPx; i++) {
+                    int p = px[i];
+                    inArr[i]        = (byte) Math.max(0, Math.min(255, Math.round(((p >> 16) & 0xFF) * qMul) + qZp));
+                    inArr[gOff + i] = (byte) Math.max(0, Math.min(255, Math.round(((p >> 8) & 0xFF) * qMul) + qZp));
+                    inArr[bOff + i] = (byte) Math.max(0, Math.min(255, Math.round((p & 0xFF) * qMul) + qZp));
                 }
+                ByteBuffer inBuf = ByteBuffer.allocateDirect(inArr.length);
+                inBuf.put(inArr);
                 inBuf.rewind();
 
-                int[] outShape = outT.shape(); // [1, 256, 256, 1]
-                int outH = outShape[1], outW = outShape[2];
-                int outN = outH * outW;
-                ByteBuffer outBuf = ByteBuffer.allocateDirect(outN * 4);
-                outBuf.order(ByteOrder.nativeOrder());
-                depthInterp.run(inBuf, outBuf);
-                outBuf.rewind();
+                byte[] rawU8;
+                int outH, outW;
+                try (OnnxTensor inTensor = OnnxTensor.createTensor(
+                             depthQnn.env, inBuf, new long[]{1, 3, inH, inW}, OnnxJavaType.UINT8);
+                     OrtSession.Result res = depthQnn.session.run(
+                             Collections.singletonMap(depthQnn.inputName, inTensor))) {
+                    OnnxTensor outTensor = (OnnxTensor) res.get(0);
+                    long[] os = outTensor.getInfo().getShape(); // [1, 1, 256, 256]
+                    outH = (int) os[os.length - 2];
+                    outW = (int) os[os.length - 1];
+                    rawU8 = new byte[outH * outW];
+                    ByteBuffer ob = outTensor.getByteBuffer();
+                    ob.rewind();
+                    ob.get(rawU8);
+                }
 
-                float[] raw = new float[outN];
-                outBuf.asFloatBuffer().get(raw);
-                float[] sorted = Arrays.copyOf(raw, outN);
-                Arrays.sort(sorted);
-                float p2 = sorted[Math.max(0, (int) (outN * 0.02f))];
-                float p98 = sorted[Math.min(outN - 1, (int) (outN * 0.98f))];
-                float invRange = 1.0f / Math.max(1e-4f, p98 - p2);
+                int outN = outH * outW;
+                int[] hist = new int[256];
+                for (int i = 0; i < outN; i++) hist[rawU8[i] & 0xFF]++;
+                int p2Target = Math.max(1, (int) (outN * 0.02f));
+                int p98Target = Math.max(1, (int) (outN * 0.98f));
+                int acc = 0, p2 = 0, p98 = 255;
+                for (int v = 0; v < 256; v++) {
+                    acc += hist[v];
+                    if (acc >= p2Target) { p2 = v; break; }
+                }
+                acc = 0;
+                for (int v = 0; v < 256; v++) {
+                    acc += hist[v];
+                    if (acc >= p98Target) { p98 = v; break; }
+                }
+                float invRange = 1.0f / Math.max(1.0f, p98 - p2);
 
                 byte[] depthBytes = new byte[DEPTH_SIZE * DEPTH_SIZE];
                 for (int y = 0; y < DEPTH_SIZE; y++) {
                     int sy = Math.min(outH - 1, (y * outH) / DEPTH_SIZE);
                     for (int x = 0; x < DEPTH_SIZE; x++) {
                         int sx = Math.min(outW - 1, (x * outW) / DEPTH_SIZE);
-                        float norm = Math.max(0f, Math.min(1f, (raw[sy * outW + sx] - p2) * invRange));
+                        int v = rawU8[sy * outW + sx] & 0xFF;
+                        float norm = Math.max(0f, Math.min(1f, (v - p2) * invRange));
                         depthBytes[y * DEPTH_SIZE + x] = (byte) Math.round(norm * 255f);
                     }
                 }
                 double ms = (System.nanoTime() - t0) / 1_000_000.0;
-                return new DepthResult(DEPTH_SIZE, DEPTH_SIZE, depthBytes, ms, depthDelegateName);
+                Log.i(TAG, String.format("MIDAS_V2_DEPTH [provider=%s time=%.1fms]", depthQnn.providerName, ms));
+                return new DepthResult(DEPTH_SIZE, DEPTH_SIZE, depthBytes, ms, depthQnn.providerName);
             } catch (Throwable e) {
-                Log.w(TAG, "MiDaS depth failed: " + e.getMessage());
+                Log.w(TAG, "MiDaS-V2 QNN HTP failed: " + e.getMessage());
                 return null;
             } finally {
                 if (scaled != null && scaled != sourceBitmap) scaled.recycle();
@@ -394,11 +407,12 @@ public final class NpuIphoneIntelligence {
         }
     }
 
-    // ---------------------------------------------------------------- 4. High-Zoom NPU Super-Resolution (ESRGAN)
+    // ---------------------------------------------------------------- 4. High-Zoom Super-Resolution (Real-ESRGAN-x4plus on Hexagon HTP)
 
     /**
-     * Runs tiled 4x ESRGAN NPU detail enhancement ONLY on high digital zoom crops (>= 4x)
-     * and blends 38% NPU SR with 62% optical Lanczos-3 so far-zoom text/edges look crisp with zero AI artifacts.
+     * Runs tiled 4x Real-ESRGAN-x4plus (w8a8 UINT8) natively on Qualcomm Hexagon HTP (NPU) ONLY on high
+     * digital zoom crops (>= 4x), using higher input resolution + overlap tiling + subtle edge-protected
+     * blending (8-20% SR, 80-92% optical) so noise is cleaned up without AI text/edge hallucination.
      */
     public static boolean enhanceHighZoomInPlace(Context context, Bitmap bitmap, float totalCropFactor) {
         if (context == null || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()
@@ -408,79 +422,92 @@ public final class NpuIphoneIntelligence {
         synchronized (SR_LOCK) {
             if (!srInitAttempted) {
                 srInitAttempted = true;
-                try {
-                    MappedByteBuffer buf = loadModelFile(context.getApplicationContext(), ESRGAN_ASSET);
-                    if (buf != null) {
-                        String[] n = new String[1];
-                        Delegate[] d = new Delegate[1];
-                        srInterp = createInterpreter(buf, "REAL_ESRGAN_X4PLUS", n, d);
-                        srDelegateName = n[0];
-                        srDelegate = d[0];
-                    }
-                } catch (Throwable e) {
-                    Log.e(TAG, "ESRGAN init failed: " + e.getMessage());
-                }
+                srQnn = HexagonQnnRunner.openAssetDir(context, ESRGAN_QNN_DIR, "real_esrgan_x4plus");
             }
-            if (srInterp == null) return false;
+            if (srQnn == null) return false;
 
             Bitmap lowRes = null;
             Bitmap srFull = null;
             try {
                 final long t0 = System.nanoTime();
-                Tensor inT = srInterp.getInputTensor(0);
-                Tensor outT = srInterp.getOutputTensor(0);
-                int[] inShape = inT.shape();   // [1, 50, 50, 3]
-                int[] outShape = outT.shape(); // [1, 200, 200, 3]
-                int tileInH = inShape[1], tileInW = inShape[2];
-                int tileOutH = outShape[1], tileOutW = outShape[2];
-                int srScale = Math.max(1, tileOutW / Math.max(1, tileInW));
+                final int tileInH = (int) srQnn.inputShape[2];   // 128
+                final int tileInW = (int) srQnn.inputShape[3];   // 128
+                final int tileOutH = (int) srQnn.outputShapes[0][2]; // 512
+                final int tileOutW = (int) srQnn.outputShapes[0][3]; // 512
+                final int srScale = Math.max(1, tileOutW / Math.max(1, tileInW));
 
                 int W = bitmap.getWidth(), H = bitmap.getHeight();
-                // Real-ESRGAN-x4plus uses 128x128 -> 512x512 tiles: a 3x4 or 4x3 grid yields 1536x2048 SR
-                int maxGrid = (tileOutW >= 400) ? 4 : 6;
-                int gridX = Math.max(2, Math.min(maxGrid, (W / tileOutW)));
-                int gridY = Math.max(2, Math.min(maxGrid, (H / tileOutH)));
-                int lrW = gridX * tileInW;
-                int lrH = gridY * tileInH;
-                int hrW = gridX * tileOutW;
-                int hrH = gridY * tileOutH;
+                // Use 8px overlap (stepIn=112 -> stepOut=448) and ~5x7 / 7x5 grid (~576x800 input -> 2304x3200 SR)
+                // so small text & fine edges are preserved before 4x SR instead of crushed at 384x512.
+                final int padIn = 8;
+                final int padOut = padIn * srScale;
+                final int stepInW = tileInW - 2 * padIn;
+                final int stepInH = tileInH - 2 * padIn;
+                final int stepOutW = stepInW * srScale;
+                final int stepOutH = stepInH * srScale;
+
+                int gridX, gridY;
+                if (W >= H) {
+                    gridX = Math.max(4, Math.min(7, (W + stepOutW - 1) / stepOutW));
+                    gridY = Math.max(3, Math.min(5, (H + stepOutH - 1) / stepOutH));
+                } else {
+                    gridX = Math.max(3, Math.min(5, (W + stepOutW - 1) / stepOutW));
+                    gridY = Math.max(4, Math.min(7, (H + stepOutH - 1) / stepOutH));
+                }
+                int lrW = gridX * stepInW + 2 * padIn;
+                int lrH = gridY * stepInH + 2 * padIn;
+                int hrW = gridX * stepOutW;
+                int hrH = gridY * stepOutH;
 
                 lowRes = Bitmap.createScaledBitmap(bitmap, lrW, lrH, true);
                 int[] lrPx = new int[lrW * lrH];
                 lowRes.getPixels(lrPx, 0, lrW, 0, 0, lrW, lrH);
 
                 int[] hrPx = new int[hrW * hrH];
-                ByteBuffer inBuf = ByteBuffer.allocateDirect(tileInW * tileInH * 3 * 4);
-                inBuf.order(ByteOrder.nativeOrder());
-                ByteBuffer outBuf = ByteBuffer.allocateDirect(tileOutW * tileOutH * 3 * 4);
-                outBuf.order(ByteOrder.nativeOrder());
-                final float inv255 = 1.0f / 255.0f;
+                final int inPlane = tileInW * tileInH;
+                final int outPlane = tileOutW * tileOutH;
+                ByteBuffer inBuf = ByteBuffer.allocateDirect(3 * inPlane);
+                byte[] inArr = new byte[3 * inPlane];
+                byte[] outArr = new byte[3 * outPlane];
+                long[] inShape = {1, 3, tileInH, tileInW};
 
                 for (int ty = 0; ty < gridY; ty++) {
                     for (int tx = 0; tx < gridX; tx++) {
-                        inBuf.rewind();
-                        int sx0 = tx * tileInW, sy0 = ty * tileInH;
+                        int sx0 = tx * stepInW, sy0 = ty * stepInH;
+                        int pIdx = 0;
                         for (int y = 0; y < tileInH; y++) {
                             int row = (sy0 + y) * lrW + sx0;
                             for (int x = 0; x < tileInW; x++) {
                                 int p = lrPx[row + x];
-                                inBuf.putFloat(((p >> 16) & 0xFF) * inv255);
-                                inBuf.putFloat(((p >> 8) & 0xFF) * inv255);
-                                inBuf.putFloat((p & 0xFF) * inv255);
+                                inArr[pIdx]               = (byte) ((p >> 16) & 0xFF);
+                                inArr[inPlane + pIdx]     = (byte) ((p >> 8) & 0xFF);
+                                inArr[2 * inPlane + pIdx] = (byte) (p & 0xFF);
+                                pIdx++;
                             }
                         }
                         inBuf.rewind();
-                        outBuf.rewind();
-                        srInterp.run(inBuf, outBuf);
-                        outBuf.rewind();
+                        inBuf.put(inArr);
+                        inBuf.rewind();
 
-                        int dx0 = tx * tileOutW, dy0 = ty * tileOutH;
-                        for (int y = 0; y < tileOutH; y++) {
+                        try (OnnxTensor inTensor = OnnxTensor.createTensor(
+                                     srQnn.env, inBuf, inShape, OnnxJavaType.UINT8);
+                             OrtSession.Result res = srQnn.session.run(
+                                     Collections.singletonMap(srQnn.inputName, inTensor))) {
+                            ByteBuffer ob = ((OnnxTensor) res.get(0)).getByteBuffer();
+                            ob.rewind();
+                            ob.get(outArr);
+                        }
+
+                        // Copy only the seamless inner region [padOut .. tileOut - padOut)
+                        int dx0 = tx * stepOutW, dy0 = ty * stepOutH;
+                        for (int y = 0; y < stepOutH; y++) {
+                            int srcRow = (y + padOut) * tileOutW + padOut;
                             int dstRow = (dy0 + y) * hrW + dx0;
-                            for (int x = 0; x < tileOutW; x++) {
-                                int r = Math.max(0, Math.min(255, Math.round(outBuf.getFloat() * 255.0f)));
-                                int g = Math.max(0, Math.min(255, Math.round(outBuf.getFloat() * 255.0f)));
-                                int b = Math.max(0, Math.min(255, Math.round(outBuf.getFloat() * 255.0f)));
+                            for (int x = 0; x < stepOutW; x++) {
+                                int oIdx = srcRow + x;
+                                int r = outArr[oIdx] & 0xFF;
+                                int g = outArr[outPlane + oIdx] & 0xFF;
+                                int b = outArr[2 * outPlane + oIdx] & 0xFF;
                                 hrPx[dstRow + x] = 0xFF000000 | (r << 16) | (g << 8) | b;
                             }
                         }
@@ -491,25 +518,40 @@ public final class NpuIphoneIntelligence {
                 srFull = (hrW == W && hrH == H) ? hrBmp : Bitmap.createScaledBitmap(hrBmp, W, H, true);
                 if (srFull != hrBmp) hrBmp.recycle();
 
-                // Blend 45% Real-ESRGAN-x4plus SR detail with 55% optical Lanczos-3 (crisp natural zoom, zero AI artifacts)
+                // Subtle edge & hallucination-protected blend:
+                // - Flat/noisy regions: up to 20% SR (w=51/256) to clean high-ISO zoom grain naturally
+                // - High-divergence pixels (where GAN tries to warp small text/edges): drop down to 8% (w=20/256)
                 int[] origPx = new int[W * H];
                 int[] srPx = new int[W * H];
                 bitmap.getPixels(origPx, 0, W, 0, 0, W, H);
                 srFull.getPixels(srPx, 0, W, 0, 0, W, H);
                 for (int i = 0; i < origPx.length; i++) {
                     int a = origPx[i], b = srPx[i];
-                    int r = (((a >> 16) & 0xFF) * 141 + ((b >> 16) & 0xFF) * 115) >> 8;
-                    int g = (((a >> 8) & 0xFF) * 141 + ((b >> 8) & 0xFF) * 115) >> 8;
-                    int bl = ((a & 0xFF) * 141 + (b & 0xFF) * 115) >> 8;
+                    int ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF;
+                    int br = (b >> 16) & 0xFF, bg = (b >> 8) & 0xFF, bb = b & 0xFF;
+                    int diff = Math.abs(ar - br) + Math.abs(ag - bg) + Math.abs(ab - bb);
+                    // diff <= 36 -> full subtle weight 51 (~20%); diff >= 120 -> protected weight 20 (~8%)
+                    int wSr;
+                    if (diff <= 36) {
+                        wSr = 51;
+                    } else if (diff >= 120) {
+                        wSr = 20;
+                    } else {
+                        wSr = 51 - ((diff - 36) * 31) / 84;
+                    }
+                    int wOrig = 256 - wSr;
+                    int r = (ar * wOrig + br * wSr) >> 8;
+                    int g = (ag * wOrig + bg * wSr) >> 8;
+                    int bl = (ab * wOrig + bb * wSr) >> 8;
                     origPx[i] = 0xFF000000 | (r << 16) | (g << 8) | bl;
                 }
                 bitmap.setPixels(origPx, 0, W, 0, 0, W, H);
                 double ms = (System.nanoTime() - t0) / 1_000_000.0;
-                Log.i(TAG, String.format("ESRGAN_ZOOM_SR [delegate=%s zoom=%.1fx grid=%dx%d scale=%dx time=%.1fms]",
-                        srDelegateName, totalCropFactor, gridX, gridY, srScale, ms));
+                Log.i(TAG, String.format("ESRGAN_ZOOM_SR [provider=%s zoom=%.1fx grid=%dx%d lr=%dx%d scale=%dx blend=8-20%% time=%.1fms]",
+                        srQnn.providerName, totalCropFactor, gridX, gridY, lrW, lrH, srScale, ms));
                 return true;
             } catch (Throwable e) {
-                Log.w(TAG, "ESRGAN high-zoom SR skipped: " + e.getMessage());
+                Log.w(TAG, "ESRGAN QNN HTP high-zoom SR skipped: " + e.getMessage());
                 return false;
             } finally {
                 if (lowRes != null && lowRes != bitmap) lowRes.recycle();
