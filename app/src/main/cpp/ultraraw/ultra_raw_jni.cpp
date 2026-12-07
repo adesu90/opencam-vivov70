@@ -257,11 +257,14 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     }
     if (cfg.colorProfile == ultraraw::COLOR_PROFILE_VIVID
             || cfg.colorProfile == ultraraw::COLOR_PROFILE_IPHONE) {
-        // Rear Vivid: exact Sony Standard colour & sky/highlight rendering (lum >= 0.28 untouched),
-        // PLUS shadow-only region lift (+0.65 EV) & shadow-only luma+chroma denoise so dark areas
-        // open up brighter and cleaner without touching bright colours or sky!
+        // Rear Vivid: keep 100% exact Sony Standard brightness, exposure (targetMidtoneLinear) &
+        // colour rendering, PLUS a gentle shadow-only lift (+0.22 EV, anchored above true-black
+        // 0.010..0.055) + NAFNet Hexagon HTP denoise so it is never darker than Sony and never
+        // washes out dark green foliage or night skies.
         cfg.colorProfile = ultraraw::COLOR_PROFILE_SONY_STANDARD;
-        if (!honorManualExposure) cfg.extraShadowEv = 0.65f;
+        if (!honorManualExposure) {
+            cfg.extraShadowEv = 0.22f;
+        }
     }
     // Stricter anti-shake, sharpness rejection & gentle atmospheric dehaze on Telephoto lens (13.85mm / ~75mm equiv)
     if (focalLengthMm >= 10.0f) {
