@@ -821,6 +821,8 @@ public class ImageSaver extends Thread {
                                     : ((totalCropFactor >= 1.95f) ? 2 : 1);
 
                     double[] timingsMs = new double[7];
+                    final boolean rearDbg = !isFrontCamera && debugFlagExists("debug_rear");
+                    net.sourceforge.opencamera.ultraraw.UltraRawProcessor.setDebugCapture(rearDbg);
                     bitmap = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.processBatchToBitmap(
                             nativeBatchHandle,
                             meta,
@@ -833,8 +835,36 @@ public class ImageSaver extends Thread {
                             dt,
                             timingsMs);
                     if (bitmap == null) {
+                        net.sourceforge.opencamera.ultraraw.UltraRawProcessor.setDebugCapture(false);
                         Log.e(TAG, "Ultra Detail native processing returned null bitmap");
                         return;
+                    }
+                    if (rearDbg) {
+                        for (int which = 0; which <= 1; which++) {
+                            Bitmap dbg = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.getDebugBitmap(
+                                    which, bitmap.getWidth(), bitmap.getHeight());
+                            if (dbg != null) {
+                                Bitmap up = dbg;
+                                if (rotDeg != 0) {
+                                    Matrix dm = new Matrix();
+                                    dm.postRotate(rotDeg);
+                                    up = Bitmap.createBitmap(dbg, 0, 0, dbg.getWidth(), dbg.getHeight(), dm, false);
+                                    if (up != dbg) dbg.recycle();
+                                }
+                                stageDebugDump("debug_rear", which == 0 ? "rear_0_after_ccm_plain" : "rear_1_before_color", null, up);
+                                up.recycle();
+                            }
+                        }
+                        net.sourceforge.opencamera.ultraraw.UltraRawProcessor.setDebugCapture(false);
+                        try (java.io.FileWriter fw = new java.io.FileWriter(new java.io.File(
+                                main_activity.getExternalFilesDir(null), "rear_meta.txt"))) {
+                            fw.write(String.format(Locale.US,
+                                    "iso=%d exp_ns=%d profileFlags=0x%x zoomSr=%d crop=%.2f%nwbGains=%s%nccm=%s%n",
+                                    meta.iso, meta.exposureTimeNs, colorProfileFlags, zoomSrScale, totalCropFactor,
+                                    java.util.Arrays.toString(meta.wbGains), java.util.Arrays.toString(meta.sensorToSrgb)));
+                        } catch (Throwable ignored) {}
+                    } else {
+                        net.sourceforge.opencamera.ultraraw.UltraRawProcessor.setDebugCapture(false);
                     }
 
                     final long tSaveStart = System.currentTimeMillis();
@@ -906,6 +936,8 @@ public class ImageSaver extends Thread {
                                 + "x -> crop=" + cropW + "x" + cropH + " out=" + targetW + "x" + targetH);
                     }
 
+                    if (rearDbg) stageDebugDump("debug_rear", "rear_2_native_out", null, outputBitmap);
+
                     // Hexagon NPU Suite (Semantic Masking + Full-Scene + Intelligence + Ultra HDR Gainmap):
                     // Runs ONLY in iPhone (full color + intelligence) and ZEISS (100% original ZEISS
                     // colors preserved, pure intelligence/detail/HDR/depth/eyes/zoom-SR only).
@@ -938,6 +970,7 @@ public class ImageSaver extends Thread {
                                     appContext, outputBitmap, meta.iso);
                             net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.deblurIfNeeded(
                                     appContext, outputBitmap, totalCropFactor, meta.exposureTimeNs);
+                            if (rearDbg) stageDebugDump("debug_rear", "rear_3_after_restoration", null, outputBitmap);
 
                             final long tParInfer0 = System.nanoTime();
                             final Bitmap npuBmp = outputBitmap;
@@ -993,6 +1026,7 @@ public class ImageSaver extends Thread {
                                         npuPersonMasks.delegateName, npuPersonMasks.inferMs, npuPersonMasks.subjectCoverage * 100f));
                             }
 
+                            if (rearDbg) stageDebugDump("debug_rear", "rear_4_after_npu_person", null, outputBitmap);
                             if (sceneMasks != null && sceneMasks.hasAnySceneContent()) {
                                 long tSceneApply = System.nanoTime();
                                 net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuSceneRefinement(
@@ -1006,9 +1040,11 @@ public class ImageSaver extends Thread {
                                         sceneMasks.archCoverage * 100f, sceneMasks.animalCoverage * 100f));
                             }
 
+                            if (rearDbg) stageDebugDump("debug_rear", "rear_5_after_npu_scene", null, outputBitmap);
                             long tIntelApply = System.nanoTime();
                             net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyNpuIntelligenceRefinement(
                                     outputBitmap, sceneCtx, faceFeat, depthRes, neutralColorOnly);
+                            if (rearDbg) stageDebugDump("debug_rear", "rear_6_after_npu_intel", null, outputBitmap);
                             double intelApplyMs = (System.nanoTime() - tIntelApply) / 1_000_000.0;
 
                             // Optional 3D Portrait Bokeh (Depth-Anything-V2 + Selfie Multiclass hair protection)
@@ -1027,6 +1063,22 @@ public class ImageSaver extends Thread {
                             boolean hasGainmap = !portraitBokehOn
                                     && net.sourceforge.opencamera.ultraraw.NpuIphoneIntelligence
                                             .attachUltraHdrGainMap(outputBitmap);
+                            if (rearDbg && hasGainmap && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                                    && outputBitmap.getGainmap() != null) {
+                                Bitmap gm = outputBitmap.getGainmap().getGainmapContents();
+                                int gw = gm.getWidth(), gh = gm.getHeight();
+                                int[] px = new int[gw * gh];
+                                gm.getPixels(px, 0, gw, 0, 0, gw, gh);
+                                if (gm.getConfig() == Bitmap.Config.ALPHA_8) {
+                                    for (int k = 0; k < px.length; k++) {
+                                        int v = px[k] >>> 24;
+                                        px[k] = 0xFF000000 | (v << 16) | (v << 8) | v;
+                                    }
+                                }
+                                Bitmap gmView = Bitmap.createBitmap(px, gw, gh, Bitmap.Config.ARGB_8888);
+                                stageDebugDump("debug_rear", "rear_7_gainmap", null, gmView);
+                                gmView.recycle();
+                            }
                             Log.i(TAG, String.format(Locale.US,
                                     "NPU_IPHONE_INTEL [neutral=%b parWall=%.0fms cls=%.0fms(food=%.2f,flw=%.2f,sun=%.2f,ngt=%.2f,ani=%.2f) face=%s depth=%.0fms apply=%.0fms uhdr=%b]",
                                     neutralColorOnly, parInferMs,
@@ -5355,10 +5407,20 @@ public class ImageSaver extends Thread {
 
     /** Debug only: when files/debug_front exists, dump each front-selfie stage for analysis. */
     private void frontDebugDump(String stage, byte[] jpeg, Bitmap bmp) {
+        stageDebugDump("debug_front", "front_" + stage, jpeg, bmp);
+    }
+
+    private boolean debugFlagExists(String flag) {
+        java.io.File dir = main_activity.getExternalFilesDir(null);
+        return dir != null && new java.io.File(dir, flag).exists();
+    }
+
+    /** Debug only: when files/<flag> exists, write this pipeline stage as files/<name>.jpg. */
+    private void stageDebugDump(String flag, String name, byte[] jpeg, Bitmap bmp) {
         try {
             java.io.File dir = main_activity.getExternalFilesDir(null);
-            if (dir == null || !new java.io.File(dir, "debug_front").exists()) return;
-            java.io.File out = new java.io.File(dir, "front_" + stage + ".jpg");
+            if (dir == null || !new java.io.File(dir, flag).exists()) return;
+            java.io.File out = new java.io.File(dir, name + ".jpg");
             try (java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
                 if (jpeg != null) fos.write(jpeg);
                 else if (bmp != null && !bmp.isRecycled()) bmp.compress(Bitmap.CompressFormat.JPEG, 97, fos);

@@ -263,6 +263,12 @@ void restoreOpticalEdgeAcuity(
         bool* outUsedGpu = nullptr);
 
 // DNG CCM + optical micro-dehaze + 3-scale 3D pop + shadow chroma clean + AgX/filmic mirrorless color
+// Debug-only stage capture (enabled from Java when files/debug_rear exists): the image right after the
+// sensor CCM (plain exposure-normalised sRGB, no tone curve) and right before the colour profile.
+extern bool g_debugCapture;
+extern std::vector<uint32_t> g_dbgCcm;
+extern std::vector<uint32_t> g_dbgPreColor;
+
 void applyColorScienceAndToneMap(
         const std::vector<float>& rgbLinear,
         const UltraRawMetadata& meta,

@@ -1838,7 +1838,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
                     r *= skyPull; g *= skyPull; b *= skyPull;
                     lum *= skyPull;
                     if (!keepOrigColor && blueGate > 0.05f) {
-                        const float satBoost = 1.0f + 0.06f * wSky * blueGate * (1.0f - smoothstep(0.68f, 0.92f, lum));
+                        const float satBoost = 1.0f + 0.10f * wSky * blueGate * (1.0f - smoothstep(0.68f, 0.92f, lum));
                         const float y = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
                         r = std::max(0.0f, y + (r - y) * satBoost);
                         g = std::max(0.0f, y + (g - y) * satBoost);
@@ -1853,7 +1853,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyNpuSceneRe
                     if (greenGate > 0.05f && shadeGate > 0.02f) {
                         const float w = wVeg * greenGate * shadeGate;
                         const float y = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-                        const float satBoost = 1.0f + 0.06f * w;
+                        const float satBoost = 1.0f; // no extra foliage saturation (already handled in applyIphoneColor)
                         r = std::max(0.0f, y + (r - y) * satBoost) * (1.0f - 0.012f * w);
                         g = std::max(0.0f, y + (g - y) * satBoost) * (1.0f + 0.015f * w);
                         b = std::max(0.0f, y + (b - y) * satBoost);
@@ -3154,6 +3154,28 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeFuseFrontHdrJpe
     });
 
     env->SetIntArrayRegion(baseArgbArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(basePx.data()));
+}
+
+JNIEXPORT void JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeSetDebugCapture(
+        JNIEnv* /*env*/, jclass /*clazz*/, jboolean on) {
+    ultraraw::g_debugCapture = (on == JNI_TRUE);
+    if (!ultraraw::g_debugCapture) {
+        std::vector<uint32_t>().swap(ultraraw::g_dbgCcm);
+        std::vector<uint32_t>().swap(ultraraw::g_dbgPreColor);
+    }
+}
+
+// which: 0 = after CCM (plain), 1 = before colour profile. Returns null if not captured.
+JNIEXPORT jintArray JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeGetDebugBuffer(
+        JNIEnv* env, jclass /*clazz*/, jint which) {
+    const std::vector<uint32_t>& v = (which == 0) ? ultraraw::g_dbgCcm : ultraraw::g_dbgPreColor;
+    if (v.empty()) return nullptr;
+    jintArray arr = env->NewIntArray(static_cast<jsize>(v.size()));
+    if (arr == nullptr) return nullptr;
+    env->SetIntArrayRegion(arr, 0, static_cast<jsize>(v.size()), reinterpret_cast<const jint*>(v.data()));
+    return arr;
 }
 
 JNIEXPORT void JNICALL

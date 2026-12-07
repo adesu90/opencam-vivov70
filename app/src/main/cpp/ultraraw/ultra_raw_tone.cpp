@@ -770,8 +770,9 @@ static inline void applyIphoneColor(float& r, float& g, float& b, float lum, flo
     const float midMask = smoothstep(0.010f, 0.09f, lum) * (1.0f - smoothstep(0.75f, 0.96f, lum));
 
     // Sky / azure blue: clean, saturated, nudged away from cyan without dingy over-darkening
+    // (gate starts at s 0.03 so pale tropical haze skies also get a little clean blue)
     const float skyW = hueBand(h, 198.0f, 236.0f, 18.0f)
-            * smoothstep(0.05f, 0.22f, s)
+            * smoothstep(0.03f, 0.14f, s)
             * smoothstep(0.08f, 0.32f, lum);
     // Foliage green: starts at 74 deg to cover sunlit yellow-green leaves while staying clear of pure yellow
     const float folW = hueBand(h, 74.0f, 154.0f, 10.0f)
@@ -796,10 +797,13 @@ static inline void applyIphoneColor(float& r, float& g, float& b, float lum, flo
             * smoothstep(0.002f, 0.012f, lum);
 
     // Luminance-preserving vibrance sculpt
-    float satScale = 1.0f + cd * 0.90f * midMask * (1.0f - 0.55f * s) * (1.0f - 0.65f * skinW) * (1.0f - 0.50f * folW);
+    // Tahap 1 colour retune (measured vs iPhone): a bit more general vibrance, foliage excluded
+    // from it and calmed when already dense (it was boosted in 3 stages to ~0.59 vs iPhone ~0.31),
+    // and a stronger sky boost that also reaches bright skies outside the midtone mask.
+    float satScale = 1.0f + cd * 1.25f * midMask * (1.0f - 0.55f * s) * (1.0f - 0.65f * skinW) * (1.0f - folW);
     satScale *= 1.0f
-            + 0.10f * skyW * (1.0f - smoothstep(0.40f, 0.68f, s))
-            + 0.08f * folW * (1.0f - smoothstep(0.38f, 0.68f, s)) * (1.0f - smoothstep(0.35f, 0.70f, lum))
+            + 0.40f * skyW * (1.0f - smoothstep(0.55f, 0.85f, s)) * smoothstep(0.04f, 0.20f, lum)
+            - 0.14f * folW * smoothstep(0.30f, 0.60f, s)
             + 0.10f * redW * (1.0f - smoothstep(0.55f, 0.85f, s))
             - 0.16f * yelW * smoothstep(0.60f, 0.90f, s)
             - 0.18f * orW
@@ -813,7 +817,7 @@ static inline void applyIphoneColor(float& r, float& g, float& b, float lum, flo
 
     // Subtle, natural iPhone 16 hue sculpt (zero neon leaves, zero synthetic lavender sky)
     if (skyW > 0.0f) {
-        const float density = 1.0f - 0.03f * skyW;
+        const float density = 1.0f - 0.05f * skyW;
         r *= density * (1.0f - 0.015f * skyW);
         g *= density;
         b *= density * (1.0f + 0.010f * skyW);
@@ -821,8 +825,8 @@ static inline void applyIphoneColor(float& r, float& g, float& b, float lum, flo
     if (folW > 0.0f) {
         // Dense, calm, true-leaf green calibrated to iPhone 16 (L ~ 0.40, H ~ 88-95 deg):
         // Optical density tames bright sunlit glare and trims excess yellow-red into authentic leaf green.
-        const float folDensity = 1.0f - 0.08f * folW;
-        r *= folDensity * (1.0f - 0.045f * folW);
+        const float folDensity = 1.0f - 0.06f * folW;
+        r *= folDensity * (1.0f - 0.065f * folW);
         g *= folDensity * (1.0f + 0.015f * folW);
         b *= folDensity * (1.0f + 0.020f * folW);
     }
@@ -854,6 +858,19 @@ static inline void applyIphoneColor(float& r, float& g, float& b, float lum, flo
         g = g + pull * (yN - g);
         b = b + pull * (yN - b);
     }
+}
+
+bool g_debugCapture = false;
+std::vector<uint32_t> g_dbgCcm;
+std::vector<uint32_t> g_dbgPreColor;
+
+static inline uint32_t dbgPackSrgb(float r, float g, float b) {
+    auto enc = [](float v) -> uint32_t {
+        const float c = std::max(0.0f, std::min(1.0f, v));
+        const float s = (c <= 0.0031308f) ? 12.92f * c : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+        return static_cast<uint32_t>(std::max(0, std::min(255, static_cast<int>(s * 255.0f + 0.5f))));
+    };
+    return 0xFF000000u | (enc(r) << 16) | (enc(g) << 8) | enc(b);
 }
 
 void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
@@ -1011,6 +1028,20 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
             std::nth_element(lumSamples.begin() + midIdx, lumSamples.begin() + hiIdx, lumSamples.end());
             p98Lum = lumSamples[hiIdx];
         }
+    }
+
+    if (g_debugCapture) {
+        // plain rendering of the CCM output: median scaled to 18% grey, straight sRGB encode, no curve
+        const float k = std::max(0.25f, std::min(16.0f, 0.18f / std::max(1e-4f, p50Lum)));
+        g_dbgCcm.resize(N);
+        parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+            for (int y = yBegin; y < yEnd; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const size_t i = static_cast<size_t>(y) * W + x;
+                    g_dbgCcm[i] = dbgPackSrgb(srgbLin[i * 3] * k, srgbLin[i * 3 + 1] * k, srgbLin[i * 3 + 2] * k);
+                }
+        });
+        g_dbgPreColor.assign(N, 0xFF000000u);
     }
 
     // Highlight-safe adaptive midtone anchor + smart Sony DRO shadow recovery:
@@ -1429,6 +1460,7 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                 }
 
                 // Color Science / Film Simulation Profile (processed in linear space before sRGB)
+                if (g_debugCapture) g_dbgPreColor[i] = dbgPackSrgb(r, g, b);
                 if (colorProfile == COLOR_PROFILE_IPHONE) {
                     applyIphoneColor(r, g, b, mappedLum, cd);
                 } else if (colorProfile == COLOR_PROFILE_MONOCHROME) {

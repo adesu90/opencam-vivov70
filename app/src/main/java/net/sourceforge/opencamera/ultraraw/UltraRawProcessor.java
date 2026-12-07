@@ -448,4 +448,19 @@ public final class UltraRawProcessor {
     private static native void nativeFuseFrontHdrJpeg(
             int[] baseArgb, int[] darkArgb, int width, int height);
     private static native void nativeReleaseBatch(long handle);
+    private static native void nativeSetDebugCapture(boolean on);
+    private static native int[] nativeGetDebugBuffer(int which);
+
+    /** Debug only: capture the after-CCM and before-colour-profile images during the next process. */
+    public static void setDebugCapture(boolean on) {
+        if (nativeLoaded) nativeSetDebugCapture(on);
+    }
+
+    /** which: 0 = after CCM (plain sRGB, no tone curve), 1 = before the colour profile. */
+    public static Bitmap getDebugBitmap(int which, int width, int height) {
+        if (!nativeLoaded) return null;
+        int[] px = nativeGetDebugBuffer(which);
+        if (px == null || px.length != width * height) return null;
+        return Bitmap.createBitmap(px, width, height, Bitmap.Config.ARGB_8888);
+    }
 }
