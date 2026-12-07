@@ -39,6 +39,11 @@ layout(std140, binding = 0) uniform ToneParams {
     float effectiveShadowLiftEv;
     float chromaCeiling;
     float chromaMaxBlend;
+
+    int wReg;
+    int hReg;
+    int offReg;
+    float extraShadowEv;
 } u;
 
 layout(push_constant) uniform StripPC {
@@ -181,11 +186,32 @@ void main() {
         totalLogBoost += u.effectiveShadowLiftEv * shadowMask;
     }
     float logL = logLuma[stripIdx];
+    float shadowLiftFrac = 0.0;
+    if (u.extraShadowEv > 0.0 && u.w5 >= 2 && u.h5 >= 2 && u.wReg >= 2 && u.hReg >= 2) {
+        // Vivid shadow-only region lift on Vulkan GPU: 100% identical to CPU path,
+        // bright areas & sky (lum >= 0.28) receive exactly 0.0 EV!
+        float fx4e = (float(x) + 0.5) * 0.0625 - 0.5;
+        float fy4e = (float(y) + 0.5) * 0.0625 - 0.5;
+        float fx5e = (float(x) + 0.5) * 0.03125 - 0.5;
+        float fy5e = (float(y) + 0.5) * 0.03125 - 0.5;
+        float macroLogE = 0.5 * (samplePyrBilinear(u.off4, u.w4, u.h4, fx4e, fy4e)
+                               + samplePyrBilinear(u.off5, u.w5, u.h5, fx5e, fy5e));
+        float dE = logL - macroLogE;
+        float bwE = exp(-(dE * dE) / (2.0 * 0.65 * 0.65));
+        float regLum = max(lum, exp2(logL + bwE * (macroLogE - logL)));
+        regLum = max(regLum, samplePyrBilinear(u.offReg, u.wReg, u.hReg,
+                (float(x) + 0.5) * 0.5 - 0.5, (float(y) + 0.5) * 0.5 - 0.5));
+        shadowLiftFrac = (1.0 - smoothstep01(0.025, 0.20, regLum))
+                       * (1.0 - smoothstep01(0.12, 0.28, lum))
+                       * smoothstep01(0.0015, 0.012, lum);
+        totalLogBoost += u.extraShadowEv * shadowLiftFrac;
+    }
     if (u.ft > 0.0) {
         float fineDetail = logL - fineBlur[stripIdx];
         float mag = abs(fineDetail);
         float texGate = mag / (mag + 0.025);
-        totalLogBoost += clamp(fineDetail * u.ft * texGate * scaleGate, -0.22, 0.22);
+        float ftDamp = 1.0 - 0.55 * shadowLiftFrac;
+        totalLogBoost += clamp(fineDetail * u.ft * ftDamp * texGate * scaleGate, -0.22, 0.22);
     }
     if (u.lc > 0.0) {
         float fx2 = (float(x) + 0.5) * 0.25 - 0.5;

@@ -1131,7 +1131,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
     private long videoLastAfUpdateMs = 0L;
     private boolean videoTrackerRunning = false;
     private static final long VIDEO_TRACK_INTERVAL_MS = 180L; // ~5.5 Hz in Video mode (0 frame drop!)
-    private static final long PHOTO_TRACK_INTERVAL_MS = 260L; // ~3.8 Hz in Vivid Photo preview
+    private static final long PHOTO_TRACK_INTERVAL_MS = 750L; // ~1.3 Hz in Vivid Photo preview (keeps phone cool!)
 
     private boolean isVividPhotoTrackerEnabled() {
         if (is_video || camera_controller == null) return false;
@@ -1169,7 +1169,14 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 return;
             }
             videoTrackerHandler.postDelayed(this, is_video ? VIDEO_TRACK_INTERVAL_MS : PHOTO_TRACK_INTERVAL_MS);
-            if (isFocusModeManual() || (!is_video && (tap_focus_over_faces || phase == PHASE_TAKING_PHOTO))
+            // Pause Photo YOLOX ticks while ImageSaver is busy saving/processing photos so CPU never overheats!
+            boolean saverBusy = false;
+            if (!is_video && applicationInterface instanceof net.sourceforge.opencamera.MyApplicationInterface) {
+                net.sourceforge.opencamera.ImageSaver saver =
+                        ((net.sourceforge.opencamera.MyApplicationInterface) applicationInterface).getImageSaver();
+                saverBusy = (saver != null && saver.getNImagesToSave() > 0);
+            }
+            if (isFocusModeManual() || (!is_video && (tap_focus_over_faces || phase == PHASE_TAKING_PHOTO || saverBusy))
                     || !videoTrackerBusy.compareAndSet(false, true)) {
                 return;
             }

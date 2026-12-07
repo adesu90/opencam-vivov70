@@ -772,9 +772,9 @@ public class ImageSaver extends Thread {
                 File tempJpeg = null;
                 File tempDng = null;
                 try {
-                    // Boost worker thread priority so C++ std::thread workers inherit high priority
-                    // on Snapdragon prime/performance cores even after minimizing the app.
-                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
+                    // Use normal worker priority so back-to-back Ultra Detail captures stay thermally cool
+                    // instead of pinning the Prime Core at max turbo clock.
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
                     android.content.SharedPreferences sharedPreferences =
                             android.preference.PreferenceManager.getDefaultSharedPreferences(main_activity);
                     String colorProfilePref = sharedPreferences.getString(

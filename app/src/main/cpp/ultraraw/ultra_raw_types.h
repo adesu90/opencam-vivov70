@@ -167,8 +167,9 @@ inline int cfaToRgbChannel(int cfaCh) {
 inline int clampNumThreads(int requested) {
     int hw = static_cast<int>(std::thread::hardware_concurrency());
     if (hw <= 0) hw = 4;
-    int target = requested > 0 ? requested : std::min(6, std::max(4, hw - 2));
-    return std::max(1, std::min(6, target));
+    // Cap at 4 worker threads to prevent thermal saturation across all big/prime cores during burst queues
+    int target = requested > 0 ? requested : std::min(4, hw);
+    return std::max(1, std::min(4, target));
 }
 
 // Lightweight parallel-for over [begin, end) using at most numThreads worker threads

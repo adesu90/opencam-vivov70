@@ -72,6 +72,10 @@ bool tryGpuApplyToneMapAndColorScience(
         float effectiveShadowLiftEv,
         float chromaCeiling,
         float chromaMaxBlend,
+        const std::vector<float>& regionLumHalf,
+        int wReg,
+        int hReg,
+        float extraShadowEv,
         std::vector<uint32_t>& outArgb8888);
 
 } // namespace ultraraw

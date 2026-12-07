@@ -155,8 +155,13 @@ struct alignas(16) GpuToneParams {
     float effectiveShadowLiftEv;
     float chromaCeiling;
     float chromaMaxBlend;
+
+    int32_t wReg;
+    int32_t hReg;
+    int32_t offReg;
+    float extraShadowEv;
 };
-static_assert(sizeof(GpuToneParams) == 96, "GpuToneParams must match std140 layout");
+static_assert(sizeof(GpuToneParams) == 112, "GpuToneParams must match std140 layout");
 
 struct GpuToneStripPC {
     int32_t stripY0;
@@ -1695,6 +1700,10 @@ bool tryGpuApplyToneMapAndColorScience(
         float effectiveShadowLiftEv,
         float chromaCeiling,
         float chromaMaxBlend,
+        const std::vector<float>& regionLumHalf,
+        int wReg,
+        int hReg,
+        float extraShadowEv,
         std::vector<uint32_t>& outArgb8888) {
     if (width <= 0 || height <= 0) return false;
     const size_t N = static_cast<size_t>(width) * height;
@@ -1719,12 +1728,15 @@ bool tryGpuApplyToneMapAndColorScience(
     const VkDeviceSize chromaStripBytes = static_cast<VkDeviceSize>(width) * haloMaxRows * 2 * sizeof(float);
     const VkDeviceSize outStripBytes = static_cast<VkDeviceSize>(width) * stripMaxRows * sizeof(uint32_t);
 
-    // Pack coarse pyramid levels (l2, l3, l4, l5) into one tiny flat float buffer (~3.5 MB at 12.6MP)
+    // Pack coarse pyramid levels (l2, l3, l4, l5) + optional Vivid regionLumHalf into one flat buffer
     const int off2 = 0;
     const int off3 = off2 + static_cast<int>(l2.size());
     const int off4 = off3 + static_cast<int>(l3.size());
     const int off5 = off4 + static_cast<int>(l4.size());
-    const size_t totalPyrFloats = std::max<size_t>(1, static_cast<size_t>(off5) + l5.size());
+    const int offReg = off5 + static_cast<int>(l5.size());
+    const bool hasReg = (extraShadowEv > 0.0f && !regionLumHalf.empty() && wReg >= 2 && hReg >= 2);
+    const size_t totalPyrFloats = std::max<size_t>(1,
+            static_cast<size_t>(offReg) + (hasReg ? regionLumHalf.size() : 0));
     const VkDeviceSize pyrBytes = static_cast<VkDeviceSize>(totalPyrFloats) * sizeof(float);
 
     if (srgbStripBytes > eng.limits().maxStorageBufferRange
@@ -1769,15 +1781,20 @@ bool tryGpuApplyToneMapAndColorScience(
     ubo.effectiveShadowLiftEv = effectiveShadowLiftEv;
     ubo.chromaCeiling = chromaCeiling;
     ubo.chromaMaxBlend = chromaMaxBlend;
+    ubo.wReg = hasReg ? wReg : 0;
+    ubo.hReg = hasReg ? hReg : 0;
+    ubo.offReg = offReg;
+    ubo.extraShadowEv = hasReg ? extraShadowEv : 0.0f;
     std::memcpy(uboBuf.buf.mapped, &ubo, sizeof(ubo));
     eng.flushIfNeededLocked(uboBuf.buf);
 
-    // Upload coarse pyramid once
+    // Upload coarse pyramid (+ optional Vivid regionLumHalf) once
     auto* pyrDst = static_cast<float*>(pyrBuf.buf.mapped);
     if (!l2.empty()) std::memcpy(pyrDst + off2, l2.data(), l2.size() * sizeof(float));
     if (!l3.empty()) std::memcpy(pyrDst + off3, l3.data(), l3.size() * sizeof(float));
     if (!l4.empty()) std::memcpy(pyrDst + off4, l4.data(), l4.size() * sizeof(float));
     if (!l5.empty()) std::memcpy(pyrDst + off5, l5.data(), l5.size() * sizeof(float));
+    if (hasReg) std::memcpy(pyrDst + offReg, regionLumHalf.data(), regionLumHalf.size() * sizeof(float));
     eng.flushIfNeededLocked(pyrBuf.buf);
 
     ScopedDescriptorPool dpool(eng);
@@ -1970,6 +1987,10 @@ bool tryGpuApplyToneMapAndColorScience(
         float /*effectiveShadowLiftEv*/,
         float /*chromaCeiling*/,
         float /*chromaMaxBlend*/,
+        const std::vector<float>& /*regionLumHalf*/,
+        int /*wReg*/,
+        int /*hReg*/,
+        float /*extraShadowEv*/,
         std::vector<uint32_t>& /*outArgb8888*/) {
     return false;
 }

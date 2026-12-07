@@ -1651,15 +1651,15 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
     const std::vector<float>& activeCr = useNightChroma ? smoothCr : shadowCr;
     const std::vector<float>& activeCb = useNightChroma ? smoothCb : shadowCb;
     // Natural HDR uses a longer highlight white point than the GPU shader's fixed 3.8 shoulder,
-    // so run the CPU tone path for HDR (preserves bright-sky gradation). GPU is used otherwise.
-    // (the extra region shadow lift only exists in the CPU path)
-    if (!cfg.naturalHdr && extraShadowEv <= 0.0f && tryGpuApplyToneMapAndColorScience(
+    // so run the CPU tone path for HDR. Vivid (extraShadowEv > 0) & Sony run full Step-4 on Vulkan GPU!
+    if (!cfg.naturalHdr && tryGpuApplyToneMapAndColorScience(
             srgbLin, logLuma, fineBlur,
             l2, w2, h2, l3, w3, h3, l4, w4, h4, l5, w5, h5,
             activeCr, activeCb, W, H,
             colorProfile, useNightChroma,
             ft, lc, gd, cd, comp, effectiveShadowLiftEv,
-            chromaCeiling, chromaMaxBlend, outArgb8888)) {
+            chromaCeiling, chromaMaxBlend,
+            regionLumHalf, wc, hc, extraShadowEv, outArgb8888)) {
         if (outUsedGpu) *outUsedGpu = true;
         return;
     }
