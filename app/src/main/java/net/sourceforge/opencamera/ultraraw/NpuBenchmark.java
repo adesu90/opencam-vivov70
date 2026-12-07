@@ -42,6 +42,7 @@ public final class NpuBenchmark {
         //noinspection ResultOfMethodCallIgnored
         flag.delete();
         new Thread(() -> {
+            Log.i(TAG, "NPU_BENCH " + NpuRestorationEngine.benchmarkDenoise(context));
             for (String m : MODELS) {
                 bench(context, m, true);
                 bench(context, m, false);

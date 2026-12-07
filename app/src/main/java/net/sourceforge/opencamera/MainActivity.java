@@ -365,6 +365,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
     @Override
     protected void onCreate(Bundle savedInstanceState) {        long debug_time = 0;
         net.sourceforge.opencamera.ultraraw.NpuBenchmark.runIfFlagged(getApplicationContext());
+        // night denoise runs on the Hexagon HTP: load its compiled graph off the UI thread
+        net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.prewarmAsync(getApplicationContext());
         if (MyDebug.LOG) {
             Log.d(TAG, "onCreate: " + this);
             debug_time = System.currentTimeMillis();

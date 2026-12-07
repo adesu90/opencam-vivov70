@@ -55,6 +55,9 @@
         android:theme="@style/AppTheme"
         android:largeHeap="true"
         >
+        <!-- Qualcomm FastRPC client: lets the QNN HTP backend reach the Hexagon NPU (Android 12+ only
+             exposes vendor public libraries that an app declares here) -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <!-- should not change the android:name, including moving to a subpackage - see http://android-developers.blogspot.co.uk/2011/06/things-that-cannot-change.html -->
         <activity
             android:name="net.sourceforge.opencamera.MainActivity"
