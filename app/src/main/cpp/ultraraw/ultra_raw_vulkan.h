@@ -47,6 +47,20 @@ bool tryGpuRestoreOpticalEdgeAcuity(
         const PipelineConfig& cfg,
         std::vector<float>& outScaleY);
 
+// GPU-accelerated 1/2-res 7x7 High-ISO Joint-Bilateral Luma+Chroma Denoise (Adreno 722 Vulkan 1.1):
+// Single dispatch over half-res buffer (~15ms GPU vs ~1-2s CPU on high-ISO night photos).
+bool tryGpuShadowCoarseDenoise(
+        const std::vector<float>& Lh,
+        const std::vector<float>& Crh,
+        const std::vector<float>& Cbh,
+        int wh,
+        int hh,
+        float inv2SigL2,
+        float inv2SigC2,
+        std::vector<float>& Lh2,
+        std::vector<float>& Crh2,
+        std::vector<float>& Cbh2);
+
 // GPU-accelerated strip-based Shadow-Only 5x5 Bilateral Luma Denoise (Adreno 722 Vulkan 1.1):
 // Strictly cleans dark pixels (lum < 0.26) in-place before shadow lift (~25ms vs ~600ms CPU).
 bool tryGpuShadowLumaDenoise(

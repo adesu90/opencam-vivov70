@@ -50,6 +50,9 @@ static constexpr uint32_t kSpvRlFinalClamp[] =
 static constexpr uint32_t kSpvShadowDenoise[] =
 #include "shadow_denoise_spv.inc"
 ;
+static constexpr uint32_t kSpvShadowDenoiseCoarse[] =
+#include "shadow_denoise_coarse_spv.inc"
+;
 static constexpr uint32_t kSpvToneMap[] =
 #include "tone_map_spv.inc"
 ;
@@ -170,6 +173,13 @@ struct alignas(16) GpuToneParams {
     float pad2;
 };
 static_assert(sizeof(GpuToneParams) == 128, "GpuToneParams must match std140 layout");
+
+struct GpuShadowDenoiseCoarsePC {
+    int32_t wh;
+    int32_t hh;
+    float inv2SigL2;
+    float inv2SigC2;
+};
 
 struct GpuShadowDenoisePC {
     int32_t W;
@@ -332,6 +342,7 @@ public:
     const ComputeStage& stageRlRadialVStep() const { return rlRadialVStep_; }
     const ComputeStage& stageRlFinalClamp() const { return rlFinalClamp_; }
     const ComputeStage& stageShadowDenoise() const { return shadowDenoise_; }
+    const ComputeStage& stageShadowDenoiseCoarse() const { return shadowDenoiseCoarse_; }
     const ComputeStage& stageToneMap() const { return toneMap_; }
 
     bool allocateBufferLocked(
@@ -857,6 +868,12 @@ private:
             VK_LOGE("Failed to build shadow_denoise Vulkan compute pipeline");
             return false;
         }
+        if (!createStage(kSpvShadowDenoiseCoarse, sizeof(kSpvShadowDenoiseCoarse),
+                {SSBO, SSBO, SSBO, SSBO, SSBO, SSBO},
+                sizeof(GpuShadowDenoiseCoarsePC), shadowDenoiseCoarse_)) {
+            VK_LOGE("Failed to build shadow_denoise_coarse Vulkan compute pipeline");
+            return false;
+        }
         if (!createStage(kSpvToneMap, sizeof(kSpvToneMap),
                 {UBO, SSBO, SSBO, SSBO, SSBO, SSBO, SSBO},
                 sizeof(GpuToneStripPC), toneMap_)) {
@@ -885,6 +902,7 @@ private:
             destroyStage(rlRadialVStep_);
             destroyStage(rlFinalClamp_);
             destroyStage(shadowDenoise_);
+            destroyStage(shadowDenoiseCoarse_);
             destroyStage(toneMap_);
             if (pipelineCache_ != VK_NULL_HANDLE && vk_.destroyPipelineCache) {
                 vk_.destroyPipelineCache(device_, pipelineCache_, nullptr);
@@ -936,6 +954,7 @@ private:
     ComputeStage rlRadialVStep_{};
     ComputeStage rlFinalClamp_{};
     ComputeStage shadowDenoise_{};
+    ComputeStage shadowDenoiseCoarse_{};
     ComputeStage toneMap_{};
 
     bool ready_ = false;
@@ -1706,6 +1725,118 @@ bool tryGpuRestoreOpticalEdgeAcuity(
     return true;
 }
 
+bool tryGpuShadowCoarseDenoise(
+        const std::vector<float>& Lh,
+        const std::vector<float>& Crh,
+        const std::vector<float>& Cbh,
+        int wh,
+        int hh,
+        float inv2SigL2,
+        float inv2SigC2,
+        std::vector<float>& Lh2,
+        std::vector<float>& Crh2,
+        std::vector<float>& Cbh2) {
+    if (wh < 16 || hh < 16) return false;
+    const size_t Nh = static_cast<size_t>(wh) * hh;
+    if (Lh.size() < Nh || Crh.size() < Nh || Cbh.size() < Nh) return false;
+
+    auto& eng = VulkanComputeEngine::instance();
+    std::lock_guard<std::mutex> lock(eng.mutex());
+    if (!eng.ensureInitializedLocked()) return false;
+    ScopedTeardownGuard teardownGuard(eng);
+
+    const VkDeviceSize bytes = static_cast<VkDeviceSize>(Nh) * sizeof(float);
+    if (bytes > eng.limits().maxStorageBufferRange) return false;
+
+    ScopedGpuBuffer inL(eng), inCr(eng), inCb(eng), outL(eng), outCr(eng), outCb(eng);
+    if (!eng.allocateBufferLocked(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, inL.buf)
+            || !eng.allocateBufferLocked(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, inCr.buf)
+            || !eng.allocateBufferLocked(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, inCb.buf)
+            || !eng.allocateBufferLocked(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, outL.buf)
+            || !eng.allocateBufferLocked(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, outCr.buf)
+            || !eng.allocateBufferLocked(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, outCb.buf)) {
+        return false;
+    }
+
+    std::memcpy(inL.buf.mapped, Lh.data(), static_cast<size_t>(bytes));
+    std::memcpy(inCr.buf.mapped, Crh.data(), static_cast<size_t>(bytes));
+    std::memcpy(inCb.buf.mapped, Cbh.data(), static_cast<size_t>(bytes));
+    eng.flushIfNeededLocked(inL.buf);
+    eng.flushIfNeededLocked(inCr.buf);
+    eng.flushIfNeededLocked(inCb.buf);
+
+    ScopedDescriptorPool dpool(eng);
+    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6};
+    VkDescriptorPoolCreateInfo dpci{};
+    dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    dpci.maxSets = 1;
+    dpci.poolSizeCount = 1;
+    dpci.pPoolSizes = &poolSize;
+    if (eng.vk().createDescriptorPool(eng.device(), &dpci, nullptr, &dpool.pool) != VK_SUCCESS) return false;
+
+    VkDescriptorSetLayout layout = eng.stageShadowDenoiseCoarse().setLayout;
+    VkDescriptorSet dset = VK_NULL_HANDLE;
+    VkDescriptorSetAllocateInfo dsai{};
+    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    dsai.descriptorPool = dpool.pool;
+    dsai.descriptorSetCount = 1;
+    dsai.pSetLayouts = &layout;
+    if (eng.vk().allocateDescriptorSets(eng.device(), &dsai, &dset) != VK_SUCCESS) return false;
+
+    const VkDescriptorType SSBO = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writeBufferDescriptors(eng.vk(), eng.device(), dset, {
+        {SSBO, &inL.buf},
+        {SSBO, &inCr.buf},
+        {SSBO, &inCb.buf},
+        {SSBO, &outL.buf},
+        {SSBO, &outCr.buf},
+        {SSBO, &outCb.buf}
+    });
+
+    ScopedCommandBuffer cmdWrap(eng);
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cbai.commandPool = eng.commandPool();
+    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbai.commandBufferCount = 1;
+    if (eng.vk().allocateCommandBuffers(eng.device(), &cbai, &cmdWrap.cmd) != VK_SUCCESS) return false;
+
+    ScopedFence fenceWrap(eng);
+    VkFenceCreateInfo fci{};
+    fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    if (eng.vk().createFence(eng.device(), &fci, nullptr, &fenceWrap.fence) != VK_SUCCESS) return false;
+
+    const auto& vk = eng.vk();
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vk.beginCommandBuffer(cmdWrap.cmd, &bi) != VK_SUCCESS) return false;
+
+    GpuShadowDenoiseCoarsePC pc{wh, hh, inv2SigL2, inv2SigC2};
+    vk.cmdBindPipeline(cmdWrap.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, eng.stageShadowDenoiseCoarse().pipeline);
+    vk.cmdBindDescriptorSets(cmdWrap.cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+            eng.stageShadowDenoiseCoarse().pipelineLayout, 0, 1, &dset, 0, nullptr);
+    vk.cmdPushConstants(cmdWrap.cmd, eng.stageShadowDenoiseCoarse().pipelineLayout,
+            VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    vk.cmdDispatch(cmdWrap.cmd,
+            static_cast<uint32_t>((wh + 15) / 16),
+            static_cast<uint32_t>((hh + 7) / 8), 1);
+
+    if (vk.endCommandBuffer(cmdWrap.cmd) != VK_SUCCESS) return false;
+    if (!eng.submitAndWaitLocked(cmdWrap.cmd, fenceWrap.fence)) return false;
+
+    eng.invalidateIfNeededLocked(outL.buf);
+    eng.invalidateIfNeededLocked(outCr.buf);
+    eng.invalidateIfNeededLocked(outCb.buf);
+    Lh2.resize(Nh);
+    Crh2.resize(Nh);
+    Cbh2.resize(Nh);
+    std::memcpy(Lh2.data(), outL.buf.mapped, static_cast<size_t>(bytes));
+    std::memcpy(Crh2.data(), outCr.buf.mapped, static_cast<size_t>(bytes));
+    std::memcpy(Cbh2.data(), outCb.buf.mapped, static_cast<size_t>(bytes));
+    return true;
+}
+
 bool tryGpuShadowLumaDenoise(
         std::vector<float>& srgbLin,
         std::vector<float>& logLuma,
@@ -2112,6 +2243,20 @@ bool tryGpuRestoreOpticalEdgeAcuity(
         const UltraRawMetadata& /*meta*/,
         const PipelineConfig& /*cfg*/,
         std::vector<float>& /*outScaleY*/) {
+    return false;
+}
+
+bool tryGpuShadowCoarseDenoise(
+        const std::vector<float>& /*Lh*/,
+        const std::vector<float>& /*Crh*/,
+        const std::vector<float>& /*Cbh*/,
+        int /*wh*/,
+        int /*hh*/,
+        float /*inv2SigL2*/,
+        float /*inv2SigC2*/,
+        std::vector<float>& /*Lh2*/,
+        std::vector<float>& /*Crh2*/,
+        std::vector<float>& /*Cbh2*/) {
     return false;
 }
 

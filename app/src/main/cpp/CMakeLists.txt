@@ -204,6 +204,7 @@ if(ULTRA_RAW_GLSLC)
         rl_radial_v_step
         rl_final_clamp
         shadow_denoise
+        shadow_denoise_coarse
         tone_map
     )
     foreach(_shader ${ULTRA_RAW_SHADERS})
