@@ -1190,6 +1190,88 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
         });
     }
 
+    // Step 2.6 (iPhone): mid-ISO luma-guided chroma denoise over ALL luminances. The step-3 clean
+    // below only reaches dark pixels with a 5x5 kernel, so ISO 300-1600 walls kept blue/yellow
+    // speckle. Chroma (normalised by luminance) is joint-bilateral filtered on a 1/4 grid guided by
+    // log luma, then upsampled and blended back except where full-res luma departs from the local
+    // grid luma (edges, fine coloured detail). Luminance is preserved exactly. Off below ISO 150.
+    if (cfg.colorProfile == COLOR_PROFILE_IPHONE) {
+        const float isoT = std::max(0.0f, std::min(1.0f, (static_cast<float>(meta.iso) - 150.0f) / 1450.0f));
+        const float cdnStrength = isoT * isoT * (3.0f - 2.0f * isoT);
+        if (cdnStrength > 0.01f && W >= 64 && H >= 64) {
+            constexpr int F = 4;
+            constexpr int R = 3;
+            constexpr float kEps = 0.004f;
+            const int ws = W / F, hs = H / F;
+            const size_t Ns = static_cast<size_t>(ws) * hs;
+            std::vector<float> Ls(Ns), crs(Ns), cbs(Ns), crs2(Ns), cbs2(Ns);
+            parallelFor(0, hs, numThreads, [&](int yBegin, int yEnd) {
+                for (int y = yBegin; y < yEnd; ++y)
+                    for (int x = 0; x < ws; ++x) {
+                        float sl = 0.0f, sr = 0.0f, sb = 0.0f;
+                        for (int dy = 0; dy < F; ++dy)
+                            for (int dx = 0; dx < F; ++dx) {
+                                const size_t i = static_cast<size_t>(y * F + dy) * W + (x * F + dx);
+                                const float r = srgbLin[i * 3], g = srgbLin[i * 3 + 1], b = srgbLin[i * 3 + 2];
+                                const float lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                                sl += logLuma[i];
+                                sr += (r - lum) / (lum + kEps);
+                                sb += (b - lum) / (lum + kEps);
+                            }
+                        const size_t o = static_cast<size_t>(y) * ws + x;
+                        constexpr float inv = 1.0f / (F * F);
+                        Ls[o] = sl * inv; crs[o] = sr * inv; cbs[o] = sb * inv;
+                    }
+            });
+            constexpr float inv2Ss = 1.0f / (2.0f * 2.0f * 2.0f);
+            constexpr float inv2Sl = 1.0f / (2.0f * 0.30f * 0.30f);
+            constexpr float inv2Sc = 1.0f / (2.0f * 0.25f * 0.25f);
+            parallelFor(0, hs, numThreads, [&](int yBegin, int yEnd) {
+                for (int y = yBegin; y < yEnd; ++y)
+                    for (int x = 0; x < ws; ++x) {
+                        const size_t o = static_cast<size_t>(y) * ws + x;
+                        float acc = 0.0f, ar = 0.0f, ab = 0.0f;
+                        for (int dy = -R; dy <= R; ++dy) {
+                            const int yy = clampIdx(y + dy, hs - 1);
+                            for (int dx = -R; dx <= R; ++dx) {
+                                const size_t q = static_cast<size_t>(yy) * ws + clampIdx(x + dx, ws - 1);
+                                const float dl = Ls[q] - Ls[o];
+                                const float dcr = crs[q] - crs[o], dcb = cbs[q] - cbs[o];
+                                const float w = std::exp(-static_cast<float>(dx * dx + dy * dy) * inv2Ss
+                                        - dl * dl * inv2Sl - (dcr * dcr + dcb * dcb) * inv2Sc);
+                                acc += w; ar += w * crs[q]; ab += w * cbs[q];
+                            }
+                        }
+                        crs2[o] = ar / acc; cbs2[o] = ab / acc;
+                    }
+            });
+            constexpr float inv2Se = 1.0f / (2.0f * 0.35f * 0.35f);
+            const float blendMax = 0.90f * cdnStrength;
+            parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
+                for (int y = yBegin; y < yEnd; ++y) {
+                    const float fy = (static_cast<float>(y) + 0.5f) / F - 0.5f;
+                    for (int x = 0; x < W; ++x) {
+                        const float fx = (static_cast<float>(x) + 0.5f) / F - 0.5f;
+                        const size_t i = static_cast<size_t>(y) * W + x;
+                        const float lup = sampleBilinearFloat(Ls, ws, hs, fx, fy);
+                        const float dl = logLuma[i] - lup;
+                        const float k = blendMax * std::exp(-dl * dl * inv2Se);
+                        if (k < 0.01f) continue;
+                        float r = srgbLin[i * 3], g = srgbLin[i * 3 + 1], b = srgbLin[i * 3 + 2];
+                        const float lum = std::max(1e-5f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+                        const float ncr = (r - lum) / (lum + kEps), ncb = (b - lum) / (lum + kEps);
+                        const float ncr2 = ncr + k * (sampleBilinearFloat(crs2, ws, hs, fx, fy) - ncr);
+                        const float ncb2 = ncb + k * (sampleBilinearFloat(cbs2, ws, hs, fx, fy) - ncb);
+                        r = std::max(0.0f, lum + ncr2 * (lum + kEps));
+                        b = std::max(0.0f, lum + ncb2 * (lum + kEps));
+                        g = std::max(0.0f, (lum - 0.2126f * r - 0.0722f * b) / 0.7152f);
+                        srgbLin[i * 3] = r; srgbLin[i * 3 + 1] = g; srgbLin[i * 3 + 2] = b;
+                    }
+                }
+            });
+        }
+    }
+
     // Step 3: Chroma-only denoise (deep shadow clean at base ISO; ISO-adaptive 5x5 at night)
     std::vector<float> shadowCr(N), shadowCb(N);
     parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
