@@ -732,6 +732,23 @@ public class ProMediaCodecVideoRecorder {
         }
     }
 
+    private boolean isHevcOutput() {
+        return profile.videoCodec == MediaRecorder.VideoEncoder.HEVC;
+    }
+
+    // ISO/IEC 23091-2 code points matching the container colour aspects set in prepare()
+    private int vuiPrimaries() {
+        return ("hdr10".equals(dynamicRange) || "hlg10".equals(dynamicRange)) ? 9 : 1;
+    }
+
+    private int vuiTransfer() {
+        return "hdr10".equals(dynamicRange) ? 16 : ("hlg10".equals(dynamicRange) ? 18 : 1);
+    }
+
+    private int vuiMatrix() {
+        return ("hdr10".equals(dynamicRange) || "hlg10".equals(dynamicRange)) ? 9 : 1;
+    }
+
     private void drainVideoLoop() {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         long stopDeadlineMs = 0;
@@ -760,6 +777,17 @@ public class ProMediaCodecVideoRecorder {
                             : ("hlg10".equals(dynamicRange) ? MediaFormat.COLOR_TRANSFER_HLG
                             : MediaFormat.COLOR_TRANSFER_SDR_VIDEO));
                     outFormat.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+                    // The encoder still writes its own (BT.601) colour description into the SPS VUI;
+                    // thumbnailers read that one, so rewrite it to match the container.
+                    final ByteBuffer csd0 = outFormat.getByteBuffer("csd-0");
+                    if (csd0 != null) {
+                        ByteBuffer fixed = VideoColorVuiPatcher.patchAnnexB(csd0, isHevcOutput(),
+                                vuiPrimaries(), vuiTransfer(), vuiMatrix());
+                        if (fixed != csd0) {
+                            outFormat.setByteBuffer("csd-0", fixed);
+                            Log.d(TAG, "VUI colour description patched in csd-0");
+                        }
+                    }
                     if (MyDebug.LOG) {
                         Log.d(TAG, "Video output format changed: " + outFormat);
                     }
@@ -774,6 +802,21 @@ public class ProMediaCodecVideoRecorder {
                     boolean eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                     boolean codecConfig = (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
 
+                    if (outBuf != null && info.size > 0 && !codecConfig
+                            && (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                            && VideoColorVuiPatcher.containsSps(outBuf, info.offset, info.size, isHevcOutput())) {
+                        // in-band parameter sets on sync frames: patch them the same way
+                        byte[] a = new byte[info.size];
+                        ByteBuffer d = outBuf.duplicate();
+                        d.position(info.offset);
+                        d.get(a);
+                        byte[] p = VideoColorVuiPatcher.patchAnnexB(a, isHevcOutput(),
+                                vuiPrimaries(), vuiTransfer(), vuiMatrix());
+                        if (p != a) {
+                            outBuf = ByteBuffer.wrap(p);
+                            info.set(0, p.length, info.presentationTimeUs, info.flags);
+                        }
+                    }
                     if (outBuf != null && info.size > 0 && !codecConfig) {
                         long rawPtsUs = info.presentationTimeUs;
                         if (isPaused) {
