@@ -2899,6 +2899,18 @@ public class DrawPreview {
         float tw = ios_paint.measureText(text);
         float padX = 7 * scale_dp, h = 21 * scale_dp;
         float cx = canvas.getWidth() / 2f, top = 14 * scale_dp;
+        // The top notification pill ("Processing…", "Saved", profile name) sits in the same top-centre
+        // spot: while it is showing, put the badge just below it instead of underneath it.
+        android.view.View toast = main_activity.findViewById(net.sourceforge.opencamera.R.id.oneui_top_toast);
+        android.view.View pv = main_activity.getPreview() != null ? main_activity.getPreview().getView() : null;
+        if( toast != null && pv != null && toast.getVisibility() == android.view.View.VISIBLE && toast.getAlpha() > 0.05f ) {
+            int[] tl = new int[2], pl = new int[2];
+            toast.getLocationOnScreen(tl);
+            pv.getLocationOnScreen(pl);
+            float toastTop = tl[1] - pl[1], toastBottom = toastTop + toast.getHeight();
+            if( toastBottom > top - 4 * scale_dp && toastTop < top + h + 4 * scale_dp )
+                top = toastBottom + 6 * scale_dp;
+        }
         ios_rect.set(cx - tw / 2f - padX, top, cx + tw / 2f + padX, top + h);
         ios_paint.setStyle(Paint.Style.FILL);
         ios_paint.setColor(IOS_YELLOW);
