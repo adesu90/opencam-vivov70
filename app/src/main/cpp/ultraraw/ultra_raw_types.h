@@ -120,6 +120,8 @@ struct PipelineConfig {
     // Extra halo-free regional shadow lift (EV) on top of the profile's own tone; 0 = off.
     // Used by the rear iPhone look, which is Sony Standard colour + slightly brighter dark areas.
     float extraShadowEv = 0.0f;
+    // Global exposure offset (EV) on top of the auto exposure, highlight-capped. Vivid only.
+    float extraExposureEv = 0.0f;
     // Filmic highlight shoulder white point (linear scene radiance mapped to near-white).
     // Larger = longer shoulder so bright HDR skies keep gradation instead of flattening.
     float highlightWhitePoint = 3.8f;

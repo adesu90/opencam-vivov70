@@ -264,6 +264,8 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
         cfg.colorProfile = ultraraw::COLOR_PROFILE_SONY_STANDARD;
         if (!honorManualExposure) {
             cfg.extraShadowEv = 0.22f;
+            // user preference 2026-12-07: Vivid default brightness = what EV +0.4 looked like
+            cfg.extraExposureEv = 0.40f;
         }
     }
     // Stricter anti-shake, sharpness rejection & gentle atmospheric dehaze on Telephoto lens (13.85mm / ~75mm equiv)
