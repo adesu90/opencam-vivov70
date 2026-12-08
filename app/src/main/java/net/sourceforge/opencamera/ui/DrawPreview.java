@@ -2686,9 +2686,11 @@ public class DrawPreview {
         drawVideoAiTrackingReticle(canvas);
     }
 
+    private static final boolean DRAW_AI_TRACKING_BOX = false; // user: no object box/label on the preview
+
     private void drawVideoAiTrackingReticle(Canvas canvas) {
         Preview preview = main_activity.getPreview();
-        if( preview == null )
+        if( preview == null || !DRAW_AI_TRACKING_BOX )
             return;
         net.sourceforge.opencamera.ultraraw.NpuVideoObjectTracker.TrackedObject obj =
                 preview.getTrackedVideoObject();

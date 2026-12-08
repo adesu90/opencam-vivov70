@@ -1133,16 +1133,10 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
     private static final long VIDEO_TRACK_INTERVAL_MS = 180L; // ~5.5 Hz in Video mode (0 frame drop!)
     private static final long PHOTO_TRACK_INTERVAL_MS = 750L; // ~1.3 Hz in Vivid Photo preview (keeps phone cool!)
 
-    private boolean isVividPhotoTrackerEnabled() {
-        if (is_video || camera_controller == null) return false;
-        if (camera_controller.getFacing() == CameraController.Facing.FACING_FRONT) return false;
-        String prof = android.preference.PreferenceManager.getDefaultSharedPreferences(getContext())
-                .getString(net.sourceforge.opencamera.PreferenceKeys.UltraDetailColorProfilePreferenceKey, "zeiss");
-        return "vivid".equals(prof) || "iphone".equals(prof);
-    }
-
     private boolean shouldRunSubjectTracker() {
-        return is_video || isVividPhotoTrackerEnabled();
+        // 2026-12-08: no YOLOX object scanning in photo mode (user found the boxes/labels and the AF
+        // jumping to random objects distracting); video keeps subject-tracking AF, without the box.
+        return is_video;
     }
 
     public void refreshSubjectTracker() {
