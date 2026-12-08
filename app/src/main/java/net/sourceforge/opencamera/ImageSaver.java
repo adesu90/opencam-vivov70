@@ -984,7 +984,10 @@ public class ImageSaver extends Thread {
                             // Rear iPhone look = Sony Standard colour + brighter dark areas (done natively):
                             // no NPU colour/face/skin refinements. The person mask is still needed for the
                             // hair guard of 3D Portrait Bokeh.
-                            final boolean iphoneRear = (colorProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_IPHONE);
+                            // Vivid (= Sony + calibrated look) also skips the NPU face/skin brightness
+                            // refinements so its base stays exactly the Sony rendering.
+                            final boolean iphoneRear = (colorProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_IPHONE)
+                                    || isVividRear;
                             final boolean bokehPref = android.preference.PreferenceManager.getDefaultSharedPreferences(appContext)
                                     .getBoolean(PreferenceKeys.PortraitBokeh3DPreferenceKey, false);
                             java.util.concurrent.Future<net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks> fPerson =
@@ -1092,6 +1095,27 @@ public class ImageSaver extends Thread {
                                     intelApplyMs, hasGainmap));
                         } catch (Throwable npuSuiteErr) {
                             Log.w(TAG, "NPU suite skipped: " + npuSuiteErr.getMessage());
+                        }
+                    }
+
+                    if (isVividRear) {
+                        // Vivid look on top of the (denoised) Sony rendering, also with manual exposure
+                        try {
+                            if (!outputBitmap.isMutable()) {
+                                Bitmap mutableCopy = outputBitmap.copy(Bitmap.Config.ARGB_8888, true);
+                                if (mutableCopy != null) {
+                                    outputBitmap.recycle();
+                                    if (outputBitmap == bitmap) bitmap = null;
+                                    rotatedBitmap = mutableCopy;
+                                    outputBitmap = mutableCopy;
+                                }
+                            }
+                            long tLook = System.nanoTime();
+                            boolean looked = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyVividLook(outputBitmap);
+                            Log.i(TAG, String.format(Locale.US, "VIVID_LOOK [applied=%b time=%.1fms]",
+                                    looked, (System.nanoTime() - tLook) / 1_000_000.0));
+                        } catch (Throwable lookErr) {
+                            Log.w(TAG, "Vivid look skipped: " + lookErr.getMessage());
                         }
                     }
 

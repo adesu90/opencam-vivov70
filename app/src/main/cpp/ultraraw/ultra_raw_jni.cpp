@@ -261,12 +261,9 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
         // colour rendering, PLUS a gentle shadow-only lift (+0.22 EV, anchored above true-black
         // 0.010..0.055) + NAFNet Hexagon HTP denoise so it is never darker than Sony and never
         // washes out dark green foliage or night skies.
+        // 2026-12-08: Vivid = Sony Standard rendered 100% identically here; its look is applied
+        // afterwards by nativeApplyVividLook (calibrated from the user's vivo Gallery edits).
         cfg.colorProfile = ultraraw::COLOR_PROFILE_SONY_STANDARD;
-        if (!honorManualExposure) {
-            cfg.extraShadowEv = 0.22f;
-            // user preference 2026-12-07: Vivid default brightness = what EV +0.4 looked like
-            cfg.extraExposureEv = 0.40f;
-        }
     }
     // Stricter anti-shake, sharpness rejection & gentle atmospheric dehaze on Telephoto lens (13.85mm / ~75mm equiv)
     if (focalLengthMm >= 10.0f) {
@@ -2354,6 +2351,106 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
     });
 
     env->SetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(pixels.data()));
+}
+
+// Vivid look = the user's vivo Gallery edit of a Sony photo (Vibrance +20, Saturation +20,
+// Shadow +15, Highlights +20, Contrast +25, Brightness +15, EV +15, Temperature -5, Sharpen +13),
+// calibrated from Sony/edited photo pairs (sample_img_app, 2026-12-08): mean error 2.1 / 4.2 levels.
+// kVividLuma: output luma for input luma 0..255. kVividChroma: chroma gain vs source chroma |CbCr|/2.
+static const float kVividLuma[256] = {7.6f,7.8f,8.1f,8.5f,9.1f,9.7f,10.5f,11.4f,12.5f,13.6f,14.8f,15.9f,17.1f,18.3f,19.6f,20.8f,22.1f,23.3f,24.6f,25.8f,27.1f,28.3f,29.5f,30.7f,31.8f,32.9f,33.9f,35.0f,36.1f,37.2f,38.4f,39.5f,40.7f,41.9f,43.2f,44.5f,45.8f,47.1f,48.4f,49.6f,50.9f,52.1f,53.3f,54.5f,55.7f,56.9f,58.1f,59.2f,60.4f,61.5f,62.6f,63.7f,64.8f,66.0f,67.1f,68.2f,69.3f,70.3f,71.4f,72.5f,73.6f,74.7f,75.9f,77.0f,78.1f,79.3f,80.4f,81.6f,82.7f,83.8f,84.9f,86.0f,87.1f,88.1f,89.2f,90.3f,91.4f,92.6f,93.7f,94.9f,96.1f,97.4f,98.6f,99.9f,101.1f,102.3f,103.5f,104.7f,105.9f,107.0f,108.2f,109.3f,110.5f,111.6f,112.8f,114.0f,115.3f,116.5f,117.7f,119.0f,120.2f,121.5f,122.8f,124.0f,125.3f,126.6f,127.9f,129.2f,130.5f,131.8f,133.2f,134.5f,135.9f,137.2f,138.6f,139.9f,141.3f,142.6f,143.9f,145.3f,146.5f,147.8f,149.1f,150.3f,151.5f,152.7f,153.8f,155.0f,156.2f,157.3f,158.5f,159.7f,160.9f,162.1f,163.3f,164.5f,165.7f,167.0f,168.2f,169.4f,170.6f,171.8f,173.0f,174.2f,175.5f,176.6f,177.8f,179.0f,180.1f,181.2f,182.2f,183.2f,184.2f,185.2f,186.1f,187.0f,187.9f,188.8f,189.7f,190.7f,191.7f,192.7f,193.7f,194.7f,195.7f,196.7f,197.8f,198.9f,199.9f,200.9f,201.8f,202.6f,203.4f,204.2f,205.0f,205.7f,206.4f,207.2f,208.0f,208.8f,209.6f,210.4f,211.3f,212.2f,213.1f,214.0f,214.8f,215.7f,216.6f,217.4f,218.2f,219.0f,219.8f,220.5f,221.2f,221.9f,222.6f,223.3f,224.0f,224.7f,225.4f,226.3f,227.1f,228.0f,228.8f,229.7f,230.6f,231.4f,232.2f,232.9f,233.7f,234.4f,235.1f,235.7f,236.4f,237.0f,237.7f,238.3f,239.0f,239.7f,240.3f,240.9f,241.4f,242.0f,242.5f,242.9f,243.4f,243.7f,244.1f,244.5f,244.9f,245.3f,245.6f,246.0f,246.4f,246.8f,247.2f,247.5f,247.9f,248.3f,248.7f,249.1f,249.4f,249.8f,250.2f,250.6f,251.0f,251.3f,251.7f,252.1f,252.5f,252.8f,253.1f,253.4f,253.6f,253.7f};
+// Second edit on top (2026-12-08, pairs 195616/200059 and 200433/200542; model error 1.1 / 1.4
+// levels): Brightness +25, Contrast -5, Highlight +20, Shadow +9, Saturation +20, Vibrance +20.
+static const float kVivid2Luma[256] = {13.3f,13.3f,13.3f,13.3f,13.4f,13.6f,13.9f,14.2f,14.8f,15.4f,16.2f,17.2f,18.2f,19.3f,20.5f,21.8f,23.0f,24.3f,25.5f,26.8f,28.1f,29.4f,30.7f,31.9f,33.2f,34.5f,35.7f,37.0f,38.2f,39.4f,40.7f,41.9f,43.1f,44.3f,45.5f,46.7f,47.9f,49.0f,50.2f,51.3f,52.5f,53.6f,54.7f,55.8f,57.0f,58.1f,59.2f,60.3f,61.4f,62.5f,63.6f,64.7f,65.9f,67.0f,68.1f,69.2f,70.3f,71.4f,72.4f,73.5f,74.6f,75.7f,76.7f,77.8f,78.8f,79.9f,80.9f,82.0f,83.0f,84.1f,85.1f,86.1f,87.2f,88.2f,89.3f,90.3f,91.3f,92.4f,93.4f,94.4f,95.4f,96.4f,97.5f,98.5f,99.5f,100.5f,101.5f,102.5f,103.6f,104.6f,105.6f,106.6f,107.6f,108.6f,109.7f,110.7f,111.7f,112.7f,113.7f,114.8f,115.8f,116.8f,117.8f,118.8f,119.9f,120.9f,121.9f,122.9f,123.9f,124.9f,125.9f,126.9f,127.9f,128.9f,129.8f,130.8f,131.8f,132.8f,133.8f,134.9f,135.9f,136.9f,138.0f,139.0f,140.1f,141.1f,142.2f,143.3f,144.3f,145.4f,146.5f,147.5f,148.5f,149.6f,150.6f,151.6f,152.6f,153.7f,154.7f,155.7f,156.7f,157.7f,158.7f,159.7f,160.7f,161.6f,162.6f,163.6f,164.6f,165.6f,166.5f,167.5f,168.5f,169.5f,170.4f,171.4f,172.4f,173.3f,174.3f,175.3f,176.3f,177.2f,178.2f,179.2f,180.2f,181.1f,182.1f,183.1f,184.1f,185.0f,186.0f,187.0f,187.9f,188.9f,189.9f,190.8f,191.8f,192.7f,193.7f,194.7f,195.6f,196.6f,197.5f,198.5f,199.5f,200.4f,201.4f,202.3f,203.3f,204.2f,205.2f,206.1f,207.1f,208.0f,209.0f,210.0f,210.9f,211.9f,212.8f,213.8f,214.7f,215.7f,216.6f,217.6f,218.5f,219.4f,220.3f,221.3f,222.2f,223.2f,224.1f,225.1f,226.1f,227.0f,228.0f,229.0f,230.0f,230.9f,231.9f,232.7f,233.5f,234.2f,234.7f,235.2f,235.6f,235.8f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f,236.0f};
+static const float kVivid2Chroma[64] = {1.127f,1.116f,1.085f,1.103f,1.139f,1.164f,1.182f,1.204f,1.171f,1.134f,1.100f,1.091f,1.100f,1.116f,1.132f,1.135f,1.123f,1.106f,1.087f,1.068f,1.060f,1.061f,1.067f,1.073f,1.077f,1.078f,1.073f,1.064f,1.049f,1.032f,1.016f,1.000f,0.984f,0.974f,0.970f,0.967f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f,0.965f};
+static constexpr float kVividBright = 0.08f; // user: +8% brightness on top of the calibrated edit
+static constexpr float kVividSat = 1.08f;    // user: +8% saturation on top of the calibrated edit
+static const float kVividChroma[64] = {1.400f,1.400f,1.400f,1.400f,1.400f,1.342f,1.278f,1.204f,1.163f,1.139f,1.143f,1.157f,1.170f,1.166f,1.170f,1.167f,1.166f,1.175f,1.188f,1.199f,1.206f,1.210f,1.208f,1.202f,1.195f,1.188f,1.179f,1.164f,1.140f,1.114f,1.090f,1.071f,1.058f,1.053f,1.051f,1.050f,1.050f,1.052f,1.053f,1.052f,1.048f,1.041f,1.032f,1.025f,1.018f,1.011f,1.006f,1.003f,1.002f,1.002f,1.002f,1.002f,1.002f,1.002f,1.002f,1.002f,1.002f,1.002f,1.002f,1.002f,1.002f,1.002f,1.002f,1.002f};
+
+JNIEXPORT void JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyVividLook(
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jintArray argbArr,
+        jint width,
+        jint height) {
+    if (argbArr == nullptr || width < 8 || height < 8) return;
+    const size_t N = static_cast<size_t>(width) * height;
+    if (static_cast<size_t>(env->GetArrayLength(argbArr)) < N) return;
+    std::vector<uint32_t> px(N);
+    env->GetIntArrayRegion(argbArr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(px.data()));
+    const int numThreads = ultraraw::clampNumThreads(0);
+    const float gainR = 0.985f, gainB = 1.010f; // Temperature -5
+    std::vector<float> lum(N);
+    ultraraw::parallelFor(0, height, numThreads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const size_t row = static_cast<size_t>(y) * width;
+            for (int x = 0; x < width; ++x) {
+                const uint32_t p = px[row + x];
+                const float r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
+                const float Y = 0.299f * r + 0.587f * g + 0.114f * b;
+                const float cb = -0.168736f * r - 0.331264f * g + 0.5f * b;
+                const float cr = 0.5f * r - 0.418688f * g - 0.081312f * b;
+                const float yi = std::max(0.0f, std::min(255.0f, Y));
+                const int i0 = std::min(254, static_cast<int>(yi));
+                float Y2 = kVividLuma[i0] + (kVividLuma[i0 + 1] - kVividLuma[i0]) * (yi - i0);
+                // user tweak 2026-12-08: +8% brightness on mids/shadows, fading out toward white
+                {
+                    const float t = std::max(0.0f, std::min(1.0f, (Y2 - 170.0f) / 85.0f));
+                    Y2 *= 1.0f + kVividBright * (1.0f - t * t * (3.0f - 2.0f * t));
+                }
+                const float ci = std::max(0.0f, std::min(63.0f, std::sqrt(cb * cb + cr * cr) * 0.5f));
+                const int c0 = std::min(62, static_cast<int>(ci));
+                const float gC = kVividChroma[c0] + (kVividChroma[c0 + 1] - kVividChroma[c0]) * (ci - c0);
+                const float cb2 = cb * gC * kVividSat, cr2 = cr * gC * kVividSat;
+                float ro = (Y2 + 1.402f * cr2) * gainR;
+                float go = Y2 - 0.344136f * cb2 - 0.714136f * cr2;
+                float bo = (Y2 + 1.772f * cb2) * gainB;
+                ro = std::max(0.0f, std::min(255.0f, ro));
+                go = std::max(0.0f, std::min(255.0f, go));
+                bo = std::max(0.0f, std::min(255.0f, bo));
+                {
+                    // second gallery edit, applied to the first edit's result (same order as in the Gallery)
+                    const float Ya = 0.299f * ro + 0.587f * go + 0.114f * bo;
+                    const float cba = -0.168736f * ro - 0.331264f * go + 0.5f * bo;
+                    const float cra = 0.5f * ro - 0.418688f * go - 0.081312f * bo;
+                    const int j0 = std::min(254, static_cast<int>(Ya));
+                    const float Yb = kVivid2Luma[j0] + (kVivid2Luma[j0 + 1] - kVivid2Luma[j0]) * (Ya - j0);
+                    const float cj = std::max(0.0f, std::min(63.0f, std::sqrt(cba * cba + cra * cra) * 0.5f));
+                    const int k0 = std::min(62, static_cast<int>(cj));
+                    const float g2 = kVivid2Chroma[k0] + (kVivid2Chroma[k0 + 1] - kVivid2Chroma[k0]) * (cj - k0);
+                    ro = std::max(0.0f, std::min(255.0f, Yb + 1.402f * cra * g2));
+                    go = std::max(0.0f, std::min(255.0f, Yb - 0.344136f * cba * g2 - 0.714136f * cra * g2));
+                    bo = std::max(0.0f, std::min(255.0f, Yb + 1.772f * cba * g2));
+                }
+                px[row + x] = (p & 0xFF000000u) | (static_cast<uint32_t>(ro + 0.5f) << 16)
+                        | (static_cast<uint32_t>(go + 0.5f) << 8) | static_cast<uint32_t>(bo + 0.5f);
+                lum[row + x] = 0.299f * ro + 0.587f * go + 0.114f * bo;
+            }
+        }
+    });
+    // Sharpen +13: light unsharp mask (3x3 binomial, measured +8..12% fine-detail gain)
+    const float amount = 0.10f;
+    ultraraw::parallelFor(0, height, numThreads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const int ya = std::max(0, y - 1), yb = std::min(height - 1, y + 1);
+            for (int x = 0; x < width; ++x) {
+                const int xa = std::max(0, x - 1), xb = std::min(width - 1, x + 1);
+                auto L = [&](int yy, int xx) { return lum[static_cast<size_t>(yy) * width + xx]; };
+                const float bl = (L(ya, xa) + 2 * L(ya, x) + L(ya, xb) + 2 * L(y, xa) + 4 * L(y, x)
+                        + 2 * L(y, xb) + L(yb, xa) + 2 * L(yb, x) + L(yb, xb)) * (1.0f / 16.0f);
+                float d = (L(y, x) - bl) * amount * 2.0f;
+                d = std::max(-6.0f, std::min(6.0f, d));
+                if (std::fabs(d) < 0.3f) continue;
+                const size_t i = static_cast<size_t>(y) * width + x;
+                const uint32_t p = px[i];
+                const int r = std::max(0, std::min(255, static_cast<int>(((p >> 16) & 0xFF) + d + 0.5f)));
+                const int g = std::max(0, std::min(255, static_cast<int>(((p >> 8) & 0xFF) + d + 0.5f)));
+                const int b = std::max(0, std::min(255, static_cast<int>((p & 0xFF) + d + 0.5f)));
+                px[i] = (p & 0xFF000000u) | (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+            }
+        }
+    });
+    env->SetIntArrayRegion(argbArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(px.data()));
 }
 
 JNIEXPORT void JNICALL
