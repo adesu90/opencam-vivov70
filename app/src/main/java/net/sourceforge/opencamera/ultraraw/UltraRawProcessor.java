@@ -302,7 +302,7 @@ public final class UltraRawProcessor {
      * stubble crisp without bringing back noise on flat skin.
      */
     /** Vivid look: vivo Gallery colour and local tone on the Sony rendering, applied to the final image. */
-    public static boolean applyVividLook(Bitmap bitmap, int iso) {
+    public static boolean applyVividLook(Bitmap bitmap, int iso, boolean darkScene) {
         if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()) {
             return false;
         }
@@ -310,7 +310,7 @@ public final class UltraRawProcessor {
         int h = bitmap.getHeight();
         int[] pixels = new int[w * h];
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
-        nativeApplyVividLook(pixels, w, h, iso);
+        nativeApplyVividLook(pixels, w, h, iso, darkScene);
         bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
         return true;
     }
@@ -444,7 +444,7 @@ public final class UltraRawProcessor {
             byte[] depthMap, int depthW, int depthH,
             byte[] subjectMask, byte[] hairMask, int maskW, int maskH,
             float bokehStrength);
-    private static native void nativeApplyVividLook(int[] argbPixels, int width, int height, int iso);
+    private static native void nativeApplyVividLook(int[] argbPixels, int width, int height, int iso, boolean darkScene);
     private static native void nativeSharpenFrontStructure(
             int[] argbPixels, int width, int height, float fineAmount, float coring, float clarity);
     private static native void nativeDenoiseFrontBurst(

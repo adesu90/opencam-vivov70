@@ -26,6 +26,9 @@ const float kGalleryLuma[kKnots] = {15.6f, 23.3f, 41.1f, 73.8f, 129.0f, 188.1f, 
 
 // Tone for wide dark areas in scenes with a lot of darkness, e.g. an unlit room next to a lit wall.
 const float kToneOpen[kKnots] = {5, 42, 64, 90, 130, 173, 209, 234, 247, 254};
+// Same for bursts taken with the dark-scene exposure: they hold enough light to keep black black.
+const float kToneOpenDark[kKnots] = {3, 14, 36, 78, 128, 173, 209, 234, 247, 254};
+constexpr float kOpenDetail = 1.4f, kOpenDetailDark = 0.0f; // extra detail contrast in opened shadows
 constexpr float kDarkLevel = 9.0f; // local average below this counts as dark
 
 constexpr float kDetailGain = 1.35f; // contrast of folds and texture around the local average
@@ -146,13 +149,14 @@ std::vector<float> shadowOpening(const std::vector<float>& base, int w, int h, f
 
 } // namespace
 
-void applyVividLook(uint32_t* px, int width, int height, int iso, int numThreads) {
+void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene, int numThreads) {
     if (px == nullptr || width < 8 || height < 8) return;
     const float noisy = clampf((iso - 800) / 2000.0f, 0.0f, 1.0f);
     float knots[kKnots], tone[256], open[256], gallery[256];
     for (int i = 0; i < kKnots; ++i) knots[i] = kToneClean[i] + (kToneNoisy[i] - kToneClean[i]) * noisy;
     buildCurve(knots, tone);
-    buildCurve(kToneOpen, open);
+    buildCurve(darkScene ? kToneOpenDark : kToneOpen, open);
+    const float openDetail = darkScene ? kOpenDetailDark : kOpenDetail;
     buildCurve(kGalleryLuma, gallery);
 
     const int bw = (width + kBaseScale - 1) / kBaseScale, bh = (height + kBaseScale - 1) / kBaseScale;
@@ -180,7 +184,7 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, int numThreads
                 const float Y = 0.299f * r + 0.587f * g + 0.114f * b;
 
                 const float dark = clampf((90.0f - avg) / 60.0f, 0.0f, 1.0f);
-                const float detail = (kDetailGain - (0.15f + 0.25f * noisy) * dark) * (1.0f + 1.4f * opened * dark);
+                const float detail = (kDetailGain - (0.15f + 0.25f * noisy) * dark) * (1.0f + openDetail * opened * dark);
                 const float closedTone = lookup(tone, 256, avg);
                 float out = closedTone + opened * (lookup(open, 256, avg) - closedTone) + detail * (Y - avg);
                 if (out > 240.0f) out = 240.0f + 14.0f * (1.0f - std::exp(-(out - 240.0f) / 14.0f));

@@ -2367,13 +2367,14 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyVividLook(
         jintArray argbArr,
         jint width,
         jint height,
-        jint iso) {
+        jint iso,
+        jboolean darkScene) {
     if (argbArr == nullptr || width < 8 || height < 8) return;
     const size_t N = static_cast<size_t>(width) * height;
     if (static_cast<size_t>(env->GetArrayLength(argbArr)) < N) return;
     std::vector<uint32_t> px(N);
     env->GetIntArrayRegion(argbArr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(px.data()));
-    ultraraw::applyVividLook(px.data(), width, height, iso, ultraraw::clampNumThreads(0));
+    ultraraw::applyVividLook(px.data(), width, height, iso, darkScene == JNI_TRUE, ultraraw::clampNumThreads(0));
     env->SetIntArrayRegion(argbArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(px.data()));
 }
 

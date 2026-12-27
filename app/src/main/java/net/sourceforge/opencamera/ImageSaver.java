@@ -977,7 +977,7 @@ public class ImageSaver extends Thread {
                             // Vivid also treats the finest grain; ZEISS keeps the lighter 1536px pass
                             if (isVividRear) {
                                 net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.denoiseHalfResIfNeeded(
-                                        appContext, outputBitmap, meta.iso);
+                                        appContext, outputBitmap, meta.iso, meta.darkScene);
                             } else {
                                 net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.denoiseNightIfNeeded(
                                         appContext, outputBitmap, meta.iso);
@@ -1118,7 +1118,7 @@ public class ImageSaver extends Thread {
                                 }
                             }
                             long tLook = System.nanoTime();
-                            boolean looked = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyVividLook(outputBitmap, meta.iso);
+                            boolean looked = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyVividLook(outputBitmap, meta.iso, meta.darkScene);
                             Log.i(TAG, String.format(Locale.US, "VIVID_LOOK [applied=%b time=%.1fms]",
                                     looked, (System.nanoTime() - tLook) / 1_000_000.0));
                         } catch (Throwable lookErr) {

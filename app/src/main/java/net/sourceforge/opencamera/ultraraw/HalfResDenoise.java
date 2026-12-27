@@ -10,6 +10,8 @@ final class HalfResDenoise {
     private static final float LUMA_MIX = 0.70f, TEXTURE_LUMA_MIX = 0.40f, CHROMA_MIX = 0.90f;
     /** Share of the 1-2 px luma band that is kept on flat surfaces / on edges and texture. */
     private static final float FINE_KEEP = 0.50f, TEXTURE_FINE_KEEP = 0.90f;
+    /** The same in dark-scene bursts, where that band is mostly noise. */
+    private static final float DARK_FINE_KEEP = 0.20f, DARK_TEXTURE_FINE_KEEP = 0.75f;
     private static final float TEXTURE_LO = 10f, TEXTURE_HI = 24f;
     private static final int TEXTURE_RADIUS = 2;
 
@@ -79,7 +81,9 @@ final class HalfResDenoise {
      * @param low half-resolution input of the network
      * @param clean output of the network for low; overwritten
      */
-    static void apply(int[] argb, int width, int height, float[][] low, float[][] clean) {
+    static void apply(int[] argb, int width, int height, float[][] low, float[][] clean, boolean darkScene) {
+        final float flatKeep = darkScene ? DARK_FINE_KEEP : FINE_KEEP;
+        final float textureKeep = darkScene ? DARK_TEXTURE_FINE_KEEP : TEXTURE_FINE_KEEP;
         final int w = width / 2, h = height / 2;
         final float[] texture = texture(clean, w, h);
         IntStream.range(0, h).parallel().forEach(y -> {
@@ -109,7 +113,7 @@ final class HalfResDenoise {
                 final float hb = bl - (low[2][a] * wa + low[2][b] * wb + low[2][c] * wc + low[2][d] * wd);
                 final float hY = 0.299f * hr + 0.587f * hg + 0.114f * hb;
                 final float t = texture[a] * wa + texture[b] * wb + texture[c] * wc + texture[d] * wd;
-                final float fine = (FINE_KEEP + (TEXTURE_FINE_KEEP - FINE_KEEP) * t - 1f) * hY;
+                final float fine = (flatKeep + (textureKeep - flatKeep) * t - 1f) * hY;
                 argb[y * width + x] = (p & 0xFF000000)
                         | clamp255(r + clean[0][a] * wa + clean[0][b] * wb + clean[0][c] * wc + clean[0][d] * wd + fine - CHROMA_MIX * (hr - hY)) << 16
                         | clamp255(g + clean[1][a] * wa + clean[1][b] * wb + clean[1][c] * wc + clean[1][d] * wd + fine - CHROMA_MIX * (hg - hY)) << 8
