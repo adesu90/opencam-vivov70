@@ -36,6 +36,8 @@ Fork dari [Open Camera OMT](https://github.com/ysdede/opencamera-omt) & [Open Ca
   - **Mode gelap otomatis** (kamera belakang): saat preview mentok di `ISO 3200` dan masih butuh *boost* `>= 2x`, bukaan per frame diperpanjang hingga `1/8s`, dipersingkat otomatis menurut goyangan tangan (giroskop) dan zoom.
   - **Mode redup otomatis** (kamera belakang `Vivid`, `ISO >= 1000` & preview gelap): bukaan sampai `2x` dengan ISO diturunkan setara, menunggu fokus selesai (maks. ~1 detik tambahan), penyelarasan yang tidak tertipu bintik, dan pembatas supaya AI tidak meluberkan warna. Tempat terang tetap memakai jalur lama.
   - **Koreksi cahaya campuran** (lampu hangat + layar): kuning lampu dinetralkan di data sensor sebelum *tone mapping*, jadi warna benda tidak memudar.
+  - **Layar TV/laptop di dalam foto**: layar dikenali dari warna dan kecerahannya, lalu ditahan supaya gambarnya tidak memutih, kebiruan, atau berkabut. Saat layar menjadi satu-satunya cahaya, ruangan dicerahkan secukupnya dan warna merah di bagian gelap dibuang. Tidak aktif di tempat yang sangat terang.
+  - **Catatan bukaan per bidikan**: bidikan yang catatannya belum tiba memakai bukaan yang direncanakan, bukan catatan bidikan lain. Sebelumnya bidikan gelap bisa dianggap normal dan merusak penggabungan.
   - Pengaman *long exposure* otomatis (`≥ 4s` mengambil 1 frame RAW utuh; `1s–3,9s` mengambil 3 frame).
   - **Mode Portrait (depan & belakang)**: seluruh HDR & Ultra HDR Gain Map dinonaktifkan total agar tidak menyilaukan; kamera depan tetap menjalankan 5-frame `0 EV` MFNR bersih.
 - **Shadow-Only Lift & 2-Scale High-ISO Denoise untuk Profil `Vivid` (Vulkan GPU Linear RAW)**:

@@ -2402,7 +2402,8 @@ public class CameraController2 extends CameraController {
             boolean triggerForceFinalize = false;
             while (true) {
                 Image rawImg = null;
-                CaptureResult matchedRes = null;
+                CaptureResult matchedRes = null; // this frame's own result, null if it has not arrived yet
+                CaptureResult calibrationRes = null; // any result of the burst: colour and noise calibration
                 long batchHandle = 0L;
                 int expectedGen = 0;
                 long imgTs = 0L;
@@ -2430,9 +2431,10 @@ public class CameraController2 extends CameraController {
                         if (matchedRes != null) {
                             results_by_timestamp.remove(imgTs);
                             capture_results.remove(matchedRes);
-                        } else if (!capture_results.isEmpty()) {
-                            matchedRes = capture_results.remove();
                         }
+                        // Never take the exposure from another frame's result: a shorter frame labelled as a normal
+                        // one ruins the merge. Without its own result the planned exposure below applies.
+                        calibrationRes = matchedRes != null ? matchedRes : capture_results.peek();
                         rawImg = images.remove();
                         batchHandle = ultra_detail_native_batch;
                         expectedGen = ultra_detail_burst_gen;
@@ -2443,7 +2445,7 @@ public class CameraController2 extends CameraController {
                         frameIso = (ultra_detail_planned_iso != null
                                 && frameIdx < ultra_detail_planned_iso.length)
                                 ? ultra_detail_planned_iso[frameIdx] : 0;
-                        needRefMeta = (ultra_detail_ref_meta == null && matchedRes != null);
+                        needRefMeta = (ultra_detail_ref_meta == null && calibrationRes != null);
                         if (needRefMeta) {
                             rotationDeg = getUltraDetailRotationDegrees();
                         }
@@ -2473,12 +2475,12 @@ public class CameraController2 extends CameraController {
                     if (needRefMeta) {
                         computedMeta = net.sourceforge.opencamera.ultraraw.UltraRawMetadata.fromCamera2(
                                 rawImg.getWidth(), rawImg.getHeight(),
-                                characteristics, matchedRes, rotationDeg);
-                        if (matchedRes != null) computedMeta.focusInfo = matchedRes.get(CaptureResult.LENS_FOCUS_DISTANCE)
-                                + "/af" + matchedRes.get(CaptureResult.CONTROL_AF_STATE)
-                                + "/mode" + matchedRes.get(CaptureResult.CONTROL_AF_MODE)
-                                + "/lens" + matchedRes.get(CaptureResult.LENS_STATE)
-                                + "/" + java.util.Arrays.toString(matchedRes.get(CaptureResult.CONTROL_AF_REGIONS));
+                                characteristics, calibrationRes, rotationDeg);
+                        computedMeta.focusInfo = calibrationRes.get(CaptureResult.LENS_FOCUS_DISTANCE)
+                                + "/af" + calibrationRes.get(CaptureResult.CONTROL_AF_STATE)
+                                + "/mode" + calibrationRes.get(CaptureResult.CONTROL_AF_MODE)
+                                + "/lens" + calibrationRes.get(CaptureResult.LENS_STATE)
+                                + "/" + java.util.Arrays.toString(calibrationRes.get(CaptureResult.CONTROL_AF_REGIONS));
                     }
                 } finally {
                     rawImg.close();

@@ -937,6 +937,337 @@ static inline float iphoneGamutGain(float maxC) {
     return lim / maxC;
 }
 
+// ---- Lit screens in dim rooms ------------------------------------------------------------------------------------
+// The exposure gain is chosen for the dark room and pushes a TV or laptop into the ceiling, where its picture washes
+// out. Lower the screen as a whole, with its own contrast intact, and move it part of the way to its own white.
+constexpr float kDimFull = 0.030f, kDimNone = 0.050f;  // median sensor green, as in balanceMixedLight()
+constexpr float kScreenLevel = 0.10f, kScreenHold = 0.9f, kScreenWhite = 0.6f;
+constexpr float kScreenBlueNone = 0.7f, kScreenBlueFull = 1.4f; // log2(B/R): screens 1.6..2.3, everything else below 0
+constexpr int kScreenGrid = 512, kScreenRadius = 10;   // working size (long side) and edge-aware averaging
+constexpr float kScreenDepth = 0.65f;                  // how much deeper the dark parts of the picture become
+constexpr float kScreenTint[3] = {0.90f, 1.06f, 0.95f}; // takes back the violet cast screens get
+constexpr float kScreenRangeNone = 3.8f, kScreenRangeFull = 5.0f; // stops from the darkest to the brightest tenth: deep already
+constexpr float kScreenOverNone = 1.3f, kScreenOverFull = 2.2f; // stops above the room at which a screen makes it a night room
+constexpr float kNightLightFull = 0.6f, kNightLightNone = 1.5f; // sensor green per ISO 100 and second: night room .. lit room
+constexpr float kScreenSensorBlueNone = 0.6f, kScreenSensorBlueFull = 1.1f; // the same before white balance: lamps below 0
+constexpr float kScreenAloneNone = 4.5f, kScreenAloneFull = 6.0f; // stops above the room: the screen is its only light
+constexpr float kScreenAloneLevel = 0.018f, kScreenAloneLift = 2.5f; // middle such a room is raised to, and the most it is raised
+constexpr float kScreenPink = 1.15f;                   // most pink that is taken out of the picture
+constexpr float kDayLightNone = 3.0f, kDayLightFull = 5.0f; // in this much light a bright blue area may be the sky
+constexpr float kNightPedestal = 0.0006f;             // the sensor black is this much too low, which turns deep shadows red
+constexpr float kScreenClipNone = 3.0f, kScreenClipFull = 5.0f; // clipping once the short frames filled in the highlights
+constexpr float kScreenRoomLevel = 0.045f;             // brightest middle such a room is raised to
+constexpr float kScreenEdge = 4.0f;                    // variance in stops^2 above which an edge is kept
+
+/** 1 in dim scenes, 0 in lit ones. */
+static float dimScene(const std::vector<float>& rgbLinear, int W, int H) {
+    std::vector<float> greens;
+    const int sy = std::max(1, H / 160), sx = std::max(1, W / 160);
+    for (int y = 0; y < H; y += sy) for (int x = 0; x < W; x += sx) greens.push_back(rgbLinear[(static_cast<size_t>(y) * W + x) * 3 + 1]);
+    std::nth_element(greens.begin(), greens.begin() + greens.size() / 2, greens.end());
+    return 1.0f - smoothstep(kDimFull, kDimNone, greens[greens.size() / 2]);
+}
+
+static std::vector<float> boxMean(const std::vector<float>& src, int w, int h, int radius, int threads) {
+    std::vector<float> rows(src.size()), out(src.size());
+    const float norm = 1.0f / (2 * radius + 1);
+    parallelFor(0, h, threads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) for (int x = 0; x < w; ++x) {
+            float v = 0.0f;
+            for (int i = -radius; i <= radius; ++i) v += src[static_cast<size_t>(y) * w + clampIdx(x + i, w - 1)];
+            rows[static_cast<size_t>(y) * w + x] = v * norm;
+        }
+    });
+    parallelFor(0, h, threads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) for (int x = 0; x < w; ++x) {
+            float v = 0.0f;
+            for (int i = -radius; i <= radius; ++i) v += rows[static_cast<size_t>(clampIdx(y + i, h - 1)) * w + x];
+            out[static_cast<size_t>(y) * w + x] = v * norm;
+        }
+    });
+    return out;
+}
+
+static inline float clampUnit(float v) { return std::max(0.0f, std::min(1.0f, v)); }
+
+/** Marks the convex outline of a screen, dark parts of its picture included, with its middle brightness. */
+static void addPicture(const std::vector<int>& area, int w, int h, const std::vector<float>& stops, float strength,
+        std::vector<float>& picture, std::vector<float>& middle, std::vector<float>& depth) {
+    std::vector<std::pair<int, int>> p, hull;
+    for (int k : area) p.push_back({k % w, k / w});
+    std::sort(p.begin(), p.end());
+    auto turn = [](const std::pair<int, int>& o, const std::pair<int, int>& a, const std::pair<int, int>& b) {
+        return static_cast<long long>(a.first - o.first) * (b.second - o.second) - static_cast<long long>(a.second - o.second) * (b.first - o.first);
+    };
+    for (int pass = 0; pass < 2; ++pass) {
+        const size_t base = hull.size();
+        for (const auto& q : p) {
+            while (hull.size() >= base + 2 && turn(hull[hull.size() - 2], hull.back(), q) <= 0) hull.pop_back();
+            hull.push_back(q);
+        }
+        hull.pop_back();
+        std::reverse(p.begin(), p.end());
+    }
+    if (hull.size() < 3) return;
+    std::vector<int> inside;
+    std::vector<float> level;
+    for (int y = 0; y < h; ++y) {
+        float x0 = 1e9f, x1 = -1e9f;
+        for (size_t i = 0; i < hull.size(); ++i) {
+            const auto &a = hull[i], &b = hull[(i + 1) % hull.size()];
+            if (y < std::min(a.second, b.second) || y > std::max(a.second, b.second)) continue;
+            const float t = a.second == b.second ? 0.0f : (y - a.second) / static_cast<float>(b.second - a.second);
+            const float x = a.first + t * (b.first - a.first);
+            x0 = std::min(x0, a.second == b.second ? std::min(a.first, b.first) : x);
+            x1 = std::max(x1, a.second == b.second ? static_cast<float>(std::max(a.first, b.first)) : x);
+        }
+        for (int x = std::max(0, static_cast<int>(std::ceil(x0))); x <= std::min(w - 1, static_cast<int>(x1)); ++x) {
+            inside.push_back(y * w + x);
+            level.push_back(stops[inside.back()]);
+        }
+    }
+    if (area.size() < 0.6f * inside.size()) return; // not a screen-like shape
+    std::nth_element(level.begin(), level.begin() + level.size() / 2, level.end());
+    const float mid = level[level.size() / 2];
+    std::nth_element(level.begin(), level.begin() + level.size() / 10, level.end());
+    const float dark = level[level.size() / 10];
+    std::nth_element(level.begin(), level.begin() + level.size() * 9 / 10, level.end());
+    // a picture with deep shadows of its own keeps the detail in them
+    const float deepen = kScreenDepth * (1.0f - smoothstep(kScreenRangeNone, kScreenRangeFull, level[level.size() * 9 / 10] - dark));
+    for (int k : inside) { picture[k] = strength; middle[k] = mid; depth[k] = deepen; }
+}
+
+/**
+ * Calls found(area, mean blueness) for each connected area above knee, except small lamps and reflections. When found
+ * returns false, the blue parts of that area are offered on their own: a screen may touch a wall that is as bright.
+ */
+template <class Found>
+static void brightAreas(const std::vector<float>& stops, const std::vector<float>& blue, int w, int h, float knee, Found found) {
+    std::vector<uint8_t> seen(stops.size(), 0), seenBlue(stops.size(), 0);
+    std::vector<int> stack, area, part;
+    auto grow = [&](int start, float minBlue, std::vector<uint8_t>& done, std::vector<int>& out) { // returns the mean blueness
+        auto open = [&](int k) { return !done[k] && stops[k] >= knee && blue[k] >= minBlue; };
+        out.clear();
+        if (!open(start)) return 0.0f;
+        stack.assign(1, start);
+        done[start] = 1;
+        double sum = 0.0;
+        while (!stack.empty()) {
+            const int k = stack.back(), x = k % w, y = k / w;
+            stack.pop_back();
+            out.push_back(k);
+            sum += blue[k];
+            const int next[4] = {x > 0 ? k - 1 : k, x < w - 1 ? k + 1 : k, y > 0 ? k - w : k, y < h - 1 ? k + w : k};
+            for (int q : next) if (open(q)) {
+                done[q] = 1;
+                stack.push_back(q);
+            }
+        }
+        return static_cast<float>(sum / out.size());
+    };
+    for (size_t start = 0; start < stops.size(); ++start) {
+        const float mean = grow(static_cast<int>(start), -10.0f, seen, area);
+        if (area.size() * 500 < stops.size() || area.empty() || found(area, mean)) continue;
+        for (int k : area) {
+            const float partMean = grow(k, kScreenBlueNone, seenBlue, part);
+            if (part.size() * 200 >= stops.size()) found(part, partMean);
+        }
+    }
+}
+
+/** Brightness in stops; a pure blue counts by its strongest channel. */
+static inline float screenStops(float r, float g, float b) {
+    return std::log2(std::max(1e-3f, std::max(0.2126f * r + 0.7152f * g + 0.0722f * b, 0.5f * std::max(r, std::max(g, b)))));
+}
+
+static inline float blueness(float r, float b) {
+    return std::max(-3.0f, std::min(3.0f, std::log2(std::max(1e-3f, b) / std::max(1e-3f, r))));
+}
+
+struct ScreenRoom {
+    float lit = 0.0f;         // 1 when a screen far outshines the room around it, however long the exposure
+    float alone = 0.0f;       // 1 when it is the only light, so white balance makes it look neutral instead of blue
+    float night = 0.0f;       // 1 in a night room, 0 in a lit one
+    float pink = 1.0f;        // red and blue above green in its picture: white balance misses when a screen is alone
+    int cell = 1, w = 0, h = 0;
+    std::vector<float> mask;  // where highlights are real colour from the short frames, not clipping
+};
+
+/** kNightPedestal as it looks after lens shading and white balance. */
+static float pedestalAt(const UltraRawMetadata& meta, int x, int y, int c) {
+    const int w = meta.lscWidth, h = meta.lscHeight, raw = c == 2 ? 3 : c;
+    float shading = 1.0f;
+    if (w > 1 && h > 1 && static_cast<int>(meta.lscMap.size()) >= w * h * 4) {
+        const float u = static_cast<float>(x) / std::max(1, meta.width - 1) * (w - 1), v = static_cast<float>(y) / std::max(1, meta.height - 1) * (h - 1);
+        const int x0 = std::min(w - 2, static_cast<int>(u)), y0 = std::min(h - 2, static_cast<int>(v));
+        const float fx = u - x0, fy = v - y0, *m = &meta.lscMap[(y0 * w + x0) * 4 + raw];
+        shading = (m[0] * (1 - fx) + m[4] * fx) * (1 - fy) + (m[w * 4] * (1 - fx) + m[w * 4 + 4] * fx) * fy;
+    }
+    return kNightPedestal * shading * meta.wbGains[raw];
+}
+
+static float screenStrength(float blue, float alone, const UltraRawMetadata& meta) {
+    const float sensorBlue = blue + std::log2(std::max(1e-3f, meta.wbGains[0]) / std::max(1e-3f, meta.wbGains[3]));
+    return std::max(smoothstep(kScreenBlueNone, kScreenBlueFull, blue), alone * smoothstep(kScreenSensorBlueNone, kScreenSensorBlueFull, sensorBlue));
+}
+
+static ScreenRoom screenRoom(const std::vector<float>& rgbLinear, const UltraRawMetadata& meta, float exposure) {
+    const int W = meta.width, H = meta.height, cell = std::max(2, std::max(W, H) / kScreenGrid), w = W / cell, h = H / cell;
+    std::vector<float> stops(static_cast<size_t>(w) * h), blue(stops.size());
+    const float* m = meta.sensorToSrgb;
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+        float in[3] = {0, 0, 0}, out[3];
+        for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) for (int c = 0; c < 3; ++c)
+            in[c] += 0.25f * rgbLinear[(static_cast<size_t>(y * cell + j * (cell / 2)) * W + x * cell + i * (cell / 2)) * 3 + c];
+        for (int c = 0; c < 3; ++c) out[c] = std::max(0.0f, (m[c * 3] * in[0] + m[c * 3 + 1] * in[1] + m[c * 3 + 2] * in[2]) * exposure);
+        const size_t k = static_cast<size_t>(y) * w + x;
+        stops[k] = screenStops(out[0], out[1], out[2]);
+        blue[k] = blueness(out[0], out[2]);
+    }
+    ScreenRoom room;
+    room.cell = cell; room.w = w; room.h = h;
+    room.mask.assign(stops.size(), 0.0f);
+    std::vector<float> greens;
+    for (size_t p = 0; p < rgbLinear.size() / 3; p += 97) greens.push_back(rgbLinear[p * 3 + 1]);
+    std::nth_element(greens.begin(), greens.begin() + greens.size() / 2, greens.end());
+    const double seconds = std::max<int64_t>(1, meta.exposureTimeNs) * 1e-9;
+    const float light = static_cast<float>(greens[greens.size() / 2] / (std::max(1, meta.iso) * 0.01 * seconds));
+    if (light >= kDayLightFull) return room;
+    room.night = 1.0f - smoothstep(kNightLightFull, kNightLightNone, light);
+    std::vector<float> rest, level;
+    brightAreas(stops, blue, w, h, std::log2(0.5f * kScreenLevel), [&](const std::vector<int>& area, float blueMean) {
+        if (screenStrength(blueMean, 1.0f, meta) <= 0.0f) return false;
+        std::vector<uint8_t> inside(stops.size(), 0);
+        level.clear();
+        rest.clear();
+        for (int k : area) { inside[k] = 1; level.push_back(stops[k]); }
+        for (size_t k = 0; k < stops.size(); ++k) if (!inside[k]) rest.push_back(stops[k]);
+        if (rest.empty()) return true;
+        std::nth_element(level.begin(), level.begin() + level.size() / 2, level.end());
+        std::nth_element(rest.begin(), rest.begin() + rest.size() / 2, rest.end());
+        const float over = level[level.size() / 2] - rest[rest.size() / 2];
+        const float alone = smoothstep(kScreenAloneNone, kScreenAloneFull, over) * room.night;
+        const float strength = screenStrength(blueMean, alone, meta) * smoothstep(kScreenOverNone, kScreenOverFull, over)
+                * (1.0f - smoothstep(kDayLightNone, kDayLightFull, light));
+        room.lit = std::max(room.lit, strength);
+        room.alone = std::max(room.alone, alone * strength * (1.0f - smoothstep(1.0f, kScreenBlueFull, blueMean)));
+        float peak = 0.0f; // brightest sensor value: only above 1 when short frames filled in
+        for (int k : area) for (int c = 0; c < 3; ++c)
+            peak = std::max(peak, rgbLinear[(static_cast<size_t>(k / w * cell) * W + k % w * cell) * 3 + c] / std::max(1.0f, meta.wbGains[c == 2 ? 3 : c]));
+        const float filled = smoothstep(1.05f, 1.3f, peak);
+        for (int k : area) room.mask[k] = strength * filled;
+        if (alone * strength > 0.0f) { // pink left in the brighter half of the picture; warm or blue pictures have none
+            std::vector<float> pink;
+            for (int k : area) {
+                if (stops[k] < level[level.size() / 2]) continue;
+                const float* p = &rgbLinear[(static_cast<size_t>(k / w * cell) * W + k % w * cell) * 3];
+                if (p[1] > 0.0f) pink.push_back(std::min(p[0], p[2]) / p[1]);
+            }
+            if (!pink.empty()) {
+                std::nth_element(pink.begin(), pink.begin() + pink.size() / 2, pink.end());
+                room.pink = std::max(1.0f, std::min(kScreenPink, pink[pink.size() / 2]));
+            }
+        }
+        return true;
+    });
+    return room;
+}
+
+/** Returns whether a screen was found; rgb (linear sRGB) and logLuma are changed only then. */
+static bool holdScreens(std::vector<float>& rgb, std::vector<float>& logLuma, const UltraRawMetadata& meta, const std::vector<uint8_t>& whitened, float dim, float alone, float lift, int threads) {
+    const int W = meta.width, H = meta.height, cell = std::max(2, std::max(W, H) / kScreenGrid), w = W / cell, h = H / cell;
+    if (dim <= 0.0f || std::min(w, h) < 2 * kScreenRadius) return false;
+    const size_t n = static_cast<size_t>(w) * h;
+    auto level = [&](size_t i) { return screenStops(rgb[i], rgb[i + 1], rgb[i + 2]); };
+    std::vector<float> stops(n), blue(n);
+    parallelFor(0, h, threads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) for (int x = 0; x < w; ++x) {
+            float sum = 0.0f;
+            for (int j = 0; j < cell; ++j) for (int i = 0; i < cell; ++i)
+                sum += level((static_cast<size_t>(y * cell + j) * W + x * cell + i) * 3);
+            stops[static_cast<size_t>(y) * w + x] = sum / (cell * cell);
+            const size_t i = (static_cast<size_t>(y * cell + cell / 2) * W + x * cell + cell / 2) * 3;
+            blue[static_cast<size_t>(y) * w + x] = blueness(rgb[i], rgb[i + 2]);
+        }
+    });
+
+    // Decided per connected bright area, so a wall lit by a lamp right next to the screen stays as it is.
+    const float knee = std::log2(kScreenLevel), holdKnee = knee - std::log2(lift); // the room is raised later, the screen is not
+    std::vector<float> bright(n, 0.0f), screen(n, 0.0f), picture(n, 0.0f), middle(n, 0.0f), depth(n, 0.0f);
+    for (size_t k = 0; k < n; ++k) if (stops[k] >= knee) bright[k] = 1.0f;
+    bool found = false;
+    brightAreas(stops, blue, w, h, knee, [&](const std::vector<int>& area, float blueMean) {
+        const float strength = screenStrength(blueMean, alone, meta);
+        if (strength <= 0.0f) return false;
+        found = true;
+        for (int k : area) screen[k] = dim * strength;
+        addPicture(area, w, h, stops, dim * strength, picture, middle, depth);
+        return true;
+    });
+    if (!found) return false;
+    { // dark parts of the picture follow the screen around them
+        const std::vector<float> near = boxMean(bright, w, h, kScreenRadius, threads), sum = boxMean(screen, w, h, kScreenRadius, threads),
+                edge = boxMean(bright, w, h, 2, threads);
+        for (size_t k = 0; k < n; ++k) if (bright[k] == 0.0f) {
+            // with the raised room the wall beside the screen would be held too: there only the picture and its rim count
+            screen[k] = near[k] > 1e-3f ? sum[k] / near[k] : 0.0f;
+            screen[k] *= 1.0f - alone * (1.0f - std::max(picture[k], clampUnit(edge[k] * 6.0f)));
+        }
+    }
+
+    // Local average that follows edges (guided filter), so no halo forms around the screen.
+    std::vector<float> a(n), b(n);
+    {
+        for (size_t k = 0; k < n; ++k) a[k] = stops[k] * stops[k];
+        const std::vector<float> mean = boxMean(stops, w, h, kScreenRadius, threads), square = boxMean(a, w, h, kScreenRadius, threads);
+        for (size_t k = 0; k < n; ++k) {
+            const float variance = std::max(0.0f, square[k] - mean[k] * mean[k]);
+            a[k] = variance / (variance + kScreenEdge);
+            b[k] = mean[k] * (1.0f - a[k]);
+        }
+        a = boxMean(a, w, h, kScreenRadius, threads);
+        b = boxMean(b, w, h, kScreenRadius, threads);
+    }
+
+    // White balance the camera picks under a cool screen (see balanceMixedLight), as a matrix on linear sRGB.
+    const float green = 0.5f * (meta.wbGains[1] + meta.wbGains[2]);
+    const float gain[3] = {std::max(1.0f, 1.92f * green / std::max(1e-3f, meta.wbGains[0])), 1.0f,
+            std::min(1.0f, 1.59f * green / std::max(1e-3f, meta.wbGains[3]))};
+    float inverse[9], scaled[9], cool[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    if (invert3x3(meta.sensorToSrgb, inverse)) {
+        for (int i = 0; i < 9; ++i) scaled[i] = meta.sensorToSrgb[i] * gain[i % 3];
+        mul3x3(scaled, inverse, cool);
+    }
+
+    parallelFor(0, H, threads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) for (int x = 0; x < W; ++x) {
+            const float fx = (x + 0.5f) / cell - 0.5f, fy = (y + 0.5f) / cell - 0.5f;
+            const float s = sampleBilinearFloat(screen, w, h, fx, fy);
+            const float inPicture = sampleBilinearFloat(picture, w, h, fx, fy);
+            if (s <= 0.0f && inPicture <= 0.0f) continue;
+            const size_t p = static_cast<size_t>(y) * W + x, i = p * 3;
+            const float over = sampleBilinearFloat(a, w, h, fx, fy) * level(i) + sampleBilinearFloat(b, w, h, fx, fy) - holdKnee;
+            const size_t cellAt = static_cast<size_t>(std::min(h - 1, y / cell)) * w + std::min(w - 1, x / cell);
+            float change = over > 0.0f ? -s * kScreenHold * over * over / (over + 0.5f) : 0.0f;
+            if (inPicture > 0.0f) { // the room's gain and stray light flatten the picture: give its dark parts their depth back
+                const float below = middle[cellAt] - level(i) - 0.3f;
+                if (middle[cellAt] != 0.0f && below > 0.0f) change -= inPicture * (1.0f - alone) * depth[cellAt] * below * below / (below + 0.5f);
+            }
+            if (change == 0.0f && over <= 0.0f) continue;
+            const float lower = std::exp2(change);
+            // clipped parts were turned white already: tinting them would make them yellow
+            const float tint = std::max(s * clampUnit(over * 3.0f), inPicture) * (1.0f - whitened[p] / 255.0f) * (1.0f - alone), white = tint * kScreenWhite;
+            const float in[3] = {rgb[i], rgb[i + 1], rgb[i + 2]};
+            for (int c = 0; c < 3; ++c) {
+                const float own = std::max(0.0f, cool[c * 3] * in[0] + cool[c * 3 + 1] * in[1] + cool[c * 3 + 2] * in[2]);
+                rgb[i + c] = lower * (in[c] + white * (own - in[c])) * (1.0f + tint * (kScreenTint[c] - 1.0f));
+            }
+            logLuma[p] = std::log2(std::max(1e-5f, 0.2126f * rgb[i] + 0.7152f * rgb[i + 1] + 0.0722f * rgb[i + 2]) + 1e-4f);
+        }
+    });
+    return true;
+}
+
 void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
         const UltraRawMetadata& meta,
         const PipelineConfig& cfg,
@@ -970,6 +1301,14 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
 
     const float invHalfW = 2.0f / static_cast<float>(std::max(1, W));
     const float invHalfH = 2.0f / static_cast<float>(std::max(1, H));
+    // rear Vivid only
+    const ScreenRoom room = cfg.balanceMixedLight ? screenRoom(rgbLinear, meta, expBoost) : ScreenRoom();
+    const float dimRoom = cfg.balanceMixedLight ? dimScene(rgbLinear, W, H) : 0.0f;
+    const float dim = std::max(room.lit, dimRoom);
+    const float wbGreen = 0.5f * (meta.wbGains[1] + meta.wbGains[2]);
+    const float unWbR = std::min(1.0f, wbGreen / std::max(1e-3f, meta.wbGains[0]));
+    const float unWbB = std::min(1.0f, wbGreen / std::max(1e-3f, meta.wbGains[3]));
+    std::vector<uint8_t> whitened(dim > 0.0f ? N : 0, 0); // how far each pixel was turned white below
 
     parallelFor(0, H, numThreads, [&](int yBegin, int yEnd) {
         for (int y = yBegin; y < yEnd; ++y) {
@@ -981,11 +1320,22 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                 float r = rgbLinear[idx + 0];
                 float g = rgbLinear[idx + 1];
                 float b = rgbLinear[idx + 2];
+                if (room.alone > 0.0f) {
+                    const float unpink = 1.0f + room.alone * (1.0f / room.pink - 1.0f) * sampleBilinearFloat(room.mask, room.w, room.h,
+                            (x + 0.5f) / room.cell - 0.5f, (y + 0.5f) / room.cell - 0.5f);
+                    r = std::max(0.2f * r, r - room.alone * pedestalAt(meta, x, y, 0)) * unpink;
+                    g = std::max(0.2f * g, g - room.alone * pedestalAt(meta, x, y, 1));
+                    b = std::max(0.2f * b, b - room.alone * pedestalAt(meta, x, y, 2)) * unpink;
+                }
 
                 // Fix #1: Physics-exact RAW Highlight Color Reconstruction (Sony BIONZ X / Lightroom style).
                 // On Bayer sensors, Green clips first while WB-boosted R & B exceed G -> magenta/pink highlights!
                 // Detect G-clipped highlights before CCM and reconstruct cleanly toward pure neutral white.
-                const float maxRaw = std::max(r, std::max(g, b));
+                float maxRaw = std::max(r, std::max(g, b));
+                // The sensor clips before white balance: a blue screen is far from clipping when its balanced blue is 1.
+                const float onScreen = room.lit > 0.0f && maxRaw > 0.85f
+                        ? sampleBilinearFloat(room.mask, room.w, room.h, (x + 0.5f) / room.cell - 0.5f, (y + 0.5f) / room.cell - 0.5f) : 0.0f;
+                if (dim > 0.0f && maxRaw > 0.85f) maxRaw += std::max(dimRoom, onScreen) * (std::max(r * unWbR, std::max(g, b * unWbB)) - maxRaw);
                 if (maxRaw > 0.85f) {
                     // Strongest trigger when R & B both exceed G in bright highlights (classic magenta clip)
                     const float rbMin = std::min(r, b);
@@ -996,8 +1346,10 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                     const float magTrigger = smoothstep(0.75f, 0.95f, maxRaw) * smoothstep(0.01f, 0.10f, magExcess);
                     // General highlight roll-off desaturation when any sensor channel exceeds 0.96
                     const float clipTrigger = smoothstep(0.94f, 1.28f, maxRaw) * 0.85f;
-                    const float hlDesat = std::min(1.0f, std::max(magTrigger, clipTrigger));
+                    const float hlDesat = std::min(1.0f, std::max(magTrigger, clipTrigger))
+                            * (1.0f - onScreen * (1.0f - smoothstep(kScreenClipNone, kScreenClipFull, maxRaw)));
                     if (hlDesat > 0.001f) {
+                        if (dim > 0.0f) whitened[row + x] = static_cast<uint8_t>(hlDesat * 255.0f + 0.5f);
                         const float hlTarget = std::max(g, 0.5f * (r + b));
                         r = r + hlDesat * (hlTarget - r);
                         g = g + hlDesat * (hlTarget - g);
@@ -1173,6 +1525,13 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
         const float cap = std::max(1.0f, 0.92f / p98After);
         autoExpGain *= std::min(want, cap);
     }
+    const float nightScreen = room.lit * room.night; // a lit room keeps its brightness
+    if (nightScreen > 0.0f && p50Lum * autoExpGain > kScreenRoomLevel) { // a night room stays a night room, however long the exposure
+        autoExpGain += nightScreen * (std::max(std::min(1.0f, autoExpGain), kScreenRoomLevel / p50Lum) - autoExpGain);
+    }
+    // The headroom cap above guards the screen, which is held on its own: let the room be seen.
+    const float roomLift = 1.0f + room.alone * (std::max(1.0f, std::min(kScreenAloneLift, kScreenAloneLevel / std::max(1e-4f, p50Lum * autoExpGain))) - 1.0f);
+    autoExpGain *= roomLift;
     const float drRatio = (p98Lum * autoExpGain) / std::max(0.015f, p50Lum * autoExpGain);
     // Only add extra backlight lift when foreground is actually dark (not already bright midday sun)
     const float darkSceneMask = 1.0f - smoothstep(0.11f, 0.22f, p50Lum * autoExpGain);
@@ -1210,6 +1569,14 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                 }
             }
         });
+    }
+
+    const bool screenHeld = holdScreens(srgbLin, logLuma, meta, whitened, dim, room.alone, roomLift, numThreads);
+    if (g_debugCapture && !g_debugDir.empty()) {
+        if (FILE* f = std::fopen((g_debugDir + "/rear_tone_stats.txt").c_str(), "a")) {
+            std::fprintf(f, "screenDim=%.2f screenRoom=%.2f alone=%.2f night=%.2f pink=%.2f gain=%.2f lift=%.2f screenHeld=%d\n", dim, room.lit, room.alone, room.night, room.pink, autoExpGain, roomLift, screenHeld ? 1 : 0);
+            std::fclose(f);
+        }
     }
 
     // Step 2: 3-Scale Edge-Preserving Local Contrast ("Mirrorless 3D Pop"):

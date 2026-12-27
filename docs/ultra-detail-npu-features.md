@@ -85,6 +85,7 @@ Sensor kamera depan Vivo V70 mengemas `RAW_SENSOR` dalam MIPI RAW10 sehingga Ult
 | Vulkan GPU Merge, RL, Tone & Shadow Denoise Shaders | `app/src/main/cpp/ultraraw/ultra_raw_merge.cpp`, `shaders/{sr2x_ewa,rl_deconv,tone_map,shadow_denoise,shadow_denoise_coarse}.comp` |
 | Tone Mapping, Vivid Shadow-Only Lift & Denoise | `app/src/main/cpp/ultraraw/ultra_raw_tone.cpp` |
 | Koreksi Cahaya Campuran (lampu + layar) | `app/src/main/cpp/ultraraw/ultra_raw_lamp.cpp` |
+| Layar TV/Laptop di Dalam Foto (`screenRoom`, `holdScreens`) | `app/src/main/cpp/ultraraw/ultra_raw_tone.cpp` |
 | Penyelarasan Bidikan | `app/src/main/cpp/ultraraw/ultra_raw_align.cpp` |
 | Vivid Look: Warna, Tone Lokal & Setelan Malam Redup | `app/src/main/cpp/ultraraw/ultra_raw_vivid.cpp` |
 | Mode Gelap Otomatis (pemicu & lama bukaan) | `app/src/main/java/net/sourceforge/opencamera/ultraraw/DarkSceneExposure.java` |
