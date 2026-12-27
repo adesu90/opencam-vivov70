@@ -33,9 +33,10 @@ constexpr float kDarkLevel = 9.0f; // local average below this counts as dark
 
 // Tone and colour for dim night scenes, where the curves above lift the midtones into a grey haze
 // and push colours past the detail inside them.
-const float kToneNight[kKnots] = {2, 11, 24, 50, 98, 150, 200, 235, 248, 254};
+const float kToneNight[kKnots] = {1, 6, 17, 46, 98, 150, 200, 235, 248, 254};
 constexpr float kNightMedianFull = 58.0f, kNightMedianNone = 69.0f; // scene median luma
 constexpr float kNightColour = 0.5f; // how much of the colour gain is taken back
+constexpr float kNightShadowGrey = 0.75f; // colour removed in the deepest shadows, where it is sensor cast
 
 constexpr float kDetailGain = 1.35f; // contrast of folds and texture around the local average
 constexpr int kBaseScale = 4;        // the local average is computed at 1/4 size
@@ -220,7 +221,10 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
                 gain *= std::sqrt(clampf(out / lookup(gallery, 256, Y), 0.3f, 1.3f));
                 // the sensor's colour cast dominates in the deepest shadows: do not lift it along
                 gain *= 1.0f - 0.55f * opened * (1.0f - smooth(8.0f, 45.0f, avg));
-                if (night > 0.0f) gain = std::pow(gain, 1.0f - kNightColour * night);
+                if (night > 0.0f) {
+                    gain = std::pow(gain, 1.0f - kNightColour * night)
+                            * (1.0f - kNightShadowGrey * night * (1.0f - smooth(8.0f, 36.0f, std::max(avg, Y))));
+                }
                 cb *= gain;
                 cr *= gain;
                 float dr = 1.402f * cr + (kGainR - 1.0f) * out;
