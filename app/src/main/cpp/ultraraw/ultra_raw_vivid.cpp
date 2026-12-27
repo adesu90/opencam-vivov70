@@ -31,6 +31,12 @@ const float kToneOpenDark[kKnots] = {3, 14, 36, 78, 128, 173, 209, 234, 247, 254
 constexpr float kOpenDetail = 1.4f, kOpenDetailDark = 0.0f; // extra detail contrast in opened shadows
 constexpr float kDarkLevel = 9.0f; // local average below this counts as dark
 
+// Tone and colour for dim night scenes, where the curves above lift the midtones into a grey haze
+// and push colours past the detail inside them.
+const float kToneNight[kKnots] = {2, 11, 24, 50, 98, 150, 200, 235, 248, 254};
+constexpr float kNightMedianFull = 58.0f, kNightMedianNone = 69.0f; // scene median luma
+constexpr float kNightColour = 0.5f; // how much of the colour gain is taken back
+
 constexpr float kDetailGain = 1.35f; // contrast of folds and texture around the local average
 constexpr int kBaseScale = 4;        // the local average is computed at 1/4 size
 constexpr int kBaseRadius = 12;
@@ -147,14 +153,21 @@ std::vector<float> shadowOpening(const std::vector<float>& base, int w, int h, f
     return dark;
 }
 
+/** 1 in dim night scenes, 0 in lit ones and where wide dark areas are being opened. */
+float nightStrength(const std::vector<float>& base, const std::vector<float>& opening, float noisy) {
+    std::vector<float> v(base);
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    const float dim = 1.0f - smooth(kNightMedianFull, kNightMedianNone, v[v.size() / 2]);
+    const float opened = *std::max_element(opening.begin(), opening.end()) / (1.0f - 0.35f * noisy);
+    return dim * (1.0f - clampf(opened, 0.0f, 1.0f));
+}
+
 } // namespace
 
 void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene, int numThreads) {
     if (px == nullptr || width < 8 || height < 8) return;
     const float noisy = clampf((iso - 800) / 2000.0f, 0.0f, 1.0f);
     float knots[kKnots], tone[256], open[256], gallery[256];
-    for (int i = 0; i < kKnots; ++i) knots[i] = kToneClean[i] + (kToneNoisy[i] - kToneClean[i]) * noisy;
-    buildCurve(knots, tone);
     buildCurve(darkScene ? kToneOpenDark : kToneOpen, open);
     const float openDetail = darkScene ? kOpenDetailDark : kOpenDetail;
     buildCurve(kGalleryLuma, gallery);
@@ -162,6 +175,12 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
     const int bw = (width + kBaseScale - 1) / kBaseScale, bh = (height + kBaseScale - 1) / kBaseScale;
     const std::vector<float> base = localAverage(px, width, height, bw, bh, numThreads);
     const std::vector<float> opening = shadowOpening(base, bw, bh, noisy, numThreads);
+    const float night = darkScene ? 0.0f : nightStrength(base, opening, noisy);
+    for (int i = 0; i < kKnots; ++i) {
+        knots[i] = kToneClean[i] + (kToneNoisy[i] - kToneClean[i]) * noisy;
+        knots[i] += (kToneNight[i] - knots[i]) * night;
+    }
+    buildCurve(knots, tone);
     std::vector<float> lum(static_cast<size_t>(width) * height);
     parallelFor(0, height, numThreads, [&](int y0, int y1) {
         for (int y = y0; y < y1; ++y) {
@@ -201,6 +220,7 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
                 gain *= std::sqrt(clampf(out / lookup(gallery, 256, Y), 0.3f, 1.3f));
                 // the sensor's colour cast dominates in the deepest shadows: do not lift it along
                 gain *= 1.0f - 0.55f * opened * (1.0f - smooth(8.0f, 45.0f, avg));
+                if (night > 0.0f) gain = std::pow(gain, 1.0f - kNightColour * night);
                 cb *= gain;
                 cr *= gain;
                 float dr = 1.402f * cr + (kGainR - 1.0f) * out;
