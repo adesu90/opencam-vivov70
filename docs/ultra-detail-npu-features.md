@@ -25,6 +25,16 @@ Diimplementasikan pada `app/src/main/cpp/ultraraw/ultra_raw_merge.cpp`, `ultra_r
 - **Vivid Shadow-Only Lift & 2-Scale High-ISO Denoise (Vulkan GPU Linear RAW)**:
   - **Coarse 1/2-Res 7×7 High-ISO Shadow Denoise** (`Step 2.65`, `shadow_denoise_coarse.comp`), **1/4-Grid Luma-Guided Chroma Denoise** (`Step 2.6`), dan **5×5 Edge-Preserving Bilateral Luma Denoise** (`Step 2.7`, `shadow_denoise.comp`) dijalankan **sebelum** shadow lift dan dibatasi ketat pada `lum < 0.28`.
   - **Region-Based Extra Shadow Lift (`+0.65 EV`)** di `tone_map.comp` dengan *grey-closing guard* (`regionLumHalf`) menjaga kabel/ranting tipis terhadap langit tetap gelap tajam, sementara piksel terang & langit (`lum >= 0.28`) menerima **tepat `0.0 EV`** (100% identik Sony Standard).
+- **Mode Gelap Otomatis** (`DarkSceneExposure.java`, `CameraController2.java`):
+  - Pemicu: kamera belakang, foto, flash mati, tanpa ISO manual / kompensasi EV, preview `ISO >= 3200` **dan** `postRawSensitivityBoost >= 200`. ISO saja tidak cukup: jemuran berlampu bisa `ISO 3080` padahal pencahayaannya sudah benar.
+  - Bukaan dasar hingga `125 ms`, dibatasi goyangan tangan (`MAX_ROTATION_RAD`) × zoom. Giroskop disampel 200 Hz, karena `SENSOR_DELAY_FASTEST` ditolak Android 12+ tanpa izin `HIGH_SAMPLING_RATE_SENSORS`.
+  - *Merge* memakai black level yang diturunkan 20 ADU (`kDarkPedestalAdu`), lalu `removeDarkPedestal` mengembalikannya. Noise di bawah hitam dirata-rata, bukan dipotong, sehingga bayangan tidak menjadi ungu.
+  - Kurva bayangan (`kToneOpenDark`) dan pengurangan bintik halus (`DARK_FINE_KEEP`) sendiri; campuran NAFNet tetap 70%.
+- **Setelan Malam Redup di Vivid look** (`ultra_raw_vivid.cpp`, bukan untuk mode gelap):
+  - Menyala menurut median luma adegan sebelum Vivid: penuh pada `<= 66`, mati pada `>= 82` (`kNightMedianFull/None`), dan tidak dipakai bila area gelap luas sedang dibuka (`shadowOpening`). Rentang yang lebih sempit membuat hasil berubah hanya karena bingkai bergeser.
+  - Kurva `kToneNight` tidak mengangkat nada tengah. Warna dipertebal dan sedikit diperdalam (`kNightColourCut`, `kNightDepth`); pada foto uji pergeseran rona median `<= 0,4°`. Warna hampir abu-abu tidak ikut dipertebal, supaya putih kebiruan tidak bertambah.
+  - Pembersih kabut (`veilLevel`/`unveil`): bila 1% area tergelap berada di atas `12`, kelebihannya (maks. `12`) dikurangi dari bayangan.
+  - Batas saat ini: sekitar 4–5% piksel berwarna pada foto daun sudah mentok, jadi saturasi sebaiknya tidak ditambah. Putih masih sedikit kebiruan.
 - **Mode Portrait (Depan & Belakang) — HDR Dinonaktifkan Total**:
   - Ultra HDR Gain Map (`has_gain_map = 0`), Camera2 `JPEG_R`, Natural HDR, dual-exposure `-EV` RAW, dan fusi `-2 EV` depan dinonaktifkan saat mode Portrait aktif agar latar belakang tidak menyilaukan.
 - **Backlit LoCA Defringe & Radial RL Deconvolution**:
@@ -66,6 +76,8 @@ Sensor kamera depan Vivo V70 mengemas `RAW_SENSOR` dalam MIPI RAW10 sehingga Ult
 |---|---|
 | Vulkan GPU Merge, RL, Tone & Shadow Denoise Shaders | `app/src/main/cpp/ultraraw/ultra_raw_merge.cpp`, `shaders/{sr2x_ewa,rl_deconv,tone_map,shadow_denoise,shadow_denoise_coarse}.comp` |
 | Tone Mapping, Vivid Shadow-Only Lift & Denoise | `app/src/main/cpp/ultraraw/ultra_raw_tone.cpp` |
+| Vivid Look: Warna, Tone Lokal & Setelan Malam Redup | `app/src/main/cpp/ultraraw/ultra_raw_vivid.cpp` |
+| Mode Gelap Otomatis (pemicu & lama bukaan) | `app/src/main/java/net/sourceforge/opencamera/ultraraw/DarkSceneExposure.java` |
 | JNI Bridge, Profile Config & AI Refinement (C++) | `app/src/main/cpp/ultraraw/ultra_raw_jni.cpp` |
 | Shared Qualcomm Hexagon HTP QNN Loader & Cache | `app/src/main/java/net/sourceforge/opencamera/ultraraw/HexagonQnnRunner.java` |
 | Java Native Wrapper | `app/src/main/java/net/sourceforge/opencamera/ultraraw/UltraRawProcessor.java` |

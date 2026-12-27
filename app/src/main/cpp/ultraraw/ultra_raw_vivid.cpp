@@ -34,8 +34,12 @@ constexpr float kDarkLevel = 9.0f; // local average below this counts as dark
 // Tone and colour for dim night scenes, where the curves above lift the midtones into a grey haze
 // and push colours past the detail inside them.
 const float kToneNight[kKnots] = {1, 6, 17, 46, 98, 150, 200, 235, 248, 254};
-constexpr float kNightMedianFull = 58.0f, kNightMedianNone = 69.0f; // scene median luma
-constexpr float kNightColour = 0.5f; // how much of the colour gain is taken back
+constexpr float kNightMedianFull = 66.0f, kNightMedianNone = 82.0f; // scene median luma
+// How much of the colour gain is taken back. Near-greys lose half, so a tinted white does not get more
+// tinted; real colours gain a little instead (negative) and are made deeper, to look rich, not bright.
+constexpr float kNightGreyCut = 0.5f, kNightColourCut = -0.15f, kNightDepth = 0.17f;
+// Veil (stray light, raised noise floor): how far the darkest 1% sits above a normal night black.
+constexpr float kNightBlack = 12.0f, kMaxVeil = 12.0f, kVeilReach = 140.0f;
 constexpr float kNightShadowGrey = 0.75f; // colour removed in the deepest shadows, where it is sensor cast
 
 constexpr float kDetailGain = 1.35f; // contrast of folds and texture around the local average
@@ -154,6 +158,19 @@ std::vector<float> shadowOpening(const std::vector<float>& base, int w, int h, f
     return dark;
 }
 
+/** Grey veil over a night scene, 0 when its darkest parts are already black. */
+float veilLevel(const std::vector<float>& base) {
+    std::vector<float> v(base);
+    std::nth_element(v.begin(), v.begin() + v.size() / 100, v.end());
+    return clampf(v[v.size() / 100] - kNightBlack, 0.0f, kMaxVeil);
+}
+
+/** Takes the veil out of the shadows, fading to nothing at kVeilReach; slope is never below 1. */
+float unveil(float v, float veil) {
+    const float t = std::max(0.0f, 1.0f - v / kVeilReach);
+    return std::max(0.0f, v - veil * t * t);
+}
+
 /** 1 in dim night scenes, 0 in lit ones and where wide dark areas are being opened. */
 float nightStrength(const std::vector<float>& base, const std::vector<float>& opening, float noisy) {
     std::vector<float> v(base);
@@ -177,6 +194,7 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
     const std::vector<float> base = localAverage(px, width, height, bw, bh, numThreads);
     const std::vector<float> opening = shadowOpening(base, bw, bh, noisy, numThreads);
     const float night = darkScene ? 0.0f : nightStrength(base, opening, noisy);
+    const float veil = night > 0.0f ? night * veilLevel(base) : 0.0f;
     for (int i = 0; i < kKnots; ++i) {
         knots[i] = kToneClean[i] + (kToneNoisy[i] - kToneClean[i]) * noisy;
         knots[i] += (kToneNight[i] - knots[i]) * night;
@@ -196,12 +214,17 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
                 auto sample = [&](const std::vector<float>& m) {
                     return (m[top + i0] * (1 - fx) + m[top + i1] * fx) * (1 - fy) + (m[bottom + i0] * (1 - fx) + m[bottom + i1] * fx) * fy;
                 };
-                const float avg = sample(base), opened = sample(opening);
+                float avg = sample(base);
+                const float opened = sample(opening);
 
                 const size_t idx = static_cast<size_t>(y) * width + x;
                 const uint32_t p = px[idx];
                 const float r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
-                const float Y = 0.299f * r + 0.587f * g + 0.114f * b;
+                float Y = 0.299f * r + 0.587f * g + 0.114f * b;
+                if (veil > 0.0f) {
+                    avg = unveil(avg, veil);
+                    Y = unveil(Y, veil);
+                }
 
                 const float dark = clampf((90.0f - avg) / 60.0f, 0.0f, 1.0f);
                 const float detail = (kDetailGain - (0.15f + 0.25f * noisy) * dark) * (1.0f + openDetail * opened * dark);
@@ -212,7 +235,8 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
 
                 float cb = -0.168736f * r - 0.331264f * g + 0.5f * b;
                 float cr = 0.5f * r - 0.418688f * g - 0.081312f * b;
-                float c = std::sqrt(cb * cb + cr * cr) * 0.5f, gain = 1.0f;
+                const float sourceChroma = std::sqrt(cb * cb + cr * cr);
+                float c = sourceChroma * 0.5f, gain = 1.0f;
                 float step = lookup(kVividChroma, 64, c) * kVividSat;
                 gain *= step; c *= step;
                 step = lookup(kVivid2Chroma, 64, c);
@@ -222,8 +246,10 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
                 // the sensor's colour cast dominates in the deepest shadows: do not lift it along
                 gain *= 1.0f - 0.55f * opened * (1.0f - smooth(8.0f, 45.0f, avg));
                 if (night > 0.0f) {
-                    gain = std::pow(gain, 1.0f - kNightColour * night)
+                    const float cut = kNightGreyCut + (kNightColourCut - kNightGreyCut) * smooth(7.0f, 18.0f, sourceChroma);
+                    gain = std::pow(gain, 1.0f - cut * night)
                             * (1.0f - kNightShadowGrey * night * (1.0f - smooth(8.0f, 36.0f, std::max(avg, Y))));
+                    out *= 1.0f - kNightDepth * night * smooth(10.0f, 70.0f, sourceChroma * gain);
                 }
                 cb *= gain;
                 cr *= gain;
