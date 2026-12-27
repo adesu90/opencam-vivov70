@@ -30,6 +30,8 @@ const float kToneOpen[kKnots] = {5, 42, 64, 90, 130, 173, 209, 234, 247, 254};
 const float kToneOpenDark[kKnots] = {3, 14, 36, 78, 128, 173, 209, 234, 247, 254};
 constexpr float kOpenDetail = 1.4f, kOpenDetailDark = 0.0f; // extra detail contrast in opened shadows
 constexpr float kDarkLevel = 9.0f; // local average below this counts as dark
+// Dim scenes: only what is dark itself is opened, not the brighter floor or wall beside it (a halo).
+constexpr float kOpenSelfFull = 10.0f, kOpenSelfNone = 36.0f;
 
 // Tone and colour for dim night scenes, where the curves above lift the midtones into a grey haze
 // and push colours past the detail inside them.
@@ -224,7 +226,7 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
                     return (m[top + i0] * (1 - fx) + m[top + i1] * fx) * (1 - fy) + (m[bottom + i0] * (1 - fx) + m[bottom + i1] * fx) * fy;
                 };
                 float avg = sample(base);
-                const float opened = sample(opening);
+                const float opened = sample(opening) * (1.0f - dim * smooth(kOpenSelfFull, kOpenSelfNone, avg));
 
                 const size_t idx = static_cast<size_t>(y) * width + x;
                 const uint32_t p = px[idx];
