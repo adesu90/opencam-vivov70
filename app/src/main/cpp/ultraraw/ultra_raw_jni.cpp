@@ -229,6 +229,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     ultraraw::PipelineConfig cfg;
     const bool naturalHdr = (static_cast<int>(colorProfile) & 0x100) != 0;
     const bool honorManualExposure = (static_cast<int>(colorProfile) & 0x200) != 0;
+    cfg.darkScene = (static_cast<int>(colorProfile) & 0x400) != 0;
     cfg.colorProfile = static_cast<int>(colorProfile) & 0xFF;
     cfg.zoomSrScale = (zoomSrScale == 4) ? 4 : ((zoomSrScale == 2) ? 2 : 1);
     if (honorManualExposure) {
@@ -427,8 +428,12 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     //    (Hybrid: Vulkan 1.1 GPU Compute on Adreno 722 with transparent CPU fallback)
     tStage = Clock::now();
     std::vector<float> linearRgb;
+    ultraraw::UltraRawMetadata mergeMeta = meta;
+    if (cfg.darkScene) {
+        for (float& black : mergeMeta.blackLevel) black -= ultraraw::kDarkPedestalAdu;
+    }
     ultraraw::mergeMultiFrameSuperResRgb(
-            batch->frames, refIdx, frameAccepted, motionFields, meta, cfg, linearRgb,
+            batch->frames, refIdx, frameAccepted, motionFields, mergeMeta, cfg, linearRgb,
             &frameEvScales, &batch->gyroRadPerSec, &timings.srUsedGpu);
     timings.mergeMs = elapsedMs(tStage);
 
@@ -447,6 +452,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     tStage = Clock::now();
     ultraraw::restoreOpticalEdgeAcuity(
             linearRgb, meta.width, meta.height, meta, cfg, &timings.rlUsedGpu);
+    if (cfg.darkScene) ultraraw::removeDarkPedestal(linearRgb, meta);
     timings.edgeRestoreMs = elapsedMs(tStage);
 
     // 5.5 Optional 16-bit Linear DNG Export (Samsung Expert RAW / Apple ProRAW style)

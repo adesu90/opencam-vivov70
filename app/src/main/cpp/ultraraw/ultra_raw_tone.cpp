@@ -1160,6 +1160,11 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
             autoExpGain = std::max(0.78f, std::min(1.0f, pull));
         }
     }
+    if (cfg.darkScene) {
+        // Anchor the bright end, not the median, so a lamp in the frame keeps the scene from being
+        // lifted. Mostly matters when shaky hands shortened the exposure.
+        autoExpGain = std::max(autoExpGain, std::min(5.0f, 0.14f / std::max(1e-4f, p98Lum)));
+    }
     if (cfg.extraExposureEv > 0.0f) {
         // Vivid +0.4 EV default brightness. Capped so the bright end (p98) does not go past ~0.92
         // linear: indoor/dim scenes get the full lift, bright skies/lamps keep their gradation.

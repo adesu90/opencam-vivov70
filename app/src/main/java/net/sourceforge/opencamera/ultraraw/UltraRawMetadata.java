@@ -36,6 +36,8 @@ public final class UltraRawMetadata {
     public final int jpegOrientation;
     public final float postRawSensitivityBoost;
     public final float digitalZoomCropFactor;
+    /** Set when the burst used the longer {@link DarkSceneExposure}. */
+    public volatile boolean darkScene;
 
     public UltraRawMetadata(
             int width,

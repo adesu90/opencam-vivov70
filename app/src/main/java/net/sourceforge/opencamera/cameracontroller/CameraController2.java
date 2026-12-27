@@ -322,8 +322,35 @@ public class CameraController2 extends CameraController {
     private int ultra_gyro_write_idx = 0;
     private int ultra_gyro_count = 0;
     private android.hardware.SensorEventListener ultra_gyro_listener;
+    private int capture_result_boost = 100; // preview post-RAW sensitivity boost, 100 = none
+    private boolean ultra_detail_dark_scene; // current burst uses DarkSceneExposure
 
-    private void startUltraDetailGyroSampling() {
+    private boolean canUseDarkSceneExposure() {
+        return ultra_detail_raw_burst && !previewIsVideoMode && !camera_settings.has_iso
+                && camera_settings.ae_exposure_compensation == 0
+                && camera_settings.flash_value.equals("flash_off")
+                && capture_result_has_iso
+                && getFacing() == Facing.FACING_BACK
+                && net.sourceforge.opencamera.ultraraw.DarkSceneExposure.isDark(
+                        capture_result_iso, capture_result_boost);
+    }
+
+    /** Hand rotation must be known before the burst starts, so sample it while the preview is dark. */
+    private void updateDarkSceneGyroSampling() {
+        synchronized (background_camera_lock) {
+            if (camera == null || ultra_detail_native_batch != 0L) return; // burst owns the sampling
+            final boolean dark = canUseDarkSceneExposure();
+            if (dark && ultra_gyro_listener == null) startUltraDetailGyroSampling(true);
+            else if (!dark && ultra_gyro_listener != null) stopUltraDetailGyroSampling();
+        }
+    }
+
+    /**
+     * SENSOR_DELAY_FASTEST needs HIGH_SAMPLING_RATE_SENSORS from Android 12 on, which the app does not
+     * hold, so there the normal burst runs without gyro data. Frame selection in lit scenes is tuned to
+     * that; only the dark scene uses the 200 Hz that needs no permission.
+     */
+    private void startUltraDetailGyroSampling(boolean darkScene) {
         stopUltraDetailGyroSampling();
         synchronized (ultra_gyro_lock) {
             ultra_gyro_write_idx = 0;
@@ -353,7 +380,8 @@ public class CameraController2 extends CameraController {
                 public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {
                 }
             };
-            sm.registerListener(ultra_gyro_listener, gyro, android.hardware.SensorManager.SENSOR_DELAY_FASTEST);
+            sm.registerListener(ultra_gyro_listener, gyro,
+                    darkScene ? 5000 : android.hardware.SensorManager.SENSOR_DELAY_FASTEST);
         } catch (Throwable ignored) {
             ultra_gyro_listener = null;
         }
@@ -2429,6 +2457,7 @@ public class CameraController2 extends CameraController {
                     if (expectedGen == ultra_detail_burst_gen && ultra_detail_native_batch == batchHandle) {
                         ultra_detail_copy_total_ns += copyElapsedNs;
                         if (ultra_detail_ref_meta == null && computedMeta != null) {
+                            computedMeta.darkScene = ultra_detail_dark_scene;
                             ultra_detail_ref_meta = computedMeta;
                         }
                         ultra_detail_frames_received++;
@@ -9406,6 +9435,7 @@ public class CameraController2 extends CameraController {
                         && burst_type == BurstType.BURSTTYPE_NORMAL;
 
                 CaptureRequest.Builder stillBuilder;
+                ultra_detail_dark_scene = false;
                 if (is_ultra_raw_burst) {
                     // Use TEMPLATE_ZERO_SHUTTER_LAG (fallback TEMPLATE_PREVIEW) so Qualcomm CamX
                     // streams all 12 RAW frames directly from the live sensor pipeline at full 30 fps
@@ -9511,6 +9541,19 @@ public class CameraController2 extends CameraController {
                         stillBuilder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
                         stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ultraBaseExpNs);
                         stillBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, ultraBaseIso);
+                        if (canUseDarkSceneExposure()) {
+                            final float zoom = (zoom_ratios != null && current_zoom_value >= 0
+                                    && current_zoom_value < zoom_ratios.size())
+                                    ? zoom_ratios.get(current_zoom_value) / 100.0f : 1.0f;
+                            final float rotation = queryUltraDetailGyroMotion(
+                                    android.os.SystemClock.elapsedRealtimeNanos() - 200_000_000L, 200_000_000L);
+                            ultraBaseExpNs = net.sourceforge.opencamera.ultraraw.DarkSceneExposure.exposureNs(
+                                    ultraBaseExpNs, capture_result_boost, rotation, zoom);
+                            ultra_detail_dark_scene = true;
+                            stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ultraBaseExpNs);
+                            Log.i(TAG, "ULTRA_RAW dark scene: boost=" + capture_result_boost + " rotation=" + rotation
+                                    + " exposureNs=" + ultraBaseExpNs);
+                        }
                         ultraHasDualExposure = (ultraBaseExpNs >= Math.max(400_000L, ultraMinExpNs * 4L));
                     } else if (camera_settings.has_iso) {
                         // Explicitly enforce user's Manual ISO & Shutter Speed on every Ultra Detail RAW frame
@@ -9673,7 +9716,8 @@ public class CameraController2 extends CameraController {
                         Log.e(TAG, "Failed to allocate native UltraRaw batch");
                         throw new CameraAccessException(CameraAccessException.CAMERA_ERROR);
                     }
-                    startUltraDetailGyroSampling();
+                    if (!ultra_detail_dark_scene || ultra_gyro_listener == null) // else already sampling
+                        startUltraDetailGyroSampling(ultra_detail_dark_scene);
                 } else {
                     if (MyDebug.LOG)
                         Log.d(TAG, "user requested n_burst");
@@ -11333,6 +11377,9 @@ public class CameraController2 extends CameraController {
                  * }
                  * }
                  */
+                Integer boost = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                        ? result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) : null;
+                capture_result_boost = boost != null ? boost : 100;
             } else {
                 capture_result_has_iso = false;
             }
@@ -11683,6 +11730,7 @@ public class CameraController2 extends CameraController {
             }
 
             updateCachedCaptureResult(result);
+            updateDarkSceneGyroSampling();
             handleFaceDetection(result);
 
             if (push_repeating_request_when_torch_off && push_repeating_request_when_torch_off_id == request

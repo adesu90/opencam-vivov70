@@ -40,6 +40,71 @@ inline int clampIdx(int v, int hi) {
 
 } // namespace
 
+void removeDarkPedestal(std::vector<float>& rgb, const UltraRawMetadata& meta) {
+    const int W = meta.width, H = meta.height;
+    constexpr int B = 8;
+    const int bw = (W + B - 1) / B, bh = (H + B - 1) / B;
+    const int numThreads = clampNumThreads(meta.numThreads);
+    const float gAvg = std::max(1e-4f, 0.5f * (meta.wbGains[1] + meta.wbGains[2]));
+    const int cfa[3] = {0, 1, 3};
+    float offset[3], rescale[3];
+    for (int c = 0; c < 3; ++c) {
+        const float range = std::max(1.0f, meta.whiteLevel - meta.blackLevel[cfa[c]]);
+        rescale[c] = (range + kDarkPedestalAdu) / range;
+        offset[c] = kDarkPedestalAdu / range * meta.wbGains[cfa[c]] / gAvg;
+    }
+
+    std::vector<float> mean(static_cast<size_t>(bw) * bh * 3, 0.0f);
+    parallelFor(0, bh, numThreads, [&](int b0, int b1) {
+        for (int by = b0; by < b1; ++by) {
+            const int y1 = std::min(H, (by + 1) * B);
+            for (int y = by * B; y < y1; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    float* p = &rgb[(static_cast<size_t>(y) * W + x) * 3];
+                    float* m = &mean[(static_cast<size_t>(by) * bw + x / B) * 3];
+                    for (int c = 0; c < 3; ++c) {
+                        p[c] = p[c] * rescale[c] - offset[c] * sampleLsc(meta, x, y, cfa[c]);
+                        m[c] += p[c];
+                    }
+                }
+            }
+            for (int bx = 0; bx < bw; ++bx) {
+                const float inv = 1.0f / ((y1 - by * B) * (std::min(W, (bx + 1) * B) - bx * B));
+                for (int c = 0; c < 3; ++c) mean[(static_cast<size_t>(by) * bw + bx) * 3 + c] *= inv;
+            }
+        }
+    });
+
+    // Near the noise floor keep the 8 px colour but only a neutral deviation from it, so the clip at
+    // zero below shifts all channels alike.
+    const float sigma = std::sqrt(std::max(1e-8f, meta.noiseProfileO[1]));
+    parallelFor(0, H, numThreads, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const float fy = std::max(0.0f, std::min(bh - 1.0f, (y + 0.5f) / B - 0.5f));
+            const int by = std::min(bh - 1, static_cast<int>(fy)), by1 = std::min(bh - 1, by + 1);
+            const float ty = fy - by;
+            for (int x = 0; x < W; ++x) {
+                const float fx = std::max(0.0f, std::min(bw - 1.0f, (x + 0.5f) / B - 0.5f));
+                const int bx = std::min(bw - 1, static_cast<int>(fx)), bx1 = std::min(bw - 1, bx + 1);
+                const float tx = fx - bx;
+                float low[3];
+                for (int c = 0; c < 3; ++c) {
+                    const auto at = [&](int yy, int xx) { return mean[(static_cast<size_t>(yy) * bw + xx) * 3 + c]; };
+                    low[c] = (1 - ty) * ((1 - tx) * at(by, bx) + tx * at(by, bx1))
+                            + ty * ((1 - tx) * at(by1, bx) + tx * at(by1, bx1));
+                }
+                float* p = &rgb[(static_cast<size_t>(y) * W + x) * 3];
+                const float t = std::max(0.0f, std::min(1.0f, (low[1] / sigma - 3.0f) / 7.0f));
+                const float w = 1.0f - t * t * (3.0f - 2.0f * t);
+                const float dev = 0.25f * (p[0] - low[0]) + 0.5f * (p[1] - low[1]) + 0.25f * (p[2] - low[2]);
+                for (int c = 0; c < 3; ++c) {
+                    p[c] = std::max(0.0f, p[c] + w * (low[c] + dev - p[c]));
+                }
+            }
+        }
+    });
+}
+
 void demosaicBayerToLinearRgb(
         const std::vector<float>& mergedBayer,
         const UltraRawMetadata& meta,

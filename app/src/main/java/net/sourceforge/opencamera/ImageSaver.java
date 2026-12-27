@@ -800,7 +800,8 @@ public class ImageSaver extends Thread {
                             && (main_activity.getMainUI() == null || !main_activity.getMainUI().isOneUiProMode());
                     int colorProfileFlags = colorProfile
                             | (naturalHdr ? 0x100 : 0)
-                            | (honorManualExposure ? 0x200 : 0);
+                            | (honorManualExposure ? 0x200 : 0)
+                            | (meta.darkScene && !honorManualExposure ? 0x400 : 0);
                     boolean saveLinearDng = sharedPreferences.getBoolean(
                             PreferenceKeys.UltraDetailSaveDngPreferenceKey, false);
 

@@ -122,6 +122,8 @@ struct PipelineConfig {
     float extraShadowEv = 0.0f;
     // Global exposure offset (EV) on top of the auto exposure, highlight-capped. Vivid only.
     float extraExposureEv = 0.0f;
+    // Burst taken with the longer dark-scene exposure: digital gain makes up for what is still missing.
+    bool darkScene = false;
     // Filmic highlight shoulder white point (linear scene radiance mapped to near-white).
     // Larger = longer shoulder so bright HDR skies keep gradation instead of flattening.
     float highlightWhitePoint = 3.8f;
@@ -224,6 +226,12 @@ void alignFrameCoarseToFine(
         float whiteLevel = 1023.0f);
 
 // High-precision Hamilton-Adams + iterative residual color-difference demosaicing on normalized Bayer
+// Dark scenes are merged with the black level lowered by kDarkPedestalAdu, so noise below black is
+// averaged instead of clipped (clipping lifts R/B through white balance and turns shadows purple).
+// This takes the pedestal out again and makes the noise around black colourless.
+constexpr float kDarkPedestalAdu = 20.0f;
+void removeDarkPedestal(std::vector<float>& rgbLinear, const UltraRawMetadata& meta);
+
 void demosaicBayerToLinearRgb(
         const std::vector<float>& mergedBayer,
         const UltraRawMetadata& meta,
