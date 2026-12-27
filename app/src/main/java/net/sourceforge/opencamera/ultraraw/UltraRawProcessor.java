@@ -301,8 +301,8 @@ public final class UltraRawProcessor {
      * local contrast (sigma ~4), luma only, clamped against halos. Makes lashes, brows, pores and
      * stubble crisp without bringing back noise on flat skin.
      */
-    /** Vivid look (calibrated vivo Gallery edit of the Sony rendering), applied to the final image. */
-    public static boolean applyVividLook(Bitmap bitmap) {
+    /** Vivid look: vivo Gallery colour and local tone on the Sony rendering, applied to the final image. */
+    public static boolean applyVividLook(Bitmap bitmap, int iso) {
         if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()) {
             return false;
         }
@@ -310,7 +310,7 @@ public final class UltraRawProcessor {
         int h = bitmap.getHeight();
         int[] pixels = new int[w * h];
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
-        nativeApplyVividLook(pixels, w, h);
+        nativeApplyVividLook(pixels, w, h, iso);
         bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
         return true;
     }
@@ -444,7 +444,7 @@ public final class UltraRawProcessor {
             byte[] depthMap, int depthW, int depthH,
             byte[] subjectMask, byte[] hairMask, int maskW, int maskH,
             float bokehStrength);
-    private static native void nativeApplyVividLook(int[] argbPixels, int width, int height);
+    private static native void nativeApplyVividLook(int[] argbPixels, int width, int height, int iso);
     private static native void nativeSharpenFrontStructure(
             int[] argbPixels, int width, int height, float fineAmount, float coring, float clarity);
     private static native void nativeDenoiseFrontBurst(

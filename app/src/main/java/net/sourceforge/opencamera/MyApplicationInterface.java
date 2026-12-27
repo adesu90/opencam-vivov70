@@ -1957,7 +1957,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
      */
     public PhotoMode getPhotoMode() {
         String photo_mode_pref = sharedPreferences.getString(PreferenceKeys.PhotoModePreferenceKey,
-                "preference_photo_mode_std");
+                PreferenceKeys.PhotoModeDefault);
         /*
          * if( MyDebug.LOG )
          * Log.d(TAG, "photo_mode_pref: " + photo_mode_pref);

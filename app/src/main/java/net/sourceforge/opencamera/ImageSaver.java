@@ -973,8 +973,14 @@ public class ImageSaver extends Thread {
                                         appContext, outputBitmap, totalCropFactor);
                             }
                             // On-demand Qualcomm AI Hub NAFNet-DeNoise (night ISO >= 800) & NAFNet-DeBlur (zoom >= 6x or slow shutter >= 1/30s)
-                            net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.denoiseNightIfNeeded(
-                                    appContext, outputBitmap, meta.iso);
+                            // Vivid also treats the finest grain; ZEISS keeps the lighter 1536px pass
+                            if (isVividRear) {
+                                net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.denoiseHalfResIfNeeded(
+                                        appContext, outputBitmap, meta.iso);
+                            } else {
+                                net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.denoiseNightIfNeeded(
+                                        appContext, outputBitmap, meta.iso);
+                            }
                             net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.deblurIfNeeded(
                                     appContext, outputBitmap, totalCropFactor, meta.exposureTimeNs);
                             if (rearDbg) stageDebugDump("debug_rear", "rear_3_after_restoration", null, outputBitmap);
@@ -1111,7 +1117,7 @@ public class ImageSaver extends Thread {
                                 }
                             }
                             long tLook = System.nanoTime();
-                            boolean looked = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyVividLook(outputBitmap);
+                            boolean looked = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyVividLook(outputBitmap, meta.iso);
                             Log.i(TAG, String.format(Locale.US, "VIVID_LOOK [applied=%b time=%.1fms]",
                                     looked, (System.nanoTime() - tLook) / 1_000_000.0));
                         } catch (Throwable lookErr) {

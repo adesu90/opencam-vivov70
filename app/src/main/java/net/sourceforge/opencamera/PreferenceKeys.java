@@ -157,6 +157,8 @@ public class PreferenceKeys {
     public static final String AutoStabilisePreferenceKey = "preference_auto_stabilise";
 
     public static final String PhotoModePreferenceKey = "preference_photo_mode";
+    /** Used when no mode was chosen yet; getPhotoMode() falls back to Standard if unsupported. */
+    public static final String PhotoModeDefault = "preference_photo_mode_ultra_detail";
 
     public static final String HDRSaveExpoPreferenceKey = "preference_hdr_save_expo";
 

@@ -1978,7 +1978,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
 
     private void startBurst(View shutter) {
         SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(this);
-        burstSavedPhotoMode = sp.getString(PreferenceKeys.PhotoModePreferenceKey, "preference_photo_mode_std");
+        burstSavedPhotoMode = sp.getString(PreferenceKeys.PhotoModePreferenceKey, PreferenceKeys.PhotoModeDefault);
         burstReleased = false;
         burstStartTime = System.currentTimeMillis();
         shutter.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
