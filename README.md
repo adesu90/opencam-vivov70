@@ -34,6 +34,8 @@ Fork dari [Open Camera OMT](https://github.com/ysdede/opencamera-omt) & [Open Ca
 - **Adaptive Multi-Frame ZSL Dual-Exposure RAW Burst**:
   - **8 frame** di siang hari / zoom normal (`ISO < 400`, `< 10x`), **10 frame** di malam hari (`ISO >= 400`), dan **12 frame** *lucky-frame* pada telephoto jauh (`>= 10x`), dengan pengaman shutter OIS (`1/25s` pada `ISO >= 1000`, `1/30s` pada `ISO >= 500`).
   - **Mode gelap otomatis** (kamera belakang): saat preview mentok di `ISO 3200` dan masih butuh *boost* `>= 2x`, bukaan per frame diperpanjang hingga `1/8s`, dipersingkat otomatis menurut goyangan tangan (giroskop) dan zoom.
+  - **Mode redup otomatis** (kamera belakang `Vivid`, `ISO >= 1000` & preview gelap): bukaan sampai `2x` dengan ISO diturunkan setara, menunggu fokus selesai (maks. ~1 detik tambahan), penyelarasan yang tidak tertipu bintik, dan pembatas supaya AI tidak meluberkan warna. Tempat terang tetap memakai jalur lama.
+  - **Koreksi cahaya campuran** (lampu hangat + layar): kuning lampu dinetralkan di data sensor sebelum *tone mapping*, jadi warna benda tidak memudar.
   - Pengaman *long exposure* otomatis (`≥ 4s` mengambil 1 frame RAW utuh; `1s–3,9s` mengambil 3 frame).
   - **Mode Portrait (depan & belakang)**: seluruh HDR & Ultra HDR Gain Map dinonaktifkan total agar tidak menyilaukan; kamera depan tetap menjalankan 5-frame `0 EV` MFNR bersih.
 - **Shadow-Only Lift & 2-Scale High-ISO Denoise untuk Profil `Vivid` (Vulkan GPU Linear RAW)**:

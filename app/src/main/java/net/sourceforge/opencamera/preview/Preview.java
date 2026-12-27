@@ -1117,6 +1117,24 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         }
     }
 
+    /** Median luma (0..255) of what the preview shows now, or -1 if it cannot be read. */
+    private int getPreviewMedian() {
+        final View view = (cameraSurface != null) ? cameraSurface.getView() : null;
+        if (!(view instanceof TextureView) || !((TextureView) view).isAvailable()) return -1;
+        final int w = 48, h = 64;
+        final Bitmap bitmap = ((TextureView) view).getBitmap(w, h);
+        if (bitmap == null) return -1;
+        final int[] luma = new int[w * h];
+        bitmap.getPixels(luma, 0, w, 0, 0, w, h);
+        bitmap.recycle();
+        for (int i = 0; i < luma.length; i++) {
+            final int p = luma[i];
+            luma[i] = (299 * ((p >> 16) & 0xFF) + 587 * ((p >> 8) & 0xFF) + 114 * (p & 0xFF)) / 1000;
+        }
+        java.util.Arrays.sort(luma);
+        return luma[luma.length / 2];
+    }
+
     // ------------------------------------------------ Video AI Object-Tracking AF (Hexagon NPU)
 
     private final java.util.concurrent.ExecutorService videoTrackerExecutor =
@@ -8115,6 +8133,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
 
             if (MyDebug.LOG)
                 Log.d(TAG, "about to call takePicture");
+            camera_controller.setPreviewMedian(is_video ? -1 : getPreviewMedian());
             camera_controller.takePicture(pictureCallback, errorCallback);
             count_cameraTakePicture++;
             if (MyDebug.LOG) {

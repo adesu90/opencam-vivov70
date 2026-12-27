@@ -944,6 +944,9 @@ void mergeMultiFrameSuperResRgb(
     if (outUsedGpu) *outUsedGpu = usedGpu;
     __android_log_print(ANDROID_LOG_INFO, "UltraRawNative", "MERGE_ONLY %s %.1fms", usedGpu ? "GPU" : "CPU",
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    // Rear dumps: the merged sensor RGB, before the colour matrix clips it
+    if (g_debugCapture && !g_debugDir.empty())
+        dbgWriteHalf(outRgbLinear, meta.width, meta.height, g_debugDir + "/rear_merge_half.f32");
     // Debug A/B (files/debug_merge_ab + rear dumps): also fuse the same burst on the CPU, write both
     bool abFlag = false;
     if (usedGpu && g_debugCapture && !g_debugDir.empty()) {

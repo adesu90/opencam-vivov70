@@ -1,5 +1,6 @@
 #include "ultra_raw_types.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -374,6 +375,212 @@ void refineFullResGaussNewton(
     });
 }
 
+constexpr double kGrainGradient = 1.0, kSolidStructure = 100.0, kProof = 45.0, kLean = 20.0;
+
+// ---- Noise-robust motion ----------------------------------------------------------------------------------------
+// In flat, grainy areas the tile search locks on to grain and returns random shifts, and the bilinear motion lookup
+// carries those into the lettering next to them. So: find the hand motion from the tiles that really have structure,
+// accept a different local motion only where the picture clearly proves it, and let every tile lean on its
+// neighbours in the directions in which it has no structure of its own.
+struct TileFit {
+    float dx = 0, dy = 0;
+    double h00 = 0, h01 = 0, h11 = 0; // structure in units of the noise (inverse covariance of dx, dy)
+    double mse = 0;
+    float refRms = 1;
+    int samples = 0;
+};
+
+TileFit fitTile(const std::vector<float>& ref, const std::vector<float>& alt, int W, int H, int refX, int refY,
+        int size, float dx, float dy, int iterations) {
+    TileFit t;
+    const float startX = dx, startY = dy;
+    for (int iter = 0; iter <= iterations; ++iter) {
+        double h00 = 0, h01 = 0, h11 = 0, b0 = 0, b1 = 0, e2 = 0, r2 = 0;
+        int n = 0;
+        for (int y = 2; y < size - 2; y += 2) {
+            const float fy = refY + y + dy;
+            if (fy < 1.0f || fy >= H - 2) continue;
+            const float* rp = ref.data() + static_cast<size_t>(refY + y) * W;
+            for (int x = 2; x < size - 2; x += 2) {
+                const float fx = refX + x + dx;
+                if (fx < 1.0f || fx >= W - 2) continue;
+                float v, gx, gy;
+                sampleBilinearWithGrad(alt.data(), W, H, fx, fy, v, gx, gy);
+                const double err = rp[refX + x] - v;
+                h00 += static_cast<double>(gx) * gx;
+                h01 += static_cast<double>(gx) * gy;
+                h11 += static_cast<double>(gy) * gy;
+                b0 += gx * err;
+                b1 += gy * err;
+                e2 += err * err;
+                r2 += static_cast<double>(rp[refX + x]) * rp[refX + x];
+                ++n;
+            }
+        }
+        if (n < 16) return t;
+        t.dx = dx;
+        t.dy = dy;
+        t.mse = e2 / n;
+        t.refRms = static_cast<float>(std::sqrt(r2 / n)) + 1.0f;
+        t.samples = n;
+        // grain has gradients too: only what exceeds them is structure
+        const double noise = std::max(1e-3, t.mse), floor = kGrainGradient * noise * n;
+        t.h00 = std::max(0.0, h00 - floor) / noise;
+        t.h11 = std::max(0.0, h11 - floor) / noise;
+        const double limit = std::sqrt(t.h00 * t.h11);
+        t.h01 = std::max(-limit, std::min(limit, h01 / noise));
+        if (iter == iterations) break;
+        const double ridge = floor + 0.01 * (h00 + h11) + 1.0;
+        h00 += ridge;
+        h11 += ridge;
+        const double det = h00 * h11 - h01 * h01;
+        if (det < 1e-6) break;
+        dx += static_cast<float>((h11 * b0 - h01 * b1) / det);
+        dy += static_cast<float>((h00 * b1 - h01 * b0) / det);
+        dx = std::max(startX - 1.5f, std::min(startX + 1.5f, dx));
+        dy = std::max(startY - 1.5f, std::min(startY + 1.5f, dy));
+    }
+    return t;
+}
+
+double weakestStructure(const TileFit& t) {
+    const double m = 0.5 * (t.h00 + t.h11), d = 0.5 * (t.h00 - t.h11);
+    return m - std::sqrt(d * d + t.h01 * t.h01);
+}
+
+bool solve3(double a[3][4], double out[3]) {
+    for (int i = 0; i < 3; ++i) {
+        int p = i;
+        for (int r = i + 1; r < 3; ++r) if (std::fabs(a[r][i]) > std::fabs(a[p][i])) p = r;
+        if (std::fabs(a[p][i]) < 1e-9) return false;
+        for (int c = 0; c < 4; ++c) std::swap(a[i][c], a[p][c]);
+        for (int r = 0; r < 3; ++r) if (r != i) {
+            const double f = a[r][i] / a[i][i];
+            for (int c = i; c < 4; ++c) a[r][c] -= f * a[i][c];
+        }
+    }
+    for (int i = 0; i < 3; ++i) out[i] = a[i][3] / a[i][i];
+    return true;
+}
+
+void robustMotion(const std::vector<float>& ref, const std::vector<float>& alt, int W, int H, int threads,
+        float evScale, MotionField& m) {
+    const int TX = m.tilesX, TY = m.tilesY, size = m.tileSizeFull;
+    const size_t N = static_cast<size_t>(TX) * TY;
+    auto px = [&](int tx) { return std::max(0, std::min(tx * size, W - size)); };
+    auto py = [&](int ty) { return std::max(0, std::min(ty * size, H - size)); };
+    std::vector<TileFit> local(N), best(N);
+    parallelFor(0, TY, threads, [&](int a, int b) {
+        for (int ty = a; ty < b; ++ty) for (int tx = 0; tx < TX; ++tx) {
+            const size_t i = static_cast<size_t>(ty) * TX + tx;
+            local[i] = fitTile(ref, alt, W, H, px(tx), py(ty), size, m.dx[i], m.dy[i], 0);
+        }
+    });
+
+    // hand motion: shift + rotation/zoom, from tiles with structure in both directions
+    std::vector<size_t> good;
+    std::vector<float> xs, ys;
+    for (size_t i = 0; i < N; ++i) if (weakestStructure(local[i]) > kSolidStructure) {
+        good.push_back(i);
+        xs.push_back(local[i].dx);
+        ys.push_back(local[i].dy);
+    }
+    double gx[3] = {0, 0, 0}, gy[3] = {0, 0, 0};
+    if (good.size() < 12) return; // nothing to hold on to: keep the tile search
+    {
+        std::nth_element(xs.begin(), xs.begin() + xs.size() / 2, xs.end());
+        std::nth_element(ys.begin(), ys.begin() + ys.size() / 2, ys.end());
+        gx[0] = xs[xs.size() / 2];
+        gy[0] = ys[ys.size() / 2];
+        for (int iter = 0; iter < 15; ++iter) {
+            const double scale = iter < 5 ? 2.0 : 0.6;
+            double ax[3][4] = {}, ay[3][4] = {};
+            for (size_t i : good) {
+                const double u[3] = {1.0, (i % TX) / static_cast<double>(TX) - 0.5, (i / TX) / static_cast<double>(TY) - 0.5};
+                const double ex = local[i].dx - (gx[0] + gx[1] * u[1] + gx[2] * u[2]);
+                const double ey = local[i].dy - (gy[0] + gy[1] * u[1] + gy[2] * u[2]);
+                const double w = 1.0 / (1.0 + (ex * ex + ey * ey) / (scale * scale)), w2 = w * w;
+                for (int r = 0; r < 3; ++r) {
+                    for (int c = 0; c < 3; ++c) { ax[r][c] += w2 * u[r] * u[c]; ay[r][c] += w2 * u[r] * u[c]; }
+                    ax[r][3] += w2 * u[r] * local[i].dx;
+                    ay[r][3] += w2 * u[r] * local[i].dy;
+                }
+            }
+            for (int r = 0; r < 3; ++r) { ax[r][r] += 1e-3; ay[r][r] += 1e-3; }
+            if (!solve3(ax, gx) || !solve3(ay, gy)) return;
+        }
+    }
+
+    parallelFor(0, TY, threads, [&](int a, int b) {
+        for (int ty = a; ty < b; ++ty) for (int tx = 0; tx < TX; ++tx) {
+            const size_t i = static_cast<size_t>(ty) * TX + tx;
+            const double u = tx / static_cast<double>(TX) - 0.5, v = ty / static_cast<double>(TY) - 0.5;
+            const float hx = static_cast<float>(gx[0] + gx[1] * u + gx[2] * v), hy = static_cast<float>(gy[0] + gy[1] * u + gy[2] * v);
+            best[i] = fitTile(ref, alt, W, H, px(tx), py(ty), size, hx, hy, 4);
+            // grain alone makes the best of many shifts a little better: demand clearly more
+            // (short highlight frames are too grainy to prove anything)
+            if (evScale < 1.35f && local[i].samples >= 16 && weakestStructure(local[i]) > kSolidStructure
+                    && (best[i].samples < 16 || (best[i].mse - local[i].mse) * local[i].samples > kProof * local[i].mse)) best[i] = local[i];
+            if (best[i].samples < 16) { best[i] = TileFit(); best[i].dx = hx; best[i].dy = hy; }
+        }
+    });
+
+    // things that move on their own (held in a hand, closer to the camera): offer each tile its neighbours' motion
+    if (evScale < 1.35f) for (int round = 0; round < 3; ++round) {
+        const std::vector<TileFit> prev(best);
+        parallelFor(0, TY, threads, [&](int a, int b) {
+            for (int ty = a; ty < b; ++ty) for (int tx = 0; tx < TX; ++tx) {
+                const size_t i = static_cast<size_t>(ty) * TX + tx;
+                for (int j = -1; j <= 1; ++j) for (int k = -1; k <= 1; ++k) {
+                    if ((!j && !k) || ty + j < 0 || ty + j >= TY || tx + k < 0 || tx + k >= TX) continue;
+                    const TileFit& q = prev[static_cast<size_t>(ty + j) * TX + tx + k];
+                    if (std::fabs(q.dx - best[i].dx) + std::fabs(q.dy - best[i].dy) < 0.5f) continue;
+                    const TileFit t = fitTile(ref, alt, W, H, px(tx), py(ty), size, q.dx, q.dy, 2);
+                    if (t.samples >= 16 && (best[i].mse - t.mse) * t.samples > 12.0 * t.mse) best[i] = t;
+                }
+            }
+        });
+    }
+
+    // neighbours fill in what a tile cannot see itself
+    std::vector<float> dx(N), dy(N), nx(N), ny(N);
+    for (size_t i = 0; i < N; ++i) { dx[i] = best[i].dx; dy[i] = best[i].dy; }
+    for (int iter = 0; iter < 24; ++iter) {
+        parallelFor(0, TY, threads, [&](int a, int b) {
+            for (int ty = a; ty < b; ++ty) for (int tx = 0; tx < TX; ++tx) {
+                const size_t i = static_cast<size_t>(ty) * TX + tx;
+                double mx = 0, my = 0, w = 0;
+                for (int j = -1; j <= 1; ++j) for (int k = -1; k <= 1; ++k) {
+                    if ((!j && !k) || ty + j < 0 || ty + j >= TY || tx + k < 0 || tx + k >= TX) continue;
+                    const size_t q = static_cast<size_t>(ty + j) * TX + tx + k;
+                    const double ex = dx[q] - dx[i], ey = dy[q] - dy[i], ww = 1.0 / (1.0 + ex * ex + ey * ey); // keep object edges
+                    mx += ww * dx[q];
+                    my += ww * dy[q];
+                    w += ww;
+                }
+                const TileFit& t = best[i];
+                const double a00 = t.h00 + kLean, a11 = t.h11 + kLean, a01 = t.h01, det = a00 * a11 - a01 * a01;
+                const double r0 = t.h00 * t.dx + t.h01 * t.dy + kLean * mx / w, r1 = t.h01 * t.dx + t.h11 * t.dy + kLean * my / w;
+                nx[i] = static_cast<float>((a11 * r0 - a01 * r1) / det);
+                ny[i] = static_cast<float>((a00 * r1 - a01 * r0) / det);
+            }
+        });
+        dx.swap(nx);
+        dy.swap(ny);
+    }
+    const float relax = std::sqrt(std::max(1.0f, evScale));
+    parallelFor(0, TY, threads, [&](int a, int b) {
+        for (int ty = a; ty < b; ++ty) for (int tx = 0; tx < TX; ++tx) {
+            const size_t i = static_cast<size_t>(ty) * TX + tx;
+            const TileFit t = fitTile(ref, alt, W, H, px(tx), py(ty), size, dx[i], dy[i], 0);
+            m.dx[i] = dx[i];
+            m.dy[i] = dy[i];
+            const float e = static_cast<float>(std::sqrt(t.mse)) / std::max(15.0f * relax, t.refRms * 0.12f * relax);
+            m.confidence[i] = t.samples < 16 ? 0.0f : 1.0f / (1.0f + e * e * e * e);
+        }
+    });
+}
+
 } // namespace
 
 int selectSharpestReferenceFrame(
@@ -486,7 +693,8 @@ void alignFrameCoarseToFine(
         MotionField& outField,
         float altEvScale,
         float blackLevelG,
-        float whiteLevel) {
+        float whiteLevel,
+        bool grainProof) {
     // Full-resolution directional green planes for sub-0.03px Gauss-Newton refinement
     std::vector<float> refFull, altFull;
     buildFullResGreenLuma(refRaw, width, height, cfaPattern, numThreads, refFull, 1.0f, blackLevelG, whiteLevel);
@@ -567,6 +775,7 @@ void alignFrameCoarseToFine(
 
     refineFullResGaussNewton(refFull, altFull, width, height, tileFull,
             initDxFull, initDyFull, tilesX, tilesY, numThreads, altEvScale, outField);
+    if (grainProof) robustMotion(refFull, altFull, width, height, numThreads, altEvScale, outField);
 }
 
 } // namespace ultraraw

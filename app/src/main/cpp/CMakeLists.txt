@@ -231,6 +231,7 @@ add_library(ultraraw SHARED
     ultraraw/ultra_raw_demosaic.cpp
     ultraraw/ultra_raw_tone.cpp
     ultraraw/ultra_raw_vivid.cpp
+    ultraraw/ultra_raw_lamp.cpp
     ultraraw/ultra_raw_dng.cpp
     ultraraw/ultra_raw_vulkan.cpp
     ultraraw/ultra_raw_jni.cpp

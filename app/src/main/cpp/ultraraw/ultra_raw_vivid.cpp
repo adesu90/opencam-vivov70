@@ -39,6 +39,7 @@ constexpr float kNightMedianFull = 66.0f, kNightMedianNone = 82.0f; // scene med
 // tinted; real colours gain a little instead (negative) and are made deeper, to look rich, not bright.
 constexpr float kNightGreyCut = 0.5f, kNightColourCut = -0.15f, kNightDepth = 0.17f;
 // Veil (stray light, raised noise floor): how far the darkest 1% sits above a normal night black.
+constexpr float kDimGentle = 0.65f; // dim scenes: how far the opening moves from kToneOpen to kToneOpenDark
 constexpr float kNightBlack = 12.0f, kMaxVeil = 12.0f, kVeilReach = 140.0f;
 constexpr float kNightShadowGrey = 0.75f; // colour removed in the deepest shadows, where it is sensor cast
 
@@ -171,11 +172,15 @@ float unveil(float v, float veil) {
     return std::max(0.0f, v - veil * t * t);
 }
 
-/** 1 in dim night scenes, 0 in lit ones and where wide dark areas are being opened. */
-float nightStrength(const std::vector<float>& base, const std::vector<float>& opening, float noisy) {
+/** 1 in dim scenes, 0 in lit ones. */
+float dimness(const std::vector<float>& base) {
     std::vector<float> v(base);
     std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-    const float dim = 1.0f - smooth(kNightMedianFull, kNightMedianNone, v[v.size() / 2]);
+    return 1.0f - smooth(kNightMedianFull, kNightMedianNone, v[v.size() / 2]);
+}
+
+/** The night look: dim scenes, except where wide dark areas are being opened. */
+float nightStrength(float dim, const std::vector<float>& opening, float noisy) {
     const float opened = *std::max_element(opening.begin(), opening.end()) / (1.0f - 0.35f * noisy);
     return dim * (1.0f - clampf(opened, 0.0f, 1.0f));
 }
@@ -186,14 +191,18 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
     if (px == nullptr || width < 8 || height < 8) return;
     const float noisy = clampf((iso - 800) / 2000.0f, 0.0f, 1.0f);
     float knots[kKnots], tone[256], open[256], gallery[256];
-    buildCurve(darkScene ? kToneOpenDark : kToneOpen, open);
     const float openDetail = darkScene ? kOpenDetailDark : kOpenDetail;
     buildCurve(kGalleryLuma, gallery);
 
     const int bw = (width + kBaseScale - 1) / kBaseScale, bh = (height + kBaseScale - 1) / kBaseScale;
     const std::vector<float> base = localAverage(px, width, height, bw, bh, numThreads);
     const std::vector<float> opening = shadowOpening(base, bw, bh, noisy, numThreads);
-    const float night = darkScene ? 0.0f : nightStrength(base, opening, noisy);
+    const float dim = darkScene ? 0.0f : dimness(base);
+    const float night = nightStrength(dim, opening, noisy);
+    // dim scenes open gently: the full lift turns a dark wooden wall into grey haze
+    const float gentle = darkScene ? 1.0f : kDimGentle * dim;
+    for (int i = 0; i < kKnots; ++i) knots[i] = kToneOpen[i] + (kToneOpenDark[i] - kToneOpen[i]) * gentle;
+    buildCurve(knots, open);
     const float veil = night > 0.0f ? night * veilLevel(base) : 0.0f;
     for (int i = 0; i < kKnots; ++i) {
         knots[i] = kToneClean[i] + (kToneNoisy[i] - kToneClean[i]) * noisy;
@@ -244,7 +253,8 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
                 gain *= lookup(kVivid3Chroma, 64, c);
                 gain *= std::sqrt(clampf(out / lookup(gallery, 256, Y), 0.3f, 1.3f));
                 // the sensor's colour cast dominates in the deepest shadows: do not lift it along
-                gain *= 1.0f - 0.55f * opened * (1.0f - smooth(8.0f, 45.0f, avg));
+                // (a gentle opening does not lift enough for that and keeps the real colour)
+                gain *= 1.0f - 0.55f * (1.0f - dim) * opened * (1.0f - smooth(8.0f, 45.0f, avg));
                 if (night > 0.0f) {
                     const float cut = kNightGreyCut + (kNightColourCut - kNightGreyCut) * smooth(7.0f, 18.0f, sourceChroma);
                     gain = std::pow(gain, 1.0f - cut * night)

@@ -30,6 +30,14 @@ Diimplementasikan pada `app/src/main/cpp/ultraraw/ultra_raw_merge.cpp`, `ultra_r
   - Bukaan dasar hingga `125 ms`, dibatasi goyangan tangan (`MAX_ROTATION_RAD`) × zoom. Giroskop disampel 200 Hz, karena `SENSOR_DELAY_FASTEST` ditolak Android 12+ tanpa izin `HIGH_SAMPLING_RATE_SENSORS`.
   - *Merge* memakai black level yang diturunkan 20 ADU (`kDarkPedestalAdu`), lalu `removeDarkPedestal` mengembalikannya. Noise di bawah hitam dirata-rata, bukan dipotong, sehingga bayangan tidak menjadi ungu.
   - Kurva bayangan (`kToneOpenDark`) dan pengurangan bintik halus (`DARK_FINE_KEEP`) sendiri; campuran NAFNet tetap 70%.
+- **Mode Redup (kamera belakang, tanpa ISO/EV/flash manual)**: aktif bila ISO preview `>= 1000` dan median luma preview `<= 75` (`DarkSceneExposure.isDim`), dan bukan mode gelap. Tempat terang tidak melewati jalur ini.
+  - **Bukaan lebih lama**: sampai `2x` (mis. `0.03 -> 0.06 s`) dengan ISO turun setara (tidak di bawah 700), dibatasi goyangan giroskop.
+  - **Tunggu fokus** (`STATE_WAITING_DIM_FOCUS`, juga untuk mode gelap): bila AF masih memindai saat tombol ditekan, bidikan ditahan paling lama 1 detik lagi. Bila fokus sudah terkunci, tidak ada jeda.
+  - **Penyelarasan tahan bintik** (`robustMotion`, flag `0x800`): gerak tangan dihitung dari petak yang benar-benar berstruktur; petak polos mengikuti tetangganya. Pada data yang digelapkan 10x hasilnya masih sering meleset, jadi mode gelap tetap memakai cara lama.
+  - **Pembatas luberan warna** (`HalfResDenoise.colourBleed`): NAFNet boleh membersihkan bintik, tetapi rata-rata warna satu bidang hanya boleh bergeser `<= 6` tingkat. Tanpa ini, kuning masuk ke pita toska.
+  - **Tuning `LONGER_EXPOSURE`**: detail halus dipertahankan lebih banyak karena data masuknya lebih bersih.
+- **Koreksi Cahaya Campuran** (`ultra_raw_lamp.cpp`, `Vivid` belakang, bukan mode gelap): bila sebagian adegan disinari lampu hangat dan sebagian layar, keseimbangan putih digeser di RGB sensor hasil gabungan. Kekuatan `0` (bit-identik) untuk cahaya tunggal.
+- **Rekaman uji** (hanya bila berkas `debug_rear` ada di folder `files` aplikasi): menyimpan semua bidikan RAW, masukan penggabungan, status fokus, dan hasil tiap tahap; `~350 MB` per foto, jadi matikan setelah selesai.
 - **Setelan Malam Redup di Vivid look** (`ultra_raw_vivid.cpp`, bukan untuk mode gelap):
   - Menyala menurut median luma adegan sebelum Vivid: penuh pada `<= 66`, mati pada `>= 82` (`kNightMedianFull/None`), dan tidak dipakai bila area gelap luas sedang dibuka (`shadowOpening`). Rentang yang lebih sempit membuat hasil berubah hanya karena bingkai bergeser.
   - Kurva `kToneNight` tidak mengangkat nada tengah. Warna dipertebal dan sedikit diperdalam (`kNightColourCut`, `kNightDepth`); pada foto uji pergeseran rona median `<= 0,4°`. Warna hampir abu-abu tidak ikut dipertebal, supaya putih kebiruan tidak bertambah.
@@ -76,6 +84,8 @@ Sensor kamera depan Vivo V70 mengemas `RAW_SENSOR` dalam MIPI RAW10 sehingga Ult
 |---|---|
 | Vulkan GPU Merge, RL, Tone & Shadow Denoise Shaders | `app/src/main/cpp/ultraraw/ultra_raw_merge.cpp`, `shaders/{sr2x_ewa,rl_deconv,tone_map,shadow_denoise,shadow_denoise_coarse}.comp` |
 | Tone Mapping, Vivid Shadow-Only Lift & Denoise | `app/src/main/cpp/ultraraw/ultra_raw_tone.cpp` |
+| Koreksi Cahaya Campuran (lampu + layar) | `app/src/main/cpp/ultraraw/ultra_raw_lamp.cpp` |
+| Penyelarasan Bidikan | `app/src/main/cpp/ultraraw/ultra_raw_align.cpp` |
 | Vivid Look: Warna, Tone Lokal & Setelan Malam Redup | `app/src/main/cpp/ultraraw/ultra_raw_vivid.cpp` |
 | Mode Gelap Otomatis (pemicu & lama bukaan) | `app/src/main/java/net/sourceforge/opencamera/ultraraw/DarkSceneExposure.java` |
 | JNI Bridge, Profile Config & AI Refinement (C++) | `app/src/main/cpp/ultraraw/ultra_raw_jni.cpp` |

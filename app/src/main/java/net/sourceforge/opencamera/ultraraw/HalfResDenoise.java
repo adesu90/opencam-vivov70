@@ -7,13 +7,35 @@ import java.util.stream.IntStream;
  * 2 px; the remaining 1-2 px band is only reduced, so natural grain stays and real detail is kept.
  */
 final class HalfResDenoise {
-    private static final float LUMA_MIX = 0.70f, TEXTURE_LUMA_MIX = 0.40f, CHROMA_MIX = 0.90f;
-    /** Share of the 1-2 px luma band that is kept on flat surfaces / on edges and texture. */
-    private static final float FINE_KEEP = 0.50f, TEXTURE_FINE_KEEP = 0.90f;
-    /** The same in dark-scene bursts, where that band is mostly noise. */
-    private static final float DARK_FINE_KEEP = 0.20f, DARK_TEXTURE_FINE_KEEP = 0.75f;
-    private static final float TEXTURE_LO = 10f, TEXTURE_HI = 24f;
+    private static final float LUMA_MIX = 0.70f, CHROMA_MIX = 0.90f;
+
+    enum Tuning {
+        NORMAL(0.50f, 0.90f, 0.40f, 10f, 24f),
+        /** Dark-scene bursts, where the 1-2 px band is mostly noise. */
+        DARK(0.20f, 0.75f, 0.40f, 10f, 24f),
+        /** Dim scenes with the longer exposure: cleaner input, so faint lettering is left alone. */
+        LONGER_EXPOSURE(0.50f, 1.00f, 0.20f, 6f, 16f);
+
+        /** Share of the 1-2 px luma band that is kept on flat surfaces / on edges and texture. */
+        final float fineKeep, textureFineKeep;
+        /** Share of the network's luma used on edges and texture. */
+        final float textureLumaMix;
+        /** Relative gradient where texture starts / counts fully. */
+        final float textureLo, textureHi;
+
+        Tuning(float fineKeep, float textureFineKeep, float textureLumaMix, float textureLo, float textureHi) {
+            this.fineKeep = fineKeep;
+            this.textureFineKeep = textureFineKeep;
+            this.textureLumaMix = textureLumaMix;
+            this.textureLo = textureLo;
+            this.textureHi = textureHi;
+        }
+    }
+
     private static final int TEXTURE_RADIUS = 2;
+    private static final float BLEED_LIMIT = 6f;
+    /** Squared differences at which a neighbour no longer counts as the same surface (sigma 8 / 14). */
+    private static final float SAME_LUMA = 6f * 8f * 8f, SAME_COLOUR = 6f * 14f * 14f;
 
     private HalfResDenoise() {
     }
@@ -53,7 +75,7 @@ final class HalfResDenoise {
      * 0 on flat surfaces .. 1 on edges and dense detail. Measured on the denoised image, so noise
      * does not count as texture: gradient relative to brightness, averaged over 5x5.
      */
-    static float[] texture(float[][] rgb, int w, int h) {
+    static float[] texture(float[][] rgb, int w, int h, Tuning tuning) {
         final float[] grad = new float[w * h], out = new float[w * h];
         IntStream.range(0, h).parallel().forEach(y -> {
             final int up = Math.max(0, y - 1) * w, down = Math.min(h - 1, y + 1) * w;
@@ -70,7 +92,7 @@ final class HalfResDenoise {
                     final int row = Math.max(0, Math.min(h - 1, y + j)) * w;
                     for (int i = -TEXTURE_RADIUS; i <= TEXTURE_RADIUS; i++) sum += grad[row + Math.max(0, Math.min(w - 1, x + i))];
                 }
-                out[y * w + x] = Math.max(0f, Math.min(1f, (sum / 25f - TEXTURE_LO) / (TEXTURE_HI - TEXTURE_LO)));
+                out[y * w + x] = Math.max(0f, Math.min(1f, (sum / 25f - tuning.textureLo) / (tuning.textureHi - tuning.textureLo)));
             }
         });
         return out;
@@ -80,20 +102,22 @@ final class HalfResDenoise {
      * Writes the denoised photo back into argb.
      * @param low half-resolution input of the network
      * @param clean output of the network for low; overwritten
+     * @param keepColour stop the network from bleeding the colour of one surface into another
      */
-    static void apply(int[] argb, int width, int height, float[][] low, float[][] clean, boolean darkScene) {
-        final float flatKeep = darkScene ? DARK_FINE_KEEP : FINE_KEEP;
-        final float textureKeep = darkScene ? DARK_TEXTURE_FINE_KEEP : TEXTURE_FINE_KEEP;
+    static void apply(int[] argb, int width, int height, float[][] low, float[][] clean, Tuning tuning, boolean keepColour) {
+        final float flatKeep = tuning.fineKeep, textureKeep = tuning.textureFineKeep;
         final int w = width / 2, h = height / 2;
-        final float[] texture = texture(clean, w, h);
+        final float[] texture = texture(clean, w, h, tuning);
+        final float[][] bleed = keepColour ? colourBleed(low, clean, w, h) : null;
         IntStream.range(0, h).parallel().forEach(y -> {
             for (int i = y * w; i < (y + 1) * w; i++) {
                 final float dr = clean[0][i] - low[0][i], dg = clean[1][i] - low[1][i], db = clean[2][i] - low[2][i];
                 final float dY = 0.299f * dr + 0.587f * dg + 0.114f * db;
-                final float l = (LUMA_MIX + (TEXTURE_LUMA_MIX - LUMA_MIX) * texture[i]) * dY;
+                final float l = (LUMA_MIX + (tuning.textureLumaMix - LUMA_MIX) * texture[i]) * dY;
                 clean[0][i] = l + CHROMA_MIX * (dr - dY);
                 clean[1][i] = l + CHROMA_MIX * (dg - dY);
                 clean[2][i] = l + CHROMA_MIX * (db - dY);
+                if (bleed != null) for (int ch = 0; ch < 3; ch++) clean[ch][i] -= CHROMA_MIX * bleed[ch][i];
             }
         });
         IntStream.range(0, height).parallel().forEach(y -> {
@@ -120,6 +144,63 @@ final class HalfResDenoise {
                         | clamp255(bl + clean[2][a] * wa + clean[2][b] * wb + clean[2][c] * wc + clean[2][d] * wd + fine - CHROMA_MIX * (hb - hY));
             }
         });
+    }
+
+    /**
+     * The part of the network's colour change that is not noise removal. Removing noise changes single
+     * pixels but hardly the mean colour of a surface, so the mean change over neighbours of the same
+     * brightness and colour is only allowed up to BLEED_LIMIT; the excess is returned.
+     */
+    static float[][] colourBleed(float[][] low, float[][] clean, int w, int h) {
+        final float[][] smooth = new float[3][w * h], bleed = new float[3][w * h];
+        final float[] y = new float[w * h];
+        IntStream.range(0, h).parallel().forEach(row -> {
+            for (int x = 0; x < w; x++) {
+                float r = 0, g = 0, b = 0;
+                for (int j = -2; j <= 2; j++) for (int k = -2; k <= 2; k++) {
+                    final int q = clamp(row + j, h) * w + clamp(x + k, w);
+                    r += low[0][q];
+                    g += low[1][q];
+                    b += low[2][q];
+                }
+                final float l = 0.299f * r + 0.587f * g + 0.114f * b;
+                final int i = row * w + x;
+                smooth[0][i] = (r - l) / 25f;
+                smooth[1][i] = (g - l) / 25f;
+                smooth[2][i] = (b - l) / 25f;
+                y[i] = luma(clean, i);
+            }
+        });
+        IntStream.range(0, h).parallel().forEach(row -> {
+            for (int x = 0; x < w; x++) {
+                final int i = row * w + x;
+                float r = 0, g = 0, b = 0, sum = 0;
+                for (int j = -4; j <= 4; j += 2) for (int k = -4; k <= 4; k += 2) {
+                    final int q = clamp(row + j, h) * w + clamp(x + k, w);
+                    final float ey = y[q] - y[i], er = smooth[0][q] - smooth[0][i], eg = smooth[1][q] - smooth[1][i], eb = smooth[2][q] - smooth[2][i];
+                    final float v = 1f - ey * ey / SAME_LUMA - (er * er + eg * eg + eb * eb) / SAME_COLOUR;
+                    if (v <= 0f) continue;
+                    final float weight = v * v, change = y[q] - luma(low, q);
+                    r += weight * (clean[0][q] - low[0][q] - change);
+                    g += weight * (clean[1][q] - low[1][q] - change);
+                    b += weight * (clean[2][q] - low[2][q] - change);
+                    sum += weight;
+                }
+                // few similar neighbours: rather grain than a surface, so trust the network
+                final float scale = Math.min(1f, sum / 25f / 0.3f) / sum;
+                final float size = scale * (float) Math.sqrt(r * r + g * g + b * b);
+                if (size <= BLEED_LIMIT) continue;
+                final float excess = scale * (1f - BLEED_LIMIT / size);
+                bleed[0][i] = r * excess;
+                bleed[1][i] = g * excess;
+                bleed[2][i] = b * excess;
+            }
+        });
+        return bleed;
+    }
+
+    private static int clamp(int v, int size) {
+        return Math.max(0, Math.min(size - 1, v));
     }
 
     private static float luma(float[][] rgb, int i) {

@@ -622,7 +622,8 @@ public final class NpuRestorationEngine {
      * NAFNet-DeNoise for the rear Vivid look (ISO >= 250): the whole photo at half resolution
      * (63 tiles for 12MP), plus a partial reduction of the finest grain. See {@link HalfResDenoise}.
      */
-    public static boolean denoiseHalfResIfNeeded(Context context, Bitmap bitmap, int iso, boolean darkScene) {
+    public static boolean denoiseHalfResIfNeeded(Context context, Bitmap bitmap, int iso, boolean darkScene,
+            boolean longerExposure, boolean dimScene) {
         if (!DENOISE_ENABLED || iso < 250 || context == null || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()) {
             return false;
         }
@@ -662,10 +663,11 @@ public final class NpuRestorationEngine {
                     }
                 }
                 final double npuMs = (System.nanoTime() - t0) / 1e6;
-                HalfResDenoise.apply(argb, W, H, low, clean, darkScene);
+                HalfResDenoise.apply(argb, W, H, low, clean, darkScene ? HalfResDenoise.Tuning.DARK
+                        : longerExposure ? HalfResDenoise.Tuning.LONGER_EXPOSURE : HalfResDenoise.Tuning.NORMAL, dimScene);
                 bitmap.setPixels(argb, 0, W, 0, 0, W, H);
-                Log.i(TAG, String.format(Locale.US, "NAFNET_HALFRES [ep=%s iso=%d tiles=%d npu=%.0fms total=%.0fms]",
-                        denoiseProvider, iso, xs.length * ys.length, npuMs, (System.nanoTime() - t0) / 1e6));
+                Log.i(TAG, String.format(Locale.US, "NAFNET_HALFRES [ep=%s iso=%d keepColour=%b tiles=%d npu=%.0fms total=%.0fms]",
+                        denoiseProvider, iso, dimScene, xs.length * ys.length, npuMs, (System.nanoTime() - t0) / 1e6));
                 return true;
             } catch (Throwable e) {
                 Log.w(TAG, "NAFNet half-res skipped: " + e.getMessage());

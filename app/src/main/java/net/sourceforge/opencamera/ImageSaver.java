@@ -801,7 +801,8 @@ public class ImageSaver extends Thread {
                     int colorProfileFlags = colorProfile
                             | (naturalHdr ? 0x100 : 0)
                             | (honorManualExposure ? 0x200 : 0)
-                            | (meta.darkScene && !honorManualExposure ? 0x400 : 0);
+                            | (meta.darkScene && !honorManualExposure ? 0x400 : 0)
+                            | (meta.dimScene && !honorManualExposure ? 0x800 : 0);
                     boolean saveLinearDng = sharedPreferences.getBoolean(
                             PreferenceKeys.UltraDetailSaveDngPreferenceKey, false);
 
@@ -867,8 +868,8 @@ public class ImageSaver extends Thread {
                         try (java.io.FileWriter fw = new java.io.FileWriter(new java.io.File(
                                 main_activity.getExternalFilesDir(null), "rear_meta.txt"))) {
                             fw.write(String.format(Locale.US,
-                                    "iso=%d exp_ns=%d profileFlags=0x%x zoomSr=%d crop=%.2f%nwbGains=%s%nccm=%s%n",
-                                    meta.iso, meta.exposureTimeNs, colorProfileFlags, zoomSrScale, totalCropFactor,
+                                    "iso=%d exp_ns=%d profileFlags=0x%x zoomSr=%d crop=%.2f previewMedian=%d focusWaitMs=%d focus=%s%nwbGains=%s%nccm=%s%n",
+                                    meta.iso, meta.exposureTimeNs, colorProfileFlags, zoomSrScale, totalCropFactor, meta.previewMedian, meta.focusWaitMs, meta.focusInfo,
                                     java.util.Arrays.toString(meta.wbGains), java.util.Arrays.toString(meta.sensorToSrgb)));
                         } catch (Throwable ignored) {}
                     } else {
@@ -977,7 +978,7 @@ public class ImageSaver extends Thread {
                             // Vivid also treats the finest grain; ZEISS keeps the lighter 1536px pass
                             if (isVividRear) {
                                 net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.denoiseHalfResIfNeeded(
-                                        appContext, outputBitmap, meta.iso, meta.darkScene);
+                                        appContext, outputBitmap, meta.iso, meta.darkScene, meta.longerExposure, meta.dimScene);
                             } else {
                                 net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.denoiseNightIfNeeded(
                                         appContext, outputBitmap, meta.iso);

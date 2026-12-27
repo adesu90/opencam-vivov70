@@ -15,7 +15,34 @@ public final class DarkSceneExposure {
     /** Assumed hand rotation when the gyroscope has not reported anything yet. */
     static final float UNKNOWN_ROTATION = 0.09f;
 
+    /** Dim scenes: preview median luma (0..255). Lit rooms, even at ISO 3080, sit far above this. */
+    static final int DIM_MEDIAN = 75;
+    static final int DIM_MIN_ISO = 1000;
+    /** Below this ISO the rendering cleans shadows differently, so ISO is not traded further down. */
+    static final int DIM_LOWEST_ISO = 700;
+
     private DarkSceneExposure() {
+    }
+
+    /** Whether a scene at this ISO may turn out dim, so hand rotation is worth measuring already. */
+    public static boolean mayBeDim(int previewIso) {
+        return previewIso >= DIM_MIN_ISO;
+    }
+
+    /** @param previewMedian median luma of the preview picture, negative if unknown */
+    public static boolean isDim(int previewIso, int previewMedian) {
+        return mayBeDim(previewIso) && previewMedian >= 0 && previewMedian <= DIM_MEDIAN;
+    }
+
+    /** Up to twice the exposure for dim scenes; pair it with {@link #isoFor} to keep the brightness. */
+    public static long dimExposureNs(long baseNs, int baseIso, float radPerSec, float zoom) {
+        final long isoLimitNs = (long) (baseNs * (baseIso / (double) DIM_LOWEST_ISO));
+        return Math.max(baseNs, Math.min(isoLimitNs, exposureNs(baseNs, 200, radPerSec, zoom)));
+    }
+
+    /** ISO that keeps exposure times ISO unchanged. */
+    public static int isoFor(int baseIso, long baseNs, long exposureNs) {
+        return (int) Math.round(baseIso * (double) baseNs / exposureNs);
     }
 
     public static boolean isDark(int previewIso, int previewBoost) {

@@ -124,6 +124,8 @@ struct PipelineConfig {
     float extraExposureEv = 0.0f;
     // Burst taken with the longer dark-scene exposure: digital gain makes up for what is still missing.
     bool darkScene = false;
+    bool balanceMixedLight = false; // rear Vivid only
+    bool grainProofAlign = false;   // dim scenes: see robustMotion()
     // Filmic highlight shoulder white point (linear scene radiance mapped to near-white).
     // Larger = longer shoulder so bright HDR skies keep gradation instead of flattening.
     float highlightWhitePoint = 3.8f;
@@ -223,7 +225,8 @@ void alignFrameCoarseToFine(
         MotionField& outField,
         float altEvScale = 1.0f,
         float blackLevelG = 64.0f,
-        float whiteLevel = 1023.0f);
+        float whiteLevel = 1023.0f,
+        bool grainProof = false);
 
 // High-precision Hamilton-Adams + iterative residual color-difference demosaicing on normalized Bayer
 // Dark scenes are merged with the black level lowered by kDarkPedestalAdu, so noise below black is
@@ -231,6 +234,10 @@ void alignFrameCoarseToFine(
 // This takes the pedestal out again and makes the noise around black colourless.
 constexpr float kDarkPedestalAdu = 20.0f;
 void removeDarkPedestal(std::vector<float>& rgbLinear, const UltraRawMetadata& meta);
+
+// Dim scenes lit by a warm lamp next to a cool screen: moves the white balance of the merged sensor RGB half way
+// to the lamp and takes out stray light under the shadows. Returns the strength used (0 = image untouched).
+float balanceMixedLight(std::vector<float>& rgbLinear, const UltraRawMetadata& meta);
 
 void demosaicBayerToLinearRgb(
         const std::vector<float>& mergedBayer,

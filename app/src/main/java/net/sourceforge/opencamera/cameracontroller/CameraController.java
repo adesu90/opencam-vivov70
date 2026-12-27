@@ -1079,6 +1079,11 @@ public abstract class CameraController {
         // default implementation does nothing
     }
 
+    /** Median luma (0..255) of the preview picture right before takePicture(), or -1 if unknown. */
+    public void setPreviewMedian(int median) {
+        // default implementation does nothing
+    }
+
     public abstract String getParametersString();
 
     public boolean captureResultIsAEScanning() {

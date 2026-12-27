@@ -325,21 +325,48 @@ public class CameraController2 extends CameraController {
     private int capture_result_boost = 100; // preview post-RAW sensitivity boost, 100 = none
     private boolean ultra_detail_dark_scene; // current burst uses DarkSceneExposure
 
-    private boolean canUseDarkSceneExposure() {
+    private boolean ultra_detail_longer_exposure; // dim scene and hands steady enough to really use it
+    private boolean ultra_detail_dim_scene; // current burst trades ISO for exposure at equal brightness
+    private volatile int preview_median = -1; // of the picture about to be taken, -1 = unknown
+
+    @Override
+    public void setPreviewMedian(int median) {
+        preview_median = median;
+    }
+
+    private boolean canUseLongerExposure() {
         return ultra_detail_raw_burst && !previewIsVideoMode && !camera_settings.has_iso
                 && camera_settings.ae_exposure_compensation == 0
                 && camera_settings.flash_value.equals("flash_off")
                 && capture_result_has_iso
-                && getFacing() == Facing.FACING_BACK
+                && getFacing() == Facing.FACING_BACK;
+    }
+
+    private boolean isDimScene() {
+        return canUseLongerExposure()
+                && net.sourceforge.opencamera.ultraraw.DarkSceneExposure.isDim(capture_result_iso, preview_median);
+    }
+
+    private volatile int capture_result_af_state = -1; // latest preview AF state
+    private long ultra_detail_focus_wait_ms; // how long the current photo waited for the lens
+
+    private static boolean isFocusScanning(int af_state) {
+        return af_state == CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN
+                || af_state == CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN;
+    }
+
+    private boolean canUseDarkSceneExposure() {
+        return canUseLongerExposure()
                 && net.sourceforge.opencamera.ultraraw.DarkSceneExposure.isDark(
                         capture_result_iso, capture_result_boost);
     }
 
-    /** Hand rotation must be known before the burst starts, so sample it while the preview is dark. */
+    /** Hand rotation must be known before the burst starts, so sample it while the preview is dark or dim. */
     private void updateDarkSceneGyroSampling() {
         synchronized (background_camera_lock) {
             if (camera == null || ultra_detail_native_batch != 0L) return; // burst owns the sampling
-            final boolean dark = canUseDarkSceneExposure();
+            final boolean dark = canUseLongerExposure()
+                    && net.sourceforge.opencamera.ultraraw.DarkSceneExposure.mayBeDim(capture_result_iso);
             if (dark && ultra_gyro_listener == null) startUltraDetailGyroSampling(true);
             else if (!dark && ultra_gyro_listener != null) stopUltraDetailGyroSampling();
         }
@@ -348,9 +375,9 @@ public class CameraController2 extends CameraController {
     /**
      * SENSOR_DELAY_FASTEST needs HIGH_SAMPLING_RATE_SENSORS from Android 12 on, which the app does not
      * hold, so there the normal burst runs without gyro data. Frame selection in lit scenes is tuned to
-     * that; only the dark scene uses the 200 Hz that needs no permission.
+     * that; only dark and dim scenes use the 200 Hz that needs no permission.
      */
-    private void startUltraDetailGyroSampling(boolean darkScene) {
+    private void startUltraDetailGyroSampling(boolean longerExposure) {
         stopUltraDetailGyroSampling();
         synchronized (ultra_gyro_lock) {
             ultra_gyro_write_idx = 0;
@@ -381,7 +408,7 @@ public class CameraController2 extends CameraController {
                 }
             };
             sm.registerListener(ultra_gyro_listener, gyro,
-                    darkScene ? 5000 : android.hardware.SensorManager.SENSOR_DELAY_FASTEST);
+                    longerExposure ? 5000 : android.hardware.SensorManager.SENSOR_DELAY_FASTEST);
         } catch (Throwable ignored) {
             ultra_gyro_listener = null;
         }
@@ -540,6 +567,8 @@ public class CameraController2 extends CameraController {
     private static final int STATE_WAITING_PRECAPTURE_DONE = 3;
     private static final int STATE_WAITING_FAKE_PRECAPTURE_START = 4;
     private static final int STATE_WAITING_FAKE_PRECAPTURE_DONE = 5;
+    private static final int STATE_WAITING_DIM_FOCUS = 6; // dim Ultra Detail photo, lens still searching
+    private static final long dim_focus_timeout_c = 1000;
     private int state = STATE_NORMAL;
     private long precapture_state_change_time_ms = -1; // time we changed state for precapture modes
     private static final long precapture_start_timeout_c = 2000;
@@ -2445,6 +2474,11 @@ public class CameraController2 extends CameraController {
                         computedMeta = net.sourceforge.opencamera.ultraraw.UltraRawMetadata.fromCamera2(
                                 rawImg.getWidth(), rawImg.getHeight(),
                                 characteristics, matchedRes, rotationDeg);
+                        if (matchedRes != null) computedMeta.focusInfo = matchedRes.get(CaptureResult.LENS_FOCUS_DISTANCE)
+                                + "/af" + matchedRes.get(CaptureResult.CONTROL_AF_STATE)
+                                + "/mode" + matchedRes.get(CaptureResult.CONTROL_AF_MODE)
+                                + "/lens" + matchedRes.get(CaptureResult.LENS_STATE)
+                                + "/" + java.util.Arrays.toString(matchedRes.get(CaptureResult.CONTROL_AF_REGIONS));
                     }
                 } finally {
                     rawImg.close();
@@ -2458,8 +2492,16 @@ public class CameraController2 extends CameraController {
                         ultra_detail_copy_total_ns += copyElapsedNs;
                         if (ultra_detail_ref_meta == null && computedMeta != null) {
                             computedMeta.darkScene = ultra_detail_dark_scene;
+                            computedMeta.longerExposure = ultra_detail_longer_exposure;
+                            computedMeta.dimScene = ultra_detail_dim_scene;
+                            computedMeta.focusWaitMs = ultra_detail_focus_wait_ms;
+                            computedMeta.previewMedian = preview_median;
                             ultra_detail_ref_meta = computedMeta;
                         }
+                        if (ultra_detail_ref_meta != null && matchedRes != null)
+                            ultra_detail_ref_meta.focusInfo += " " + matchedRes.get(CaptureResult.LENS_FOCUS_DISTANCE)
+                                    + "/af" + matchedRes.get(CaptureResult.CONTROL_AF_STATE)
+                                    + "/lens" + matchedRes.get(CaptureResult.LENS_STATE);
                         ultra_detail_frames_received++;
                         n_burst_raw = Math.max(0, n_burst_raw - 1);
                         n_burst = Math.max(0, n_burst - 1);
@@ -9436,6 +9478,8 @@ public class CameraController2 extends CameraController {
 
                 CaptureRequest.Builder stillBuilder;
                 ultra_detail_dark_scene = false;
+                ultra_detail_dim_scene = false;
+                ultra_detail_longer_exposure = false;
                 if (is_ultra_raw_burst) {
                     // Use TEMPLATE_ZERO_SHUTTER_LAG (fallback TEMPLATE_PREVIEW) so Qualcomm CamX
                     // streams all 12 RAW frames directly from the live sensor pipeline at full 30 fps
@@ -9541,18 +9585,31 @@ public class CameraController2 extends CameraController {
                         stillBuilder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
                         stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ultraBaseExpNs);
                         stillBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, ultraBaseIso);
-                        if (canUseDarkSceneExposure()) {
+                        final boolean dark = canUseDarkSceneExposure();
+                        final boolean dim = !dark && isDimScene();
+                        if (dark || dim) {
                             final float zoom = (zoom_ratios != null && current_zoom_value >= 0
                                     && current_zoom_value < zoom_ratios.size())
                                     ? zoom_ratios.get(current_zoom_value) / 100.0f : 1.0f;
                             final float rotation = queryUltraDetailGyroMotion(
                                     android.os.SystemClock.elapsedRealtimeNanos() - 200_000_000L, 200_000_000L);
-                            ultraBaseExpNs = net.sourceforge.opencamera.ultraraw.DarkSceneExposure.exposureNs(
-                                    ultraBaseExpNs, capture_result_boost, rotation, zoom);
-                            ultra_detail_dark_scene = true;
+                            if (dark) {
+                                ultraBaseExpNs = net.sourceforge.opencamera.ultraraw.DarkSceneExposure.exposureNs(
+                                        ultraBaseExpNs, capture_result_boost, rotation, zoom);
+                            } else {
+                                final long longerNs = net.sourceforge.opencamera.ultraraw.DarkSceneExposure.dimExposureNs(
+                                        ultraBaseExpNs, ultraBaseIso, rotation, zoom);
+                                ultra_detail_longer_exposure = longerNs >= ultraBaseExpNs * 3 / 2;
+                                ultraBaseIso = net.sourceforge.opencamera.ultraraw.DarkSceneExposure.isoFor(
+                                        ultraBaseIso, ultraBaseExpNs, longerNs);
+                                ultraBaseExpNs = longerNs;
+                                stillBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, ultraBaseIso);
+                            }
+                            ultra_detail_dark_scene = dark;
+                            ultra_detail_dim_scene = dim;
                             stillBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ultraBaseExpNs);
-                            Log.i(TAG, "ULTRA_RAW dark scene: boost=" + capture_result_boost + " rotation=" + rotation
-                                    + " exposureNs=" + ultraBaseExpNs);
+                            Log.i(TAG, "ULTRA_RAW " + (dark ? "dark" : "dim") + " scene: boost=" + capture_result_boost
+                                    + " rotation=" + rotation + " exposureNs=" + ultraBaseExpNs + " iso=" + ultraBaseIso);
                         }
                         ultraHasDualExposure = (ultraBaseExpNs >= Math.max(400_000L, ultraMinExpNs * 4L));
                     } else if (camera_settings.has_iso) {
@@ -9716,8 +9773,9 @@ public class CameraController2 extends CameraController {
                         Log.e(TAG, "Failed to allocate native UltraRaw batch");
                         throw new CameraAccessException(CameraAccessException.CAMERA_ERROR);
                     }
-                    if (!ultra_detail_dark_scene || ultra_gyro_listener == null) // else already sampling
-                        startUltraDetailGyroSampling(ultra_detail_dark_scene);
+                    final boolean longerExposure = ultra_detail_dark_scene || ultra_detail_dim_scene;
+                    if (!longerExposure || ultra_gyro_listener == null) // else already sampling
+                        startUltraDetailGyroSampling(longerExposure);
                 } else {
                     if (MyDebug.LOG)
                         Log.d(TAG, "user requested n_burst");
@@ -10224,6 +10282,16 @@ public class CameraController2 extends CameraController {
                         call_runPrecapture = true;
                     }
                 }
+            }
+
+            ultra_detail_focus_wait_ms = 0;
+            if (call_takePictureAfterPrecapture && isFocusScanning(capture_result_af_state)
+                    && (isDimScene() || canUseDarkSceneExposure())) {
+                // The autofocus callback gives up after a second, which is too short in dim light, and the
+                // first frames of the burst would be taken with the lens still moving.
+                call_takePictureAfterPrecapture = false;
+                state = STATE_WAITING_DIM_FOCUS;
+                precapture_state_change_time_ms = System.currentTimeMillis();
             }
 
             /*
@@ -10903,6 +10971,7 @@ public class CameraController2 extends CameraController {
             // confirmed that this can happen; Google Camera also ignores cases with null af
             // state
             Integer af_state = result.get(CaptureResult.CONTROL_AF_STATE);
+            if (af_state != null) capture_result_af_state = af_state;
             /*
              * if( MyDebug.LOG ) {
              * if( af_state == null )
@@ -11013,6 +11082,15 @@ public class CameraController2 extends CameraController {
 
             if (state == STATE_NORMAL) {
                 // do nothing
+            } else if (state == STATE_WAITING_DIM_FOCUS) {
+                final long waited = System.currentTimeMillis() - precapture_state_change_time_ms;
+                if ((af_state != null && !isFocusScanning(af_state)) || waited > dim_focus_timeout_c) {
+                    Log.i(TAG, "ULTRA_RAW waited " + waited + " ms for focus, af_state " + af_state);
+                    ultra_detail_focus_wait_ms = waited;
+                    state = STATE_NORMAL;
+                    precapture_state_change_time_ms = -1;
+                    takePictureAfterPrecapture();
+                }
             } else if (state == STATE_WAITING_AUTOFOCUS) {
                 if (af_state == null) {
                     // autofocus shouldn't really be requested if af not available, but still allow

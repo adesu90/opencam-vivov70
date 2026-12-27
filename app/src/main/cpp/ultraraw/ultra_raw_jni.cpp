@@ -230,6 +230,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     const bool naturalHdr = (static_cast<int>(colorProfile) & 0x100) != 0;
     const bool honorManualExposure = (static_cast<int>(colorProfile) & 0x200) != 0;
     cfg.darkScene = (static_cast<int>(colorProfile) & 0x400) != 0;
+    cfg.grainProofAlign = (static_cast<int>(colorProfile) & 0x800) != 0;
     cfg.colorProfile = static_cast<int>(colorProfile) & 0xFF;
     cfg.zoomSrScale = (zoomSrScale == 4) ? 4 : ((zoomSrScale == 2) ? 2 : 1);
     if (honorManualExposure) {
@@ -265,6 +266,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
         // washes out dark green foliage or night skies.
         // 2026-12-08: Vivid = Sony Standard rendered 100% identically here; its look is applied
         // afterwards by nativeApplyVividLook (calibrated from the user's vivo Gallery edits).
+        cfg.balanceMixedLight = cfg.colorProfile == ultraraw::COLOR_PROFILE_VIVID && !cfg.darkScene;
         cfg.colorProfile = ultraraw::COLOR_PROFILE_SONY_STANDARD;
     }
     // Stricter anti-shake, sharpness rejection & gentle atmospheric dehaze on Telephoto lens (13.85mm / ~75mm equiv)
@@ -420,7 +422,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
         ultraraw::alignFrameCoarseToFine(
                 batch->frames[refIdx], batch->frames[f],
                 meta.width, meta.height, meta.cfaPattern, meta.numThreads,
-                motionFields[f], frameEvScales[f], blackG, meta.whiteLevel);
+                motionFields[f], frameEvScales[f], blackG, meta.whiteLevel, cfg.grainProofAlign);
     }
     timings.alignMs = elapsedMs(tStage);
 
@@ -438,6 +440,24 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     timings.mergeMs = elapsedMs(tStage);
 
     // Release raw frames immediately after SR merge to minimize peak memory before optical & tone stages
+    if (ultraraw::g_debugCapture && !ultraraw::g_debugDir.empty()) {
+        // every frame and what the merge needs, so that it can be repeated and compared on a computer
+        if (FILE* f = std::fopen((ultraraw::g_debugDir + "/rear_frames.u16").c_str(), "wb")) {
+            for (const auto& raw : batch->frames) std::fwrite(raw.data(), sizeof(raw[0]), raw.size(), f);
+            std::fclose(f);
+        }
+        if (FILE* f = std::fopen((ultraraw::g_debugDir + "/rear_merge_input.txt").c_str(), "w")) {
+            std::fprintf(f, "frames=%zu\nnoiseS=", batch->frames.size());
+            for (float v : meta.noiseProfileS) std::fprintf(f, "%.9g ", v);
+            std::fprintf(f, "\nnoiseO=");
+            for (float v : meta.noiseProfileO) std::fprintf(f, "%.9g ", v);
+            std::fprintf(f, "\nev=");
+            for (float v : frameEvScales) std::fprintf(f, "%.6g ", v);
+            std::fprintf(f, "\nlsc=%d %d\n", meta.lscWidth, meta.lscHeight);
+            for (float v : meta.lscMap) std::fprintf(f, "%.6g ", v);
+            std::fclose(f);
+        }
+    }
     batch->frames.clear();
     batch->frames.shrink_to_fit();
 
@@ -476,6 +496,22 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     // 6. Mirrorless Color Science (Micro-Dehaze + 3-Scale 3D Pop + Wide AgX/Filmic + Film Profile)
     //    (Hybrid: Vulkan 1.1 GPU Compute on Adreno 722 with transparent CPU fallback)
     tStage = Clock::now();
+    const float mixedLight = cfg.balanceMixedLight ? ultraraw::balanceMixedLight(linearRgb, meta) : 0.0f;
+    if (ultraraw::g_debugCapture && !ultraraw::g_debugDir.empty()) {
+        if (FILE* f = std::fopen((ultraraw::g_debugDir + "/rear_burst.txt").c_str(), "w")) {
+            std::fprintf(f, "mixedLight=%.2f darkScene=%d ref=%d merged=%d dropped=%d\n", mixedLight, cfg.darkScene ? 1 : 0,
+                    refIdx, timings.mergedFrames, timings.rejectedBlurryFrames);
+            for (size_t i = 0; i < batch->exposureNs.size(); ++i)
+                std::fprintf(f, "frame %zu exp=%.4f iso=%d gyro=%.4f used=%d sharp=%.4g\n", i, batch->exposureNs[i] * 1e-9,
+                        i < batch->isos.size() ? static_cast<int>(batch->isos[i]) : 0,
+                        i < batch->gyroRadPerSec.size() ? batch->gyroRadPerSec[i] : -1.0f,
+                        i < frameAccepted.size() && frameAccepted[i] ? 1 : 0,
+                        i < sharpnessScores.size() ? static_cast<double>(sharpnessScores[i]) : 0.0);
+            std::fprintf(f, "raw %dx%d cfa=%d black=%.1f,%.1f,%.1f,%.1f white=%.0f\n", meta.width, meta.height, meta.cfaPattern,
+                    meta.blackLevel[0], meta.blackLevel[1], meta.blackLevel[2], meta.blackLevel[3], meta.whiteLevel);
+            std::fclose(f);
+        }
+    }
     std::vector<uint32_t> argbPixels;
     ultraraw::applyColorScienceAndToneMap(linearRgb, meta, cfg, argbPixels, &timings.toneUsedGpu);
     timings.toneMapMs = elapsedMs(tStage);
