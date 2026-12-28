@@ -3471,20 +3471,6 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                     + (System.currentTimeMillis() - debug_time));
         }
 
-        {
-            if (MyDebug.LOG) {
-                Log.d(TAG, "set up video stabilization");
-                Log.d(TAG, "is_video?: " + is_video);
-            }
-            if (this.supports_video_stabilization) {
-                boolean using_video_stabilization = is_video && applicationInterface.getVideoStabilizationPref();
-                if (MyDebug.LOG)
-                    Log.d(TAG, "using_video_stabilization?: " + using_video_stabilization);
-                camera_controller.setVideoStabilization(using_video_stabilization);
-            }
-            if (MyDebug.LOG)
-                Log.d(TAG, "supports_video_stabilization?: " + supports_video_stabilization);
-        }
         if (MyDebug.LOG) {
             Log.d(TAG, "setupCameraParameters: time after video stabilization: "
                     + (System.currentTimeMillis() - debug_time));
@@ -4018,6 +4004,29 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             }
             if (MyDebug.LOG)
                 Log.d(TAG, "video_high_speed?: " + video_high_speed);
+        }
+
+        // must be done after the video size and high speed mode are determined, as stabilization may
+        // only be available for some video modes
+        {
+            if (MyDebug.LOG) {
+                Log.d(TAG, "set up video stabilization");
+                Log.d(TAG, "is_video?: " + is_video);
+            }
+            if (this.supports_video_stabilization) {
+                boolean using_video_stabilization = is_video && applicationInterface.getVideoStabilizationPref();
+                if (using_video_stabilization) {
+                    VideoProfile profile = getVideoProfile();
+                    using_video_stabilization = camera_controller.supportsVideoStabilizationFor(
+                            profile.videoFrameWidth, profile.videoFrameHeight,
+                            (int) (profile.videoCaptureRate + 0.5));
+                }
+                if (MyDebug.LOG)
+                    Log.d(TAG, "using_video_stabilization?: " + using_video_stabilization);
+                camera_controller.setVideoStabilization(using_video_stabilization);
+            }
+            if (MyDebug.LOG)
+                Log.d(TAG, "supports_video_stabilization?: " + supports_video_stabilization);
         }
 
         if (is_video && video_high_speed && supports_iso_range && is_manual_iso) {

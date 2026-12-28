@@ -856,6 +856,7 @@
     <string name="popup_ios_dynamic_range">Dynamic Range</string>
     <string name="popup_ios_video_format">Format</string>
     <string name="popup_ios_audio_source">Audio Source</string>
+    <string name="video_stabilization_unavailable">Stabilization not available at this resolution or frame rate</string>
     <string name="popup_ios_stabilization">Stabilization</string>
     <string name="popup_ios_stabilization_summary">Digital (EIS) with OIS</string>
     <string name="popup_ios_dng_summary">Save a DNG alongside the JPG</string>

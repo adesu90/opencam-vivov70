@@ -185,4 +185,21 @@ public class VivoDeviceProfileTest {
         assertFalse(ProMediaCodecVideoRecorder.shouldUseFor(
                 36, true, false, false, MediaRecorder.OutputFormat.THREE_GPP, hevc, 60, "off"));
     }
+
+    @Test
+    public void eisTableOnlyMatchesListedVideoModes() {
+        // entries as reported by the V70 main camera
+        int[] table = {
+                12, 1920, 1080, 1, 1, 30, 3, 1, -1, 0, 0, 0, 3, 0, 0, 8, 0, 0, 0,
+                12, 3840, 2160, 1, 1, 30, 3, 0, -1, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0,
+                12, 3840, 2160, 1, 1, 60, 3, 0, -1, 0, 0, 0, 0, 0, 0, 8, 1, 0, 0};
+        assertTrue(VivoDeviceProfile.eisConfigsSupport(table, 3840, 2160, 60));
+        assertTrue(VivoDeviceProfile.eisConfigsSupport(table, 3840, 2160, 24));
+        assertTrue(VivoDeviceProfile.eisConfigsSupport(table, 1920, 1080, 30));
+        assertFalse(VivoDeviceProfile.eisConfigsSupport(table, 1920, 1080, 60));
+        assertFalse(VivoDeviceProfile.eisConfigsSupport(table, 2560, 1440, 30));
+        assertFalse(VivoDeviceProfile.eisConfigsSupport(table, 3840, 2160, 120));
+        assertFalse(VivoDeviceProfile.eisConfigsSupport(null, 3840, 2160, 30));
+        assertFalse(VivoDeviceProfile.eisConfigsSupport(new int[]{12, 3840, 2160}, 3840, 2160, 30));
+    }
 }

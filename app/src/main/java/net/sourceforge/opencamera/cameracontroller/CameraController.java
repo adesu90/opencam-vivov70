@@ -748,6 +748,14 @@ public abstract class CameraController {
      */
     public abstract void setVideoStabilization(boolean enabled);
 
+    /**
+     * Whether digital video stabilization can be used for this video mode. Only meaningful if
+     * CameraFeatures.is_video_stabilization_supported is true.
+     */
+    public boolean supportsVideoStabilizationFor(int width, int height, int fps) {
+        return true;
+    }
+
     public abstract boolean getVideoStabilization();
 
     public enum TonemapProfile {

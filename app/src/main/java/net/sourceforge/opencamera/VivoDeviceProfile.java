@@ -38,6 +38,26 @@ public final class VivoDeviceProfile {
         return m.contains("vivo") || m.contains("iqoo");
     }
 
+    /** Number of ints per entry in the com.vivo.EisConfigs table. */
+    private static final int EIS_CONFIG_STRIDE = 19;
+
+    /**
+     * Whether vivo's private EIS table (com.vivo.EisConfigs) lists a video mode. Each entry is
+     * EIS_CONFIG_STRIDE ints: [id, width, height, ?, ?, fps, ...].
+     */
+    public static boolean eisConfigsSupport(int[] eisConfigs, int width, int height, int fps) {
+        if (eisConfigs == null || eisConfigs.length % EIS_CONFIG_STRIDE != 0) {
+            return false;
+        }
+        int tableFps = fps <= 30 ? 30 : fps; // the table has no separate entries for 24/25fps
+        for (int i = 0; i < eisConfigs.length; i += EIS_CONFIG_STRIDE) {
+            if (eisConfigs[i + 1] == width && eisConfigs[i + 2] == height && eisConfigs[i + 5] == tableFps) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static boolean isVivoV70() {
         return isVivoV70(Build.MANUFACTURER, Build.MODEL, Build.DEVICE);
     }

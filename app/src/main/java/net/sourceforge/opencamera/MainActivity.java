@@ -362,6 +362,22 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                 .apply();
     }
 
+    /**
+     * One-time: the stabilization preference was stored as on while it had no effect on the V70. Now
+     * that it switches vivo's EIS on, start from off so existing recordings don't change.
+     */
+    private void resetV70VideoStabilizationOnce() {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
+        final String migration_key = "omt_v70_eis_opt_in_v1";
+        if (!VivoDeviceProfile.isVivoV70() || prefs.getBoolean(migration_key, false)) {
+            return;
+        }
+        prefs.edit()
+                .putBoolean(PreferenceKeys.VideoStabilizationPreferenceKey, false)
+                .putBoolean(migration_key, true)
+                .apply();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {        long debug_time = 0;
         net.sourceforge.opencamera.ultraraw.NpuBenchmark.runIfFlagged(getApplicationContext());
@@ -385,6 +401,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         PreferenceManager.setDefaultValues(this, R.xml.preferences_sub_video, false); // initialise video preferences
                                                                                       // (including OMT)
         applyVivoStockVideoDefaultsOnce();
+        resetV70VideoStabilizationOnce();
         applyZeissProfileDefaultOnce();
         normalizeVideoDynamicRangeOnce();
         if (MyDebug.LOG)
@@ -8623,6 +8640,12 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                         }
                     }
                 }
+            }
+
+            if (preview.supportsVideoStabilization() && applicationInterface.getVideoStabilizationPref()
+                    && !preview.getVideoStabilization()) {
+                toast_string += "\n" + getResources().getString(R.string.video_stabilization_unavailable);
+                simple = false;
             }
 
             boolean record_audio = applicationInterface.getRecordAudioPref();

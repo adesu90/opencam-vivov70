@@ -2,6 +2,7 @@ package net.sourceforge.opencamera.cameracontroller;
 
 import net.sourceforge.opencamera.HDRProcessor;
 import net.sourceforge.opencamera.MyDebug;
+import net.sourceforge.opencamera.VivoDeviceProfile;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -114,6 +115,8 @@ public class CameraController2 extends CameraController {
     private boolean supports_face_detect_mode_full;
     private boolean supports_optical_stabilization;
     private boolean supports_preview_video_stabilization;
+    // vivo's private EIS table; non-null only if EIS must be enabled via vivo's vendor tags
+    private int[] vivo_eis_configs;
     private boolean supports_photo_video_recording;
     private boolean supports_white_balance_temperature;
     private String initial_focus_mode; // if non-null, focus mode to use if not set by Preview (rather than relying on
@@ -1467,6 +1470,9 @@ public class CameraController2 extends CameraController {
                 // when transitioning from preview to a video recording capture session.
                 setIntVendorRequestKey(builder, VIVO_EIS_CONFIG_ENABLE_KEY, 0);
                 setIntVendorRequestKey(builder, QCAMERA3_SESSION_EIS_MODE_KEY, 0);
+            }
+            if (vivo_eis_configs != null) {
+                setVivoEis(builder, video_stabilization);
             }
             if (supports_optical_stabilization) {
                 if (video_stabilization) {
@@ -4332,6 +4338,12 @@ public class CameraController2 extends CameraController {
                 }
             }
         }
+        vivo_eis_configs = null;
+        if (!camera_features.is_video_stabilization_supported && VivoDeviceProfile.isVivoV70()) {
+            // The V70 HAL has EIS but only advertises it through a private table.
+            vivo_eis_configs = readVivoEisConfigs();
+            camera_features.is_video_stabilization_supported = vivo_eis_configs != null;
+        }
         if (MyDebug.LOG) {
             Log.d(TAG, "is_video_stabilization_supported: " + camera_features.is_video_stabilization_supported);
             Log.d(TAG, "supports_preview_video_stabilization: " + supports_preview_video_stabilization);
@@ -4525,8 +4537,61 @@ public class CameraController2 extends CameraController {
             "vivo.control.eis.config.enable";
     private static final String QCAMERA3_SESSION_EIS_MODE_KEY =
             "org.codeaurora.qcamera3.sessionParameters.EISMode";
+    private static final String VIVO_EIS_CONFIGS_KEY = "com.vivo.EisConfigs";
+    private static final String VIVO_CURRENT_MODE_EX_KEY = "vivo.control.currentModeEx";
+    private static final long VIVO_MODE_EX_VIDEO_EIS = 0x4000L;
     private int cached_60fps_sensor_mode = -1;
     private boolean checked_60fps_sensor_mode = false;
+
+    private int[] readVivoEisConfigs() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return null;
+        }
+        try {
+            int[] configs = characteristics.get(
+                    new CameraCharacteristics.Key<>(VIVO_EIS_CONFIGS_KEY, int[].class));
+            return configs != null && configs.length > 0 ? configs : null;
+        } catch (Exception e) {
+            if (MyDebug.LOG)
+                Log.d(TAG, "no vivo EIS table: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Turns vivo's EIS on or off the way the stock camera app does: the standard stabilization mode
+     * and OIS (both set by the caller), plus the video EIS bit in currentModeEx.
+     */
+    private static void setVivoEis(CaptureRequest.Builder builder, boolean enabled) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return;
+        }
+        try {
+            if (enabled) {
+                // Unset the "force EIS off" values, which may be left on a reused builder. The stock
+                // app doesn't set these, so the HAL is left to choose them.
+                builder.set(new CaptureRequest.Key<>(VIVO_EIS_CONFIG_ENABLE_KEY, Integer.class), null);
+                builder.set(new CaptureRequest.Key<>(QCAMERA3_SESSION_EIS_MODE_KEY, Integer.class), null);
+            }
+            CaptureRequest.Key<Long> key = new CaptureRequest.Key<>(VIVO_CURRENT_MODE_EX_KEY, Long.class);
+            Long current = builder.get(key);
+            long mode = current != null ? current : 0L;
+            long new_mode = enabled ? mode | VIVO_MODE_EX_VIDEO_EIS : mode & ~VIVO_MODE_EX_VIDEO_EIS;
+            if (new_mode != mode) {
+                builder.set(key, new_mode);
+            }
+            if (MyDebug.LOG)
+                Log.d(TAG, "vivo EIS " + enabled + ", currentModeEx = " + new_mode);
+        } catch (Exception e) {
+            MyDebug.logStackTrace(TAG, "failed to set vivo EIS", e);
+        }
+    }
+
+    @Override
+    public boolean supportsVideoStabilizationFor(int width, int height, int fps) {
+        return vivo_eis_configs == null
+                || VivoDeviceProfile.eisConfigsSupport(vivo_eis_configs, width, height, fps);
+    }
 
     private static void setIntVendorRequestKey(CaptureRequest.Builder builder, String keyName, int value) {
         if (builder == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -7962,12 +8027,14 @@ public class CameraController2 extends CameraController {
                     Log.d(TAG, "create capture session");
                 try {
                     final boolean high_normal_fps = isTargetingHighNormalFps();
+                    // vivo's EIS tags are session keys, so must be known when the session is configured
+                    final boolean vivo_eis = vivo_eis_configs != null && camera_settings.video_stabilization;
                     final boolean want_10bit = isWant10BitVideo();
                     ColorSpace.Named wanted_color_space = null;
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                         wanted_color_space = getWantedColorSpace();
                     }
-                    if ((cameraIdSPhysical != null || want_jpeg_r || high_normal_fps || want_10bit
+                    if ((cameraIdSPhysical != null || want_jpeg_r || high_normal_fps || vivo_eis || want_10bit
                             || wanted_color_space != null)
                             && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         List<OutputConfiguration> outputs = createOutputConfigurationList(surfaces, preview_surface);
@@ -7983,7 +8050,7 @@ public class CameraController2 extends CameraController {
                             if (MyDebug.LOG)
                                 Log.d(TAG, "session color space: " + wanted_color_space);
                         }
-                        if (high_normal_fps) {
+                        if (high_normal_fps || vivo_eis) {
                             // Qualcomm CamX requires CONTROL_AE_TARGET_FPS_RANGE (0x10005, listed in
                             // availableSessionKeys) in SessionConfiguration.setSessionParameters() to
                             // select the 60fps StreamBasedFPS sensor mode at session configuration time.
@@ -7995,10 +8062,10 @@ public class CameraController2 extends CameraController {
                                 camera_settings.setupBuilder(sessionParamsBuilder, false);
                                 sessionConfiguration.setSessionParameters(sessionParamsBuilder.build());
                                 if (MyDebug.LOG)
-                                    Log.d(TAG, "setSessionParameters for high normal fps: "
-                                            + camera_settings.ae_target_fps_range);
+                                    Log.d(TAG, "setSessionParameters for fps range: "
+                                            + camera_settings.ae_target_fps_range + " vivo_eis: " + vivo_eis);
                             } catch (Exception e) {
-                                MyDebug.logStackTrace(TAG, "failed to setSessionParameters for 60fps", e);
+                                MyDebug.logStackTrace(TAG, "failed to setSessionParameters", e);
                             }
                         }
                         launchCameraSession(wait_until_started, new CreateCaptureSessionFunction() {
