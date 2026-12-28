@@ -1,4 +1,5 @@
 #include "ultra_raw_types.h"
+#include "ultra_raw_denoise.h"
 
 #include <cassert>
 #include <cmath>
@@ -69,8 +70,9 @@ static void testTileAlignmentAccuracyAndEvNormalized() {
     }
 
     MotionField mfBase, mfDark;
-    alignFrameCoarseToFine(refRaw, altRaw, W, H, CFA_RGGB, 2, mfBase, 1.0f, 64.0f, 1023.0f);
-    alignFrameCoarseToFine(refRaw, altDarkRaw, W, H, CFA_RGGB, 2, mfDark, 4.0f, 64.0f, 1023.0f);
+    const AlignPlanes refPlanes = buildAlignPlanes(refRaw, W, H, CFA_RGGB, 2, 1.0f, 64.0f, 1023.0f);
+    alignFrameCoarseToFine(refPlanes, altRaw, W, H, CFA_RGGB, 2, mfBase, 1.0f, 64.0f, 1023.0f);
+    alignFrameCoarseToFine(refPlanes, altDarkRaw, W, H, CFA_RGGB, 2, mfDark, 4.0f, 64.0f, 1023.0f);
 
     auto measureErr = [&](const MotionField& mf, double& errX, double& errY) {
         double sx = 0.0, sy = 0.0;
@@ -429,6 +431,110 @@ static void testZeroHaloOvershootOnSharpEdge() {
             minVal, maxVal, leftEdge, rightEdge);
 }
 
+constexpr int DW = 64, DH = 48;
+
+static uint32_t grey(int v) { return 0xFF000000u | v << 16 | v << 8 | v; }
+
+static std::vector<float> half(const std::vector<uint32_t>& px) { return shrinkImage(px.data(), DW, DH, DW / 2, DH / 2, 2); }
+
+static void denoise(std::vector<uint32_t>& px, const std::vector<float>& low, std::vector<float> clean, const DenoiseTuning& tuning, bool keepColour = false) {
+    applyDenoised(px.data(), DW, DH, DW / 2, DH / 2, low, clean, tuning, keepColour, 2);
+}
+
+static double greyDeviation(const std::vector<uint32_t>& px) {
+    double s = 0;
+    for (const uint32_t p : px) s += std::pow(static_cast<int>(p & 0xFF) - 100, 2);
+    return std::sqrt(s / px.size());
+}
+
+static void testDenoiseKeepsFlatImagesAndEdges() {
+    std::vector<uint32_t> px(DW * DH, 0xFF406080u);
+    const std::vector<uint32_t> before = px;
+    denoise(px, half(px), half(px), kDenoiseNormal);
+    assert(px == before);
+    for (int i = 0; i < DW * DH; ++i) px[i] = grey(i % DW < 33 ? 60 : 180);
+    denoise(px, half(px), half(px), kDenoiseNormal);
+    const int step = static_cast<int>(px[20 * DW + 33] & 0xFF) - static_cast<int>(px[20 * DW + 32] & 0xFF);
+    assert(step > 105);
+    std::printf("[PASS] testDenoiseKeepsFlatImagesAndEdges (step %d of 120)\n", step);
+}
+
+static void testDenoiseReducesGrainWithoutErasingIt() {
+    std::mt19937 rng(1);
+    std::normal_distribution<double> noise(0.0, 8.0);
+    std::vector<uint32_t> px(DW * DH);
+    for (auto& p : px) p = grey(100 + static_cast<int>(std::lround(noise(rng))));
+    const double before = greyDeviation(px);
+    denoise(px, half(px), std::vector<float>(3 * DW * DH / 4, 100.0f), kDenoiseNormal);
+    const double ratio = greyDeviation(px) / before;
+    assert(ratio > 0.3 && ratio < 0.6);
+    // dark scenes: more of the 1 px grain goes
+    std::vector<uint32_t> lit(DW * DH);
+    for (int i = 0; i < DW * DH; ++i) lit[i] = grey((i % DW + i / DW) % 2 == 0 ? 90 : 110);
+    std::vector<uint32_t> dark = lit;
+    const std::vector<float> low = half(lit);
+    denoise(lit, low, low, kDenoiseNormal);
+    denoise(dark, low, low, kDenoiseDark);
+    assert(std::abs(static_cast<int>(lit[32 * DW + 32] & 0xFF) - 95) <= 1);
+    assert(std::abs(static_cast<int>(dark[32 * DW + 32] & 0xFF) - 98) <= 1);
+    std::printf("[PASS] testDenoiseReducesGrainWithoutErasingIt (ratio %.2f)\n", ratio);
+}
+
+/** Contrast left of a faint 4 px stripe pattern that the network halved. */
+static int faintLineContrast(const DenoiseTuning& tuning) {
+    std::vector<uint32_t> px(DW * DH), soft(DW * DH);
+    for (int i = 0; i < DW * DH; ++i) {
+        const bool dark = i % DW / 4 % 2 == 0;
+        px[i] = grey(dark ? 110 : 140);
+        soft[i] = grey(dark ? 117 : 133);
+    }
+    denoise(px, half(px), half(soft), tuning);
+    return static_cast<int>(px[20 * DW + 30] & 0xFF) - static_cast<int>(px[20 * DW + 26] & 0xFF);
+}
+
+static void testLongerExposureKeepsFaintLetteringBetter() {
+    const int longer = faintLineContrast(kDenoiseLongerExposure), normal = faintLineContrast(kDenoiseNormal);
+    assert(longer > normal + 2);
+    std::printf("[PASS] testLongerExposureKeepsFaintLetteringBetter (%d > %d)\n", longer, normal);
+}
+
+/** A teal band that the network tinted yellow as a whole must get its colour back; colour grain is still removed. */
+static void testColourOfASurfaceDoesNotBleed() {
+    std::vector<uint32_t> px(DW * DH, 0xFF105A3Au), tinted(DW * DH, 0xFF305416u); // about the same brightness
+    std::vector<uint32_t> old = px;
+    const std::vector<float> low = half(px);
+    denoise(px, low, half(tinted), kDenoiseLongerExposure, true);
+    denoise(old, low, half(tinted), kDenoiseLongerExposure, false);
+    const int i = 20 * DW + 30, kept = px[i] & 0xFF, bled = old[i] & 0xFF;
+    assert(std::abs(kept - 0x3A) <= 6);
+    assert(bled < 0x3A - 20);
+    std::mt19937 rng(1);
+    std::normal_distribution<double> noise(0.0, 8.0);
+    for (auto& p : px) p = 0xFF000000u | (100 + std::lround(noise(rng))) << 16 | 100 << 8 | (100 + std::lround(noise(rng)));
+    for (const float v : colourBleed(half(px), std::vector<float>(3 * DW * DH / 4, 100.0f), DW / 2, DH / 2, 2)) assert(std::fabs(v) < 0.01f);
+    std::printf("[PASS] testColourOfASurfaceDoesNotBleed (blue 58 -> %d, without the limit %d)\n", kept, bled);
+}
+
+/** An uneven scale keeps flat areas and the mean brightness. */
+static void testUnevenShrinkKeepsBrightness() {
+    const int w = 15, h = 11;
+    std::vector<uint32_t> px(DW * DH);
+    double mean = 0, small = 0;
+    for (int i = 0; i < DW * DH; ++i) {
+        px[i] = grey(i % DW * 3);
+        mean += i % DW * 3.0 / (DW * DH);
+    }
+    const std::vector<float> low = shrinkImage(px.data(), DW, DH, w, h, 2);
+    for (int i = 0; i < w * h; ++i) small += low[w * h + i] / (w * h);
+    assert(std::fabs(mean - small) < 0.05);
+    std::fill(px.begin(), px.end(), grey(100));
+    const std::vector<float> flat = shrinkImage(px.data(), DW, DH, w, h, 2);
+    std::vector<float> clean = flat;
+    applyDenoised(px.data(), DW, DH, w, h, flat, clean, kDenoiseNormal, false, 2);
+    for (const uint32_t p : px) assert(std::abs(static_cast<int>(p & 0xFF) - 100) <= 1);
+    std::printf("[PASS] testUnevenShrinkKeepsBrightness (%.2f vs %.2f)\n", mean, small);
+}
+
 int main() {
     testReferenceSelectionPicksSharpest();
     testTileAlignmentAccuracyAndEvNormalized();
@@ -437,6 +543,11 @@ int main() {
     testDualExposureHighlightRecovery();
     testLateralChromaticAberrationCorrection();
     testZeroHaloOvershootOnSharpEdge();
-    std::printf("ALL 7 ULTRA RAW V3 MIRRORLESS NATIVE UNIT TESTS PASSED!\n");
+    testDenoiseKeepsFlatImagesAndEdges();
+    testDenoiseReducesGrainWithoutErasingIt();
+    testLongerExposureKeepsFaintLetteringBetter();
+    testColourOfASurfaceDoesNotBleed();
+    testUnevenShrinkKeepsBrightness();
+    std::printf("ALL 12 ULTRA RAW V3 MIRRORLESS NATIVE UNIT TESTS PASSED!\n");
     return 0;
 }

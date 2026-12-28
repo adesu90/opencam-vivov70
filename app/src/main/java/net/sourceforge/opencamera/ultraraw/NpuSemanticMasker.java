@@ -132,6 +132,13 @@ public final class NpuSemanticMasker {
         }
     }
 
+    /** Loads the model ahead of the first photo. */
+    static void prewarm(Context context) {
+        synchronized (LOCK) {
+            ensureInitialized(context);
+        }
+    }
+
     /**
      * Runs 256x256 semantic segmentation on the Hexagon NPU to extract soft subject & skin masks.
      * Returns null safely if the model/runtime is unavailable.
@@ -140,35 +147,51 @@ public final class NpuSemanticMasker {
         if (context == null || sourceBitmap == null || sourceBitmap.isRecycled()) {
             return null;
         }
+        final Bitmap scaled = Bitmap.createScaledBitmap(sourceBitmap, MASK_SIZE, MASK_SIZE, true);
+        final int[] pixels = new int[MASK_SIZE * MASK_SIZE];
+        scaled.getPixels(pixels, 0, MASK_SIZE, 0, 0, MASK_SIZE, MASK_SIZE);
+        if (scaled != sourceBitmap) scaled.recycle();
+        final float[] input = new float[pixels.length * 3];
+        for (int i = 0; i < pixels.length; i++) {
+            final int p = pixels[i];
+            input[3 * i] = ((p >> 16) & 0xFF) * (1.0f / 255.0f);
+            input[3 * i + 1] = ((p >> 8) & 0xFF) * (1.0f / 255.0f);
+            input[3 * i + 2] = (p & 0xFF) * (1.0f / 255.0f);
+        }
+        return analyze(context, input);
+    }
+
+    /** Model input for a full-size photo, averaged so that its grain does not matter; null when that is not possible. */
+    public static float[] averagedInput(Bitmap photo) {
+        final float[] planar = UltraRawProcessor.shrink(photo, MASK_SIZE, MASK_SIZE);
+        if (planar == null) return null;
+        final int n = MASK_SIZE * MASK_SIZE;
+        final float[] input = new float[3 * n];
+        for (int i = 0; i < n; i++) for (int c = 0; c < 3; c++) input[3 * i + c] = planar[c * n + i] / 255f;
+        return input;
+    }
+
+    /** The same for a prepared input: [256, 256, 3] in 0..1. */
+    public static SemanticMasks analyze(Context context, float[] input) {
+        if (input == null) return null;
         synchronized (LOCK) {
             if (!ensureInitialized(context)) {
                 return null;
             }
-            Bitmap scaled = null;
             try {
                 final long t0 = System.nanoTime();
-                scaled = Bitmap.createScaledBitmap(sourceBitmap, MASK_SIZE, MASK_SIZE, true);
                 final int pixelCount = MASK_SIZE * MASK_SIZE;
-                int[] pixels = new int[pixelCount];
-                scaled.getPixels(pixels, 0, MASK_SIZE, 0, 0, MASK_SIZE, MASK_SIZE);
-
-                // Input tensor: [1, 256, 256, 3] float32 normalized to [0.0, 1.0]
-                ByteBuffer inputBuf = ByteBuffer.allocateDirect(pixelCount * 3 * 4);
-                inputBuf.order(ByteOrder.nativeOrder());
-                for (int i = 0; i < pixelCount; i++) {
-                    int p = pixels[i];
-                    inputBuf.putFloat(((p >> 16) & 0xFF) * (1.0f / 255.0f));
-                    inputBuf.putFloat(((p >> 8) & 0xFF) * (1.0f / 255.0f));
-                    inputBuf.putFloat((p & 0xFF) * (1.0f / 255.0f));
-                }
-                inputBuf.rewind();
+                // Bulk copies: single putFloat()/getFloat() calls are slow
+                ByteBuffer inputBuf = ByteBuffer.allocateDirect(input.length * 4).order(ByteOrder.nativeOrder());
+                inputBuf.asFloatBuffer().put(input);
 
                 // Output tensor: [1, 256, 256, 6] float32 class probabilities
-                ByteBuffer outputBuf = ByteBuffer.allocateDirect(pixelCount * NUM_CLASSES * 4);
-                outputBuf.order(ByteOrder.nativeOrder());
+                ByteBuffer outputBuf = ByteBuffer.allocateDirect(pixelCount * NUM_CLASSES * 4).order(ByteOrder.nativeOrder());
 
                 interpreter.run(inputBuf, outputBuf);
+                final float[] output = new float[pixelCount * NUM_CLASSES];
                 outputBuf.rewind();
+                outputBuf.asFloatBuffer().get(output);
 
                 byte[] subjectMask = new byte[pixelCount];
                 byte[] skinMask = new byte[pixelCount];
@@ -178,12 +201,12 @@ public final class NpuSemanticMasker {
                 double skinSum = 0.0;
 
                 for (int i = 0; i < pixelCount; i++) {
-                    float bg = outputBuf.getFloat();
-                    float hair = outputBuf.getFloat();
-                    float bodySkin = outputBuf.getFloat();
-                    float faceSkin = outputBuf.getFloat();
-                    float clothes = outputBuf.getFloat();
-                    float others = outputBuf.getFloat();
+                    float bg = output[NUM_CLASSES * i];
+                    float hair = output[NUM_CLASSES * i + 1];
+                    float bodySkin = output[NUM_CLASSES * i + 2];
+                    float faceSkin = output[NUM_CLASSES * i + 3];
+                    float clothes = output[NUM_CLASSES * i + 4];
+                    float others = output[NUM_CLASSES * i + 5];
 
                     // Softmax-normalized foreground & skin confidences
                     float total = bg + hair + bodySkin + faceSkin + clothes + others;
@@ -232,10 +255,6 @@ public final class NpuSemanticMasker {
             } catch (Throwable e) {
                 Log.w(TAG, "NPU semantic inference failed: " + e.getMessage());
                 return null;
-            } finally {
-                if (scaled != null && scaled != sourceBitmap && !scaled.isRecycled()) {
-                    scaled.recycle();
-                }
             }
         }
     }

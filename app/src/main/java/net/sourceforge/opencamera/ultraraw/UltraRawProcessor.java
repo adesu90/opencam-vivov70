@@ -104,6 +104,7 @@ public final class UltraRawProcessor {
             String dateTimeOriginal,
             double[] outTimingsMs) {
         if (handle == 0L || meta == null || !nativeLoaded) return null;
+        float[] daylight = new float[1];
         int[] argb = nativeProcessBatch(
                 handle,
                 meta.blackLevel,
@@ -127,7 +128,9 @@ public final class UltraRawProcessor {
                 dateTimeOriginal,
                 meta.focalLength,
                 meta.aperture,
+                daylight,
                 outTimingsMs);
+        meta.daylight = daylight[0];
         if (argb == null || argb.length != meta.width * meta.height) {
             Log.e(TAG, "nativeProcessBatch returned null or mismatched pixel count");
             return null;
@@ -301,18 +304,28 @@ public final class UltraRawProcessor {
      * local contrast (sigma ~4), luma only, clamped against halos. Makes lashes, brows, pores and
      * stubble crisp without bringing back noise on flat skin.
      */
-    /** Vivid look: vivo Gallery colour and local tone on the Sony rendering, applied to the final image. */
-    public static boolean applyVividLook(Bitmap bitmap, int iso, boolean darkScene) {
+    /**
+     * Vivid look: vivo Gallery colour and local tone on the Sony rendering, applied to the final image.
+     * masks (may be null) tells where human skin is, which gets its own colour.
+     */
+    public static boolean applyVividLook(Bitmap bitmap, int iso, boolean darkScene, float daylight,
+                                         NpuSemanticMasker.SemanticMasks masks) {
         if (!nativeLoaded || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()) {
             return false;
         }
-        int w = bitmap.getWidth();
-        int h = bitmap.getHeight();
-        int[] pixels = new int[w * h];
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
-        nativeApplyVividLook(pixels, w, h, iso, darkScene);
-        bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
-        return true;
+        return nativeApplyVividLook(bitmap, iso, darkScene, daylight,
+                masks != null ? masks.skinMask : null, masks != null ? masks.width : 0, masks != null ? masks.height : 0);
+    }
+
+    /** Area average of a photo as planar RGB (0..255), w x h; null when that is not possible. */
+    static float[] shrink(Bitmap bitmap, int w, int h) {
+        return nativeLoaded && bitmap != null && !bitmap.isRecycled() ? nativeShrink(bitmap, w, h) : null;
+    }
+
+    /** Puts the network's output for shrink(bitmap, w, h) back into the photo. */
+    static boolean applyDenoised(Bitmap bitmap, float[] low, float[] clean, int w, int h,
+                                 boolean darkScene, boolean longerExposure, boolean keepColour) {
+        return nativeLoaded && nativeApplyDenoised(bitmap, low, clean, w, h, darkScene, longerExposure, keepColour);
     }
 
     public static boolean sharpenFrontStructure(Bitmap bitmap) {
@@ -417,6 +430,7 @@ public final class UltraRawProcessor {
             String dateTimeOriginal,
             float focalLengthMm,
             float fNumber,
+            float[] outDaylight,
             double[] outTimingsMs);
     private static native int[] nativeCropUpscaleLanczos3(
             int[] srcArgb, int srcW, int srcH,
@@ -444,7 +458,11 @@ public final class UltraRawProcessor {
             byte[] depthMap, int depthW, int depthH,
             byte[] subjectMask, byte[] hairMask, int maskW, int maskH,
             float bokehStrength);
-    private static native void nativeApplyVividLook(int[] argbPixels, int width, int height, int iso, boolean darkScene);
+    private static native boolean nativeApplyVividLook(Bitmap bitmap, int iso, boolean darkScene, float daylight,
+                                                       byte[] skinMask, int skinWidth, int skinHeight);
+    private static native float[] nativeShrink(Bitmap bitmap, int w, int h);
+    private static native boolean nativeApplyDenoised(Bitmap bitmap, float[] low, float[] clean, int w, int h,
+                                                      boolean darkScene, boolean longerExposure, boolean keepColour);
     private static native void nativeSharpenFrontStructure(
             int[] argbPixels, int width, int height, float fineAmount, float coring, float clarity);
     private static native void nativeDenoiseFrontBurst(

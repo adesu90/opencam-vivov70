@@ -1,4 +1,5 @@
 #include "ultra_raw_types.h"
+#include "ultra_raw_daylight.h"
 #include "ultra_raw_vulkan.h"
 
 #include <cmath>
@@ -868,31 +869,30 @@ static inline uint32_t dbgPackSrgb(float r, float g, float b) {
 }
 
 // Separable square min (isMax=false) or max filter of radius r on a w x h float image.
-static void minMaxFilter(std::vector<float>& img, int w, int h, int r, bool isMax, int numThreads) {
+void minMaxFilter(std::vector<float>& img, int w, int h, int r, bool isMax, int numThreads) {
     std::vector<float> tmp(img.size());
+    // Whole rows at a time, so that the compiler can use SIMD
+    auto merge = [isMax](float* into, const float* from, int n) {
+        if (isMax) for (int x = 0; x < n; ++x) into[x] = std::max(into[x], from[x]);
+        else for (int x = 0; x < n; ++x) into[x] = std::min(into[x], from[x]);
+    };
     parallelFor(0, h, numThreads, [&](int yBegin, int yEnd) {
         for (int y = yBegin; y < yEnd; ++y) {
-            const size_t row = static_cast<size_t>(y) * w;
-            for (int x = 0; x < w; ++x) {
-                float v = img[row + x];
-                for (int k = std::max(0, x - r); k <= std::min(w - 1, x + r); ++k) {
-                    v = isMax ? std::max(v, img[row + k]) : std::min(v, img[row + k]);
-                }
-                tmp[row + x] = v;
+            const float* in = img.data() + static_cast<size_t>(y) * w;
+            float* out = tmp.data() + static_cast<size_t>(y) * w;
+            std::copy(in, in + w, out);
+            for (int k = 1; k <= std::min(r, w - 1); ++k) {
+                merge(out, in + k, w - k);
+                merge(out + k, in, w - k);
             }
         }
     });
     parallelFor(0, h, numThreads, [&](int yBegin, int yEnd) {
         for (int y = yBegin; y < yEnd; ++y) {
+            float* out = img.data() + static_cast<size_t>(y) * w;
             const int y0 = std::max(0, y - r), y1 = std::min(h - 1, y + r);
-            for (int x = 0; x < w; ++x) {
-                float v = tmp[static_cast<size_t>(y) * w + x];
-                for (int k = y0; k <= y1; ++k) {
-                    const float t = tmp[static_cast<size_t>(k) * w + x];
-                    v = isMax ? std::max(v, t) : std::min(v, t);
-                }
-                img[static_cast<size_t>(y) * w + x] = v;
-            }
+            std::copy(tmp.data() + static_cast<size_t>(y0) * w, tmp.data() + static_cast<size_t>(y0 + 1) * w, out);
+            for (int k = y0 + 1; k <= y1; ++k) merge(out, tmp.data() + static_cast<size_t>(k) * w, w);
         }
     });
 }
@@ -968,21 +968,33 @@ static float dimScene(const std::vector<float>& rgbLinear, int W, int H) {
     return 1.0f - smoothstep(kDimFull, kDimNone, greens[greens.size() / 2]);
 }
 
-static std::vector<float> boxMean(const std::vector<float>& src, int w, int h, int radius, int threads) {
+std::vector<float> boxMean(const std::vector<float>& src, int w, int h, int radius, int threads) {
     std::vector<float> rows(src.size()), out(src.size());
     const float norm = 1.0f / (2 * radius + 1);
+    // Whole rows at a time, so that the compiler can use SIMD
     parallelFor(0, h, threads, [&](int y0, int y1) {
-        for (int y = y0; y < y1; ++y) for (int x = 0; x < w; ++x) {
-            float v = 0.0f;
-            for (int i = -radius; i <= radius; ++i) v += src[static_cast<size_t>(y) * w + clampIdx(x + i, w - 1)];
-            rows[static_cast<size_t>(y) * w + x] = v * norm;
+        std::vector<float> line(w + 2 * radius);
+        for (int y = y0; y < y1; ++y) {
+            const float* in = src.data() + static_cast<size_t>(y) * w;
+            float* to = rows.data() + static_cast<size_t>(y) * w;
+            std::fill(line.begin(), line.begin() + radius, in[0]);
+            std::copy(in, in + w, line.begin() + radius);
+            std::fill(line.end() - radius, line.end(), in[w - 1]);
+            for (int i = 0; i <= 2 * radius; ++i) {
+                const float* from = line.data() + i;
+                for (int x = 0; x < w; ++x) to[x] += from[x];
+            }
+            for (int x = 0; x < w; ++x) to[x] *= norm;
         }
     });
     parallelFor(0, h, threads, [&](int y0, int y1) {
-        for (int y = y0; y < y1; ++y) for (int x = 0; x < w; ++x) {
-            float v = 0.0f;
-            for (int i = -radius; i <= radius; ++i) v += rows[static_cast<size_t>(clampIdx(y + i, h - 1)) * w + x];
-            out[static_cast<size_t>(y) * w + x] = v * norm;
+        for (int y = y0; y < y1; ++y) {
+            float* to = out.data() + static_cast<size_t>(y) * w;
+            for (int i = -radius; i <= radius; ++i) {
+                const float* from = rows.data() + static_cast<size_t>(clampIdx(y + i, h - 1)) * w;
+                for (int x = 0; x < w; ++x) to[x] += from[x];
+            }
+            for (int x = 0; x < w; ++x) to[x] *= norm;
         }
     });
     return out;
@@ -1303,7 +1315,7 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
     const float invHalfH = 2.0f / static_cast<float>(std::max(1, H));
     // rear Vivid only
     const ScreenRoom room = cfg.balanceMixedLight ? screenRoom(rgbLinear, meta, expBoost) : ScreenRoom();
-    const float dimRoom = cfg.balanceMixedLight ? dimScene(rgbLinear, W, H) : 0.0f;
+    const float dimRoom = cfg.balanceMixedLight ? dimScene(rgbLinear, W, H) * (1.0f - cfg.daylight) : 0.0f;
     const float dim = std::max(room.lit, dimRoom);
     const float wbGreen = 0.5f * (meta.wbGains[1] + meta.wbGains[2]);
     const float unWbR = std::min(1.0f, wbGreen / std::max(1e-3f, meta.wbGains[0]));
@@ -1336,6 +1348,12 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                 const float onScreen = room.lit > 0.0f && maxRaw > 0.85f
                         ? sampleBilinearFloat(room.mask, room.w, room.h, (x + 0.5f) / room.cell - 0.5f, (y + 0.5f) / room.cell - 0.5f) : 0.0f;
                 if (dim > 0.0f && maxRaw > 0.85f) maxRaw += std::max(dimRoom, onScreen) * (std::max(r * unWbR, std::max(g, b * unWbB)) - maxRaw);
+                if (cfg.daylight > 0.0f && g > 0.85f * cfg.headroom) {
+                    // Green clips first, so a cloud turns purple just before it is white. In an unclipped cloud green lies midway
+                    // between red and blue; the limit leaves strong colours alone.
+                    const float cloudGreen = std::min(0.5f * (r + b), 1.15f * std::min(r, b));
+                    g += cfg.daylight * smoothstep(0.85f, 0.95f, g / cfg.headroom) * std::max(0.0f, cloudGreen - g);
+                }
                 if (maxRaw > 0.85f) {
                     // Strongest trigger when R & B both exceed G in bright highlights (classic magenta clip)
                     const float rbMin = std::min(r, b);
@@ -1345,7 +1363,9 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                     // and leave a purple cast. magExcess still requires R and B both above G.
                     const float magTrigger = smoothstep(0.75f, 0.95f, maxRaw) * smoothstep(0.01f, 0.10f, magExcess);
                     // General highlight roll-off desaturation when any sensor channel exceeds 0.96
-                    const float clipTrigger = smoothstep(0.94f, 1.28f, maxRaw) * 0.85f;
+                    // By day the short frames keep clouds far above 1 unclipped: only what clips them too has lost its colour.
+                    const float ownClip = std::max(r * unWbR, std::max(g, b * unWbB)) / cfg.headroom;
+                    const float clipTrigger = smoothstep(0.94f, 1.28f, maxRaw + cfg.daylight * (ownClip - maxRaw)) * 0.85f;
                     const float hlDesat = std::min(1.0f, std::max(magTrigger, clipTrigger))
                             * (1.0f - onScreen * (1.0f - smoothstep(kScreenClipNone, kScreenClipFull, maxRaw)));
                     if (hlDesat > 0.001f) {
@@ -1578,6 +1598,8 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
             std::fclose(f);
         }
     }
+
+    balanceDaylight(srgbLin, logLuma, W, H, cfg.daylight, cfg.doorway, numThreads);
 
     // Step 2: 3-Scale Edge-Preserving Local Contrast ("Mirrorless 3D Pop"):
     //   - Fine micro-texture (5x5 Gaussian residual)
@@ -2250,7 +2272,8 @@ void applyColorScienceAndToneMap(        const std::vector<float>& rgbLinear,
                 // High-contrast backlit edge defringe (removes axial/LoCA blue & purple fringing on
                 // thin black power lines, tree branches & lamp rims against bright sky across all
                 // color profiles without touching real blue sky or blue objects).
-                if (colorProfile != COLOR_PROFILE_MONOCHROME && mappedLum < 0.72f) {
+                // By day balanceDaylight() has done this already, and this one greys the rim of clouds.
+                if (colorProfile != COLOR_PROFILE_MONOCHROME && mappedLum < 0.72f && cfg.daylight <= 0.0f) {
                     const float maxRG = std::max(r, g);
                     const float blueEx = b - maxRG;
                     const float purpEx = std::min(r, b) - g;

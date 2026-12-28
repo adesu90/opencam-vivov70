@@ -55,6 +55,8 @@ public final class NpuRestorationEngine {
     private static final Object DENOISE_LOCK = new Object();
     private static OrtEnvironment ortEnv = null;
     private static OrtSession denoiseSession = null;
+    /** Where the time of the last denoise pass went. */
+    public static volatile String lastDenoiseTimes = "";
     private static String denoiseProvider = "NONE";
     private static String denoiseInputName = null;
     private static int denoiseInC = 3, denoiseInH = 256, denoiseInW = 256;
@@ -341,6 +343,7 @@ public final class NpuRestorationEngine {
             synchronized (DENOISE_LOCK) {
                 ensureDenoiseInit(app);
             }
+            NpuSemanticMasker.prewarm(app);
         }, "NafnetHtpPrewarm");
         t.setPriority(Thread.MIN_PRIORITY);
         t.start();
@@ -619,29 +622,32 @@ public final class NpuRestorationEngine {
     }
 
     /**
-     * NAFNet-DeNoise for the rear Vivid look (ISO >= 250): the whole photo at half resolution
-     * (63 tiles for 12MP), plus a partial reduction of the finest grain. See {@link HalfResDenoise}.
+     * NAFNet-DeNoise for the rear Vivid look (ISO >= 250): the whole photo at 1/4.2 size
+     * (12 tiles for 12MP), plus a partial reduction of the finest grain. See {@link HalfResDenoise}.
      */
     public static boolean denoiseHalfResIfNeeded(Context context, Bitmap bitmap, int iso, boolean darkScene,
             boolean longerExposure, boolean dimScene) {
+        lastDenoiseTimes = "";
         if (!DENOISE_ENABLED || iso < 250 || context == null || bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()) {
             return false;
         }
         final int T = 256;
         final int W = bitmap.getWidth(), H = bitmap.getHeight();
-        if (W < 2 * T || H < 2 * T || (long) W * H > 13_000_000L) {
+        final int w = HalfResDenoise.lowSize(W), h = HalfResDenoise.lowSize(H);
+        if (w < T || h < T || (long) W * H > 13_000_000L) {
             return denoiseNightIfNeeded(context, bitmap, iso); // unusual sizes: fixed-cost pass
         }
+        final long tCall = System.nanoTime();
         synchronized (DENOISE_LOCK) {
             ensureDenoiseInit(context);
             if (denoiseSession == null) return false;
             try {
                 final long t0 = System.nanoTime();
-                final int[] argb = new int[W * H];
-                bitmap.getPixels(argb, 0, W, 0, 0, W, H);
-                final int w = W / 2, h = H / 2, plane = T * T;
-                final float[][] low = HalfResDenoise.downscale(argb, W, H);
-                final float[][] clean = new float[3][w * h];
+                final int plane = T * T;
+                final float[] low = UltraRawProcessor.shrink(bitmap, w, h);
+                if (low == null) return false;
+                final float[] clean = new float[3 * w * h];
+                final long tLow = System.nanoTime();
                 final int[] xs = tileStarts(w, T, 240), ys = tileStarts(h, T, 240);
                 final long[] shape = {1, 3, T, T};
                 final float[] in = new float[3 * plane], out = new float[3 * plane];
@@ -649,23 +655,18 @@ public final class NpuRestorationEngine {
                     final float[] wy = HalfResDenoise.window(ys, ty, T);
                     for (int tx = 0; tx < xs.length; tx++) {
                         final float[] wx = HalfResDenoise.window(xs, tx, T);
-                        for (int i = 0; i < 3 * plane; i++) {
-                            in[i] = low[i / plane][(ys[ty] + i % plane / T) * w + xs[tx] + i % T] / 255f;
-                        }
+                        HalfResDenoise.readTile(low, w, h, xs[tx], ys[ty], T, in);
                         try (OnnxTensor xT = OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(in), shape);
                              OrtSession.Result res = denoiseSession.run(Collections.singletonMap(denoiseInputName, xT))) {
                             ((OnnxTensor) res.get(0)).getFloatBuffer().get(out);
                         }
-                        for (int i = 0; i < 3 * plane; i++) {
-                            final int x = i % T, y = i % plane / T;
-                            clean[i / plane][(ys[ty] + y) * w + xs[tx] + x] += 255f * out[i] * wx[x] * wy[y];
-                        }
+                        HalfResDenoise.addTile(out, wx, wy, clean, w, h, xs[tx], ys[ty], T);
                     }
                 }
                 final double npuMs = (System.nanoTime() - t0) / 1e6;
-                HalfResDenoise.apply(argb, W, H, low, clean, darkScene ? HalfResDenoise.Tuning.DARK
-                        : longerExposure ? HalfResDenoise.Tuning.LONGER_EXPOSURE : HalfResDenoise.Tuning.NORMAL, dimScene);
-                bitmap.setPixels(argb, 0, W, 0, 0, W, H);
+                if (!UltraRawProcessor.applyDenoised(bitmap, low, clean, w, h, darkScene, longerExposure, dimScene)) return false;
+                lastDenoiseTimes = String.format(Locale.US, " (init %.0f shrink %.0f npu %.0f apply %.0f)", (t0 - tCall) / 1e6, (tLow - t0) / 1e6,
+                        npuMs - (tLow - t0) / 1e6, (System.nanoTime() - t0) / 1e6 - npuMs);
                 Log.i(TAG, String.format(Locale.US, "NAFNET_HALFRES [ep=%s iso=%d keepColour=%b tiles=%d npu=%.0fms total=%.0fms]",
                         denoiseProvider, iso, dimScene, xs.length * ys.length, npuMs, (System.nanoTime() - t0) / 1e6));
                 return true;

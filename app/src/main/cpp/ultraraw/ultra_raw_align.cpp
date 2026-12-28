@@ -209,33 +209,54 @@ void alignCoarseLevel(
     });
 }
 
-// Bilinear sample on full-res float image with exact gradients (for Gauss-Newton Lucas-Kanade)
-inline void sampleBilinearWithGrad(
-        const float* img,
-        int W,
-        int H,
-        float fx,
-        float fy,
-        float& val,
-        float& gx,
-        float& gy) {
-    if (fx < 0.0f) fx = 0.0f;
-    if (fy < 0.0f) fy = 0.0f;
-    if (fx > static_cast<float>(W - 2)) fx = static_cast<float>(W - 2);
-    if (fy > static_cast<float>(H - 2)) fy = static_cast<float>(H - 2);
+// Sums of a Gauss-Newton step: gradients of alt at (x + dx, y + dy) and the difference to ref, on every second pixel of a tile
+struct TileSums {
+    double h00 = 0, h01 = 0, h11 = 0, b0 = 0, b1 = 0, e2 = 0, r2 = 0;
+    int n = 0;
+};
+
+inline TileSums sumTile(const float* ref, const float* alt, int W, int H, int refX, int refY, int size, float dx, float dy) {
+    TileSums s;
+    // the shift is the same for the whole tile, and so are the interpolation weights
+    int first = 2, last = size - 2;
+    while (first < last && static_cast<float>(refX + first) + dx < 1.0f) first += 2;
+    while (last > first && static_cast<float>(refX + last - 2) + dx >= static_cast<float>(W - 2)) last -= 2;
+    const int count = (last - first + 1) / 2;
+    if (count <= 0) return s;
+    const float fx = static_cast<float>(refX + first) + dx;
     const int x0 = static_cast<int>(fx);
-    const int y0 = static_cast<int>(fy);
     const float u = fx - static_cast<float>(x0);
-    const float v = fy - static_cast<float>(y0);
-    const float* r0 = img + static_cast<size_t>(y0) * W + x0;
-    const float* r1 = r0 + W;
-    const float p00 = r0[0], p10 = r0[1];
-    const float p01 = r1[0], p11 = r1[1];
-    const float top = p00 + u * (p10 - p00);
-    const float bot = p01 + u * (p11 - p01);
-    val = top + v * (bot - top);
-    gx = (1.0f - v) * (p10 - p00) + v * (p11 - p01);
-    gy = (1.0f - u) * (p01 - p00) + u * (p11 - p10);
+    for (int y = 2; y < size - 2; y += 2) {
+        const float fy = static_cast<float>(refY + y) + dy;
+        if (fy < 1.0f || fy >= static_cast<float>(H - 2)) continue;
+        const int y0 = static_cast<int>(fy);
+        const float v = fy - static_cast<float>(y0);
+        const float* rp = ref + static_cast<size_t>(refY + y) * W + refX + first;
+        const float* top = alt + static_cast<size_t>(y0) * W + x0;
+        const float* bot = top + W;
+        float h00 = 0, h01 = 0, h11 = 0, b0 = 0, b1 = 0, e2 = 0, r2 = 0;
+        for (int k = 0; k < count; ++k) {
+            const float p00 = top[2 * k], p10 = top[2 * k + 1], p01 = bot[2 * k], p11 = bot[2 * k + 1], r = rp[2 * k];
+            const float a = p00 + u * (p10 - p00), b = p01 + u * (p11 - p01);
+            const float gx = (1.0f - v) * (p10 - p00) + v * (p11 - p01), gy = b - a, err = r - (a + v * (b - a));
+            h00 += gx * gx;
+            h01 += gx * gy;
+            h11 += gy * gy;
+            b0 += gx * err;
+            b1 += gy * err;
+            e2 += err * err;
+            r2 += r * r;
+        }
+        s.h00 += h00;
+        s.h01 += h01;
+        s.h11 += h11;
+        s.b0 += b0;
+        s.b1 += b1;
+        s.e2 += e2;
+        s.r2 += r2;
+        s.n += count;
+    }
+    return s;
 }
 
 // Full-resolution L2 SSD integer refinement (+/-2 px) + 4-iteration 2D Gauss-Newton Lucas-Kanade
@@ -281,13 +302,15 @@ void refineFullResGaussNewton(
                         const int ax = refX + dx;
                         if (ax < 1 || ax + tileSizeFull >= W - 1) continue;
                         double ssd = 0.0;
-                        for (int y = 0; y < tileSizeFull; y += 2) {
+                        for (int y = 0; y < tileSizeFull && ssd < bestSsd; y += 2) {
                             const float* rp = refFull.data() + static_cast<size_t>(refY + y) * W + refX;
                             const float* ap = altFull.data() + static_cast<size_t>(ay + y) * W + ax;
+                            float row = 0.0f;
                             for (int x = 0; x < tileSizeFull; x += 2) {
-                                double d = static_cast<double>(rp[x]) - static_cast<double>(ap[x]);
-                                ssd += d * d;
+                                const float d = rp[x] - ap[x];
+                                row += d * d;
                             }
+                            ssd += row;
                         }
                         if (ssd < bestSsd) {
                             bestSsd = ssd;
@@ -304,40 +327,13 @@ void refineFullResGaussNewton(
                 float refEnergy = 1.0f;
 
                 for (int iter = 0; iter < 4; ++iter) {
-                    double h00 = 0.0, h01 = 0.0, h11 = 0.0;
-                    double b0 = 0.0, b1 = 0.0;
-                    double sumSqErr = 0.0;
-                    double sumRefSq = 0.0;
-                    int samples = 0;
-
-                    for (int y = 2; y < tileSizeFull - 2; y += 2) {
-                        const int py = refY + y;
-                        const float fy = static_cast<float>(py) + curDy;
-                        if (fy < 1.0f || fy >= static_cast<float>(H - 2)) continue;
-                        const float* rp = refFull.data() + static_cast<size_t>(py) * W;
-
-                        for (int x = 2; x < tileSizeFull - 2; x += 2) {
-                            const int px = refX + x;
-                            const float fx = static_cast<float>(px) + curDx;
-                            if (fx < 1.0f || fx >= static_cast<float>(W - 2)) continue;
-
-                            float altVal, gx, gy;
-                            sampleBilinearWithGrad(altFull.data(), W, H, fx, fy, altVal, gx, gy);
-                            const float err = rp[px] - altVal; // want alt(x + dx + ddx) == ref(x) -> gx*ddx + gy*ddy = err
-                            h00 += static_cast<double>(gx) * gx;
-                            h01 += static_cast<double>(gx) * gy;
-                            h11 += static_cast<double>(gy) * gy;
-                            b0  += static_cast<double>(gx) * err;
-                            b1  += static_cast<double>(gy) * err;
-                            sumSqErr += static_cast<double>(err) * err;
-                            sumRefSq += static_cast<double>(rp[px]) * rp[px];
-                            samples++;
-                        }
-                    }
+                    const TileSums sums = sumTile(refFull.data(), altFull.data(), W, H, refX, refY, tileSizeFull, curDx, curDy);
+                    const double h00 = sums.h00, h01 = sums.h01, h11 = sums.h11, b0 = sums.b0, b1 = sums.b1;
+                    const int samples = sums.n;
 
                     if (samples < 16) break;
-                    lastRms = static_cast<float>(std::sqrt(sumSqErr / samples));
-                    refEnergy = static_cast<float>(std::sqrt(sumRefSq / samples)) + 1.0f;
+                    lastRms = static_cast<float>(std::sqrt(sums.e2 / samples));
+                    refEnergy = static_cast<float>(std::sqrt(sums.r2 / samples)) + 1.0f;
 
                     // Levenberg-Marquardt damping for flat / aperture-ambiguous tiles
                     const double damp = 1e-2 * (h00 + h11) + 1e-3;
@@ -395,28 +391,10 @@ TileFit fitTile(const std::vector<float>& ref, const std::vector<float>& alt, in
     TileFit t;
     const float startX = dx, startY = dy;
     for (int iter = 0; iter <= iterations; ++iter) {
-        double h00 = 0, h01 = 0, h11 = 0, b0 = 0, b1 = 0, e2 = 0, r2 = 0;
-        int n = 0;
-        for (int y = 2; y < size - 2; y += 2) {
-            const float fy = refY + y + dy;
-            if (fy < 1.0f || fy >= H - 2) continue;
-            const float* rp = ref.data() + static_cast<size_t>(refY + y) * W;
-            for (int x = 2; x < size - 2; x += 2) {
-                const float fx = refX + x + dx;
-                if (fx < 1.0f || fx >= W - 2) continue;
-                float v, gx, gy;
-                sampleBilinearWithGrad(alt.data(), W, H, fx, fy, v, gx, gy);
-                const double err = rp[refX + x] - v;
-                h00 += static_cast<double>(gx) * gx;
-                h01 += static_cast<double>(gx) * gy;
-                h11 += static_cast<double>(gy) * gy;
-                b0 += gx * err;
-                b1 += gy * err;
-                e2 += err * err;
-                r2 += static_cast<double>(rp[refX + x]) * rp[refX + x];
-                ++n;
-            }
-        }
+        const TileSums sums = sumTile(ref.data(), alt.data(), W, H, refX, refY, size, dx, dy);
+        double h00 = sums.h00, h11 = sums.h11;
+        const double h01 = sums.h01, b0 = sums.b0, b1 = sums.b1, e2 = sums.e2, r2 = sums.r2;
+        const int n = sums.n;
         if (n < 16) return t;
         t.dx = dx;
         t.dy = dy;
@@ -526,20 +504,25 @@ void robustMotion(const std::vector<float>& ref, const std::vector<float>& alt, 
     });
 
     // things that move on their own (held in a hand, closer to the camera): offer each tile its neighbours' motion
+    std::vector<TileFit> before; // one round earlier
     if (evScale < 1.35f) for (int round = 0; round < 3; ++round) {
         const std::vector<TileFit> prev(best);
+        auto moved = [&](size_t i) { return prev[i].dx != before[i].dx || prev[i].dy != before[i].dy; };
         parallelFor(0, TY, threads, [&](int a, int b) {
             for (int ty = a; ty < b; ++ty) for (int tx = 0; tx < TX; ++tx) {
                 const size_t i = static_cast<size_t>(ty) * TX + tx;
                 for (int j = -1; j <= 1; ++j) for (int k = -1; k <= 1; ++k) {
                     if ((!j && !k) || ty + j < 0 || ty + j >= TY || tx + k < 0 || tx + k >= TX) continue;
                     const TileFit& q = prev[static_cast<size_t>(ty + j) * TX + tx + k];
+                    // the same offer to the same tile was turned down in the round before
+                    if (round > 0 && !moved(i) && !moved(static_cast<size_t>(ty + j) * TX + tx + k)) continue;
                     if (std::fabs(q.dx - best[i].dx) + std::fabs(q.dy - best[i].dy) < 0.5f) continue;
                     const TileFit t = fitTile(ref, alt, W, H, px(tx), py(ty), size, q.dx, q.dy, 2);
                     if (t.samples >= 16 && (best[i].mse - t.mse) * t.samples > 12.0 * t.mse) best[i] = t;
                 }
             }
         });
+        before = prev;
     }
 
     // neighbours fill in what a tile cannot see itself
@@ -683,8 +666,19 @@ int selectSharpestReferenceFrame(
     return bestIdx;
 }
 
+AlignPlanes buildAlignPlanes(const std::vector<uint16_t>& raw, int width, int height, int cfaPattern, int numThreads,
+        float evScale, float blackLevelG, float whiteLevel) {
+    AlignPlanes p;
+    int w0 = 0, h0 = 0, w1 = 0, h1 = 0, w2 = 0, h2 = 0;
+    buildFullResGreenLuma(raw, width, height, cfaPattern, numThreads, p.full, evScale, blackLevelG, whiteLevel);
+    buildHalfResFromFull(p.full, width, height, numThreads, p.half, w0, h0);
+    downsample2x(p.half, w0, h0, numThreads, p.quarter, w1, h1);
+    downsample2x(p.quarter, w1, h1, numThreads, p.eighth, w2, h2);
+    return p;
+}
+
 void alignFrameCoarseToFine(
-        const std::vector<uint16_t>& refRaw,
+        const AlignPlanes& ref,
         const std::vector<uint16_t>& altRaw,
         int width,
         int height,
@@ -695,23 +689,9 @@ void alignFrameCoarseToFine(
         float blackLevelG,
         float whiteLevel,
         bool grainProof) {
-    // Full-resolution directional green planes for sub-0.03px Gauss-Newton refinement
-    std::vector<float> refFull, altFull;
-    buildFullResGreenLuma(refRaw, width, height, cfaPattern, numThreads, refFull, 1.0f, blackLevelG, whiteLevel);
-    buildFullResGreenLuma(altRaw, width, height, cfaPattern, numThreads, altFull, altEvScale, blackLevelG, whiteLevel);
-
-    // 3-level integer pyramid: L0 (1/2), L1 (1/4), L2 (1/8)
-    std::vector<int16_t> refL0, altL0, refL1, altL1, refL2, altL2;
-    int w0 = 0, h0 = 0, w1 = 0, h1 = 0, w2 = 0, h2 = 0;
-
-    buildHalfResFromFull(refFull, width, height, numThreads, refL0, w0, h0);
-    buildHalfResFromFull(altFull, width, height, numThreads, altL0, w0, h0);
-
-    downsample2x(refL0, w0, h0, numThreads, refL1, w1, h1);
-    downsample2x(altL0, w0, h0, numThreads, altL1, w1, h1);
-
-    downsample2x(refL1, w1, h1, numThreads, refL2, w2, h2);
-    downsample2x(altL1, w1, h1, numThreads, altL2, w2, h2);
+    // Full-resolution directional green for sub-0.03px Gauss-Newton refinement and its 1/2, 1/4, 1/8 pyramid
+    const AlignPlanes alt = buildAlignPlanes(altRaw, width, height, cfaPattern, numThreads, altEvScale, blackLevelG, whiteLevel);
+    const int w0 = width / 2, h0 = height / 2, w1 = w0 / 2, h1 = h0 / 2, w2 = w1 / 2, h2 = h1 / 2;
 
     // Level 2 (1/8-res, search radius=6 -> +/-48 full-res px range)
     const int tile2 = std::min(8, std::min(w2, h2));
@@ -719,7 +699,7 @@ void alignFrameCoarseToFine(
     const int ty2 = std::max(1, (h2 + tile2 - 1) / tile2);
     std::vector<int> dx2, dy2;
     if (tile2 >= 4) {
-        alignCoarseLevel(refL2, altL2, w2, h2, tile2, 6, {}, {}, tx2, ty2, numThreads, dx2, dy2);
+        alignCoarseLevel(ref.eighth, alt.eighth, w2, h2, tile2, 6, {}, {}, tx2, ty2, numThreads, dx2, dy2);
     } else {
         dx2.assign(static_cast<size_t>(tx2) * ty2, 0);
         dy2.assign(static_cast<size_t>(tx2) * ty2, 0);
@@ -741,7 +721,7 @@ void alignFrameCoarseToFine(
     }
     std::vector<int> dx1, dy1;
     if (tile1 >= 4) {
-        alignCoarseLevel(refL1, altL1, w1, h1, tile1, 3, initDx1, initDy1, tx1, ty1, numThreads, dx1, dy1);
+        alignCoarseLevel(ref.quarter, alt.quarter, w1, h1, tile1, 3, initDx1, initDy1, tx1, ty1, numThreads, dx1, dy1);
     } else {
         dx1 = initDx1;
         dy1 = initDy1;
@@ -762,7 +742,7 @@ void alignFrameCoarseToFine(
         }
     }
     std::vector<int> dx0, dy0;
-    alignCoarseLevel(refL0, altL0, w0, h0, tile0, 2, initDx0, initDy0, tilesX, tilesY, numThreads, dx0, dy0);
+    alignCoarseLevel(ref.half, alt.half, w0, h0, tile0, 2, initDx0, initDy0, tilesX, tilesY, numThreads, dx0, dy0);
 
     // Full-Resolution refinement: 32x32 Bayer tiles -> L2 SSD (+/-2px) + 4-iter 2D Gauss-Newton!
     const int tileFull = 32;
@@ -773,9 +753,9 @@ void alignFrameCoarseToFine(
         initDyFull[i] = dy0[i] * 2;
     }
 
-    refineFullResGaussNewton(refFull, altFull, width, height, tileFull,
+    refineFullResGaussNewton(ref.full, alt.full, width, height, tileFull,
             initDxFull, initDyFull, tilesX, tilesY, numThreads, altEvScale, outField);
-    if (grainProof) robustMotion(refFull, altFull, width, height, numThreads, altEvScale, outField);
+    if (grainProof) robustMotion(ref.full, alt.full, width, height, numThreads, altEvScale, outField);
 }
 
 } // namespace ultraraw

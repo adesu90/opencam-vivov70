@@ -20,6 +20,14 @@ constexpr float kGainR = 0.985f, kGainB = 1.010f; // Temperature -5
 constexpr int kKnots = 10;
 const float kToneIn[kKnots] = {0, 10, 20, 40, 80, 120, 160, 200, 230, 255};
 const float kToneClean[kKnots] = {4, 14, 32, 66, 124, 173, 209, 234, 247, 254};
+// Daylight: the sky and the shade were already balanced in linear light, see balanceDaylight().
+const float kToneDay[kKnots] = {2, 10, 21, 44, 90, 139, 187, 225, 244, 254};
+constexpr float kWoodHueShift = 7.0f; // degrees
+constexpr float kSkinNone = 0.3f, kSkinFull = 0.7f; // confidence of the skin mask
+// Share of the photo that must be skin. An orange spray can passes for skin on up to 1.8%; people measured 11% and more.
+constexpr float kSkinShare = 0.03f;
+constexpr float kSkinHueShift = 5.0f, kSkinCalm = 0.18f; // against vivo: hue 28 -> 22 degrees, saturation 56 -> 45%
+constexpr float kGreySkyChroma = 8.0f, kBlueSkyChroma = 45.0f, kCloudChroma = 0.6f, kSkyHueShift = 0.07f;
 const float kToneNoisy[kKnots] = {3, 11, 25, 55, 115, 168, 207, 233, 247, 254};
 // Luma the Gallery edits gave at the knots; their chroma is scaled when the new tone is darker.
 const float kGalleryLuma[kKnots] = {15.6f, 23.3f, 41.1f, 73.8f, 129.0f, 188.1f, 231.1f, 246.5f, 253.8f, 254.0f};
@@ -76,6 +84,20 @@ void buildCurve(const float* out, float* curve) {
         curve[v] = out[i] * (1 + 2 * u) * w * w + m[i] * h * u * w * w
                 + out[i + 1] * u * u * (3 - 2 * u) - m[i + 1] * h * u * u * w;
     }
+}
+
+/** Wood in shade by day comes out golden: deep orange-brown moves towards red, at the same luma. */
+void warmWood(float& r, float& g, float& b, float daylight) {
+    if (!(r > g && g > b) || r < 8.0f) return;
+    const float hue = 60.0f * (g - b) / (r - b), sat = (r - b) / r;
+    const float w = daylight * smooth(14.0f, 28.0f, hue) * (1.0f - smooth(36.0f, 43.0f, hue)) * smooth(0.5f, 0.72f, sat);
+    if (w <= 0.0f) return;
+    const float y = 0.299f * r + 0.587f * g + 0.114f * b;
+    g -= kWoodHueShift * w / 60.0f * (r - b);
+    const float k = std::min(255.0f / r, y / (0.299f * r + 0.587f * g + 0.114f * b));
+    r *= k;
+    g *= k;
+    b *= k;
 }
 
 /** Box mean with edge clamping. */
@@ -187,10 +209,31 @@ float nightStrength(float dim, const std::vector<float>& opening, float noisy) {
     return dim * (1.0f - clampf(opened, 0.0f, 1.0f));
 }
 
+/** Skin comes out yellow and heavy: it moves towards red and gets lighter in colour, at the same luma. */
+void naturalSkin(float& r, float& g, float& b, float skin) {
+    if (!(r > g && g > b) || r < 8.0f) return;
+    const float chroma = r - b, hue = 60.0f * (g - b) / chroma, sat = chroma / r;
+    const float w = skin * (1.0f - smooth(42.0f, 52.0f, hue)) // green or grey at the rim of the mask is not skin
+            * (1.0f - smooth(0.78f, 0.92f, sat) * smooth(70.0f, 130.0f, r)); // nor is a bright pure orange
+    const float y = 0.299f * r + 0.587f * g + 0.114f * b;
+    const float newHue = hue - w * kSkinHueShift * smooth(16.0f, 26.0f, hue);
+    const float newChroma = chroma * (1.0f - w * kSkinCalm * smooth(0.3f, 0.55f, sat));
+    // r = b + chroma, g = b + chroma * hue / 60, solved for the same luma
+    b = y - newChroma * (0.299f + 0.587f * newHue / 60.0f);
+    g = b + newChroma * newHue / 60.0f;
+    r = b + newChroma;
+}
+
 } // namespace
 
-void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene, int numThreads) {
+void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene, float daylight,
+        const uint8_t* skinMask, int skinW, int skinH, int numThreads) {
     if (px == nullptr || width < 8 || height < 8) return;
+    if (skinMask != nullptr) {
+        const size_t cells = static_cast<size_t>(skinW) * skinH;
+        const auto sure = std::count_if(skinMask, skinMask + cells, [](uint8_t v) { return v >= 128; });
+        if (static_cast<float>(sure) < kSkinShare * cells) skinMask = nullptr;
+    }
     const float noisy = clampf((iso - 800) / 2000.0f, 0.0f, 1.0f);
     float knots[kKnots], tone[256], open[256], gallery[256];
     const float openDetail = darkScene ? kOpenDetailDark : kOpenDetail;
@@ -199,7 +242,7 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
     const int bw = (width + kBaseScale - 1) / kBaseScale, bh = (height + kBaseScale - 1) / kBaseScale;
     const std::vector<float> base = localAverage(px, width, height, bw, bh, numThreads);
     const std::vector<float> opening = shadowOpening(base, bw, bh, noisy, numThreads);
-    const float dim = darkScene ? 0.0f : dimness(base);
+    const float dim = darkScene ? 0.0f : dimness(base) * (1.0f - daylight);
     const float night = nightStrength(dim, opening, noisy);
     // dim scenes open gently: the full lift turns a dark wooden wall into grey haze
     const float gentle = darkScene ? 1.0f : kDimGentle * dim;
@@ -209,8 +252,32 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
     for (int i = 0; i < kKnots; ++i) {
         knots[i] = kToneClean[i] + (kToneNoisy[i] - kToneClean[i]) * noisy;
         knots[i] += (kToneNight[i] - knots[i]) * night;
+        knots[i] += (kToneDay[i] - knots[i]) * daylight;
     }
     buildCurve(knots, tone);
+    const auto skinAt = [&](int x, int y) {
+        const float fx = clampf((x + 0.5f) * skinW / width - 0.5f, 0.0f, skinW - 1.001f);
+        const float fy = clampf((y + 0.5f) * skinH / height - 0.5f, 0.0f, skinH - 1.001f);
+        const int i = static_cast<int>(fx), j = static_cast<int>(fy);
+        const float u = fx - i, v = fy - j;
+        const uint8_t* m = skinMask + static_cast<size_t>(j) * skinW + i;
+        return smooth(kSkinNone, kSkinFull, ((m[0] * (1 - u) + m[1] * u) * (1 - v) + (m[skinW] * (1 - u) + m[skinW + 1] * u) * v) / 255.0f);
+    };
+    // Gain of the three edits on top of each other, for source chroma / 2 in steps of 1/64
+    constexpr int kFine = 64;
+    std::vector<float> chromaGain(182 * kFine);
+    for (size_t k = 0; k < chromaGain.size(); ++k) {
+        const float c = static_cast<float>(k) / kFine, one = lookup(kVividChroma, 64, c) * kVividSat, two = one * lookup(kVivid2Chroma, 64, c * one);
+        chromaGain[k] = two * lookup(kVivid3Chroma, 64, c * two);
+    }
+    const bool opens = daylight < 1.0f && *std::max_element(opening.begin(), opening.end()) > 0.0f;
+    std::vector<int> cell(width);
+    std::vector<float> cellPart(width);
+    for (int x = 0; x < width; ++x) {
+        const float sx = clampf((x + 0.5f) / kBaseScale - 0.5f, 0.0f, bw - 1.0f);
+        cell[x] = static_cast<int>(sx);
+        cellPart[x] = sx - cell[x];
+    }
     std::vector<float> lum(static_cast<size_t>(width) * height);
     parallelFor(0, height, numThreads, [&](int y0, int y1) {
         for (int y = y0; y < y1; ++y) {
@@ -219,14 +286,13 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
             const float fy = sy - j0;
             const size_t top = static_cast<size_t>(j0) * bw, bottom = static_cast<size_t>(j1) * bw;
             for (int x = 0; x < width; ++x) {
-                const float sx = clampf((x + 0.5f) / kBaseScale - 0.5f, 0.0f, bw - 1.0f);
-                const int i0 = static_cast<int>(sx), i1 = std::min(bw - 1, i0 + 1);
-                const float fx = sx - i0;
+                const int i0 = cell[x], i1 = std::min(bw - 1, i0 + 1);
+                const float fx = cellPart[x];
                 auto sample = [&](const std::vector<float>& m) {
                     return (m[top + i0] * (1 - fx) + m[top + i1] * fx) * (1 - fy) + (m[bottom + i0] * (1 - fx) + m[bottom + i1] * fx) * fy;
                 };
                 float avg = sample(base);
-                const float opened = sample(opening) * (1.0f - dim * smooth(kOpenSelfFull, kOpenSelfNone, avg));
+                const float opened = opens ? (1.0f - daylight) * sample(opening) * (1.0f - dim * smooth(kOpenSelfFull, kOpenSelfNone, avg)) : 0.0f;
 
                 const size_t idx = static_cast<size_t>(y) * width + x;
                 const uint32_t p = px[idx];
@@ -240,19 +306,14 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
                 const float dark = clampf((90.0f - avg) / 60.0f, 0.0f, 1.0f);
                 const float detail = (kDetailGain - (0.15f + 0.25f * noisy) * dark) * (1.0f + openDetail * opened * dark);
                 const float closedTone = lookup(tone, 256, avg);
-                float out = closedTone + opened * (lookup(open, 256, avg) - closedTone) + detail * (Y - avg);
+                float out = closedTone + (opened > 0.0f ? opened * (lookup(open, 256, avg) - closedTone) : 0.0f) + detail * (Y - avg);
                 if (out > 240.0f) out = 240.0f + 14.0f * (1.0f - std::exp(-(out - 240.0f) / 14.0f));
                 if (out < 6.0f) out = 6.0f * std::exp((out - 6.0f) / 6.0f);
 
                 float cb = -0.168736f * r - 0.331264f * g + 0.5f * b;
                 float cr = 0.5f * r - 0.418688f * g - 0.081312f * b;
                 const float sourceChroma = std::sqrt(cb * cb + cr * cr);
-                float c = sourceChroma * 0.5f, gain = 1.0f;
-                float step = lookup(kVividChroma, 64, c) * kVividSat;
-                gain *= step; c *= step;
-                step = lookup(kVivid2Chroma, 64, c);
-                gain *= step; c *= step;
-                gain *= lookup(kVivid3Chroma, 64, c);
+                float gain = lookup(chromaGain.data(), static_cast<int>(chromaGain.size()), sourceChroma * (0.5f * kFine));
                 gain *= std::sqrt(clampf(out / lookup(gallery, 256, Y), 0.3f, 1.3f));
                 // the sensor's colour cast dominates in the deepest shadows: do not lift it along
                 // (a gentle opening does not lift enough for that and keeps the real colour)
@@ -262,6 +323,13 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
                     gain = std::pow(gain, 1.0f - cut * night)
                             * (1.0f - kNightShadowGrey * night * (1.0f - smooth(8.0f, 36.0f, std::max(avg, Y))));
                     out *= 1.0f - kNightDepth * night * smooth(10.0f, 70.0f, sourceChroma * gain);
+                }
+                if (daylight > 0.0f && cb > 0.0f) {
+                    // Sky: clouds stay nearly white, and blue keeps its own strength and leans away from purple.
+                    const float sky = daylight * smooth(60.0f, 110.0f, out) * smooth(-0.1f, 0.3f, -cr / cb);
+                    const float pale = kCloudChroma + (1.0f - kCloudChroma) * smooth(kGreySkyChroma, kBlueSkyChroma, sourceChroma);
+                    gain += (std::min(gain, 1.0f) * pale - gain) * sky;
+                    cr -= kSkyHueShift * cb * sky;
                 }
                 cb *= gain;
                 cr *= gain;
@@ -274,7 +342,10 @@ void applyVividLook(uint32_t* px, int width, int height, int iso, bool darkScene
                     if (out + d > 255.0f) fit = std::min(fit, (255.0f - out) / d);
                     else if (out + d < 0.0f) fit = std::min(fit, -out / d);
                 }
-                const float ro = out + dr * fit, go = out + dg * fit, bo = out + db * fit;
+                float ro = out + dr * fit, go = out + dg * fit, bo = out + db * fit;
+                const float skin = skinMask != nullptr ? skinAt(x, y) : 0.0f;
+                if (skin > 0.0f) naturalSkin(ro, go, bo, skin);
+                if (daylight > 0.0f) warmWood(ro, go, bo, daylight * (1.0f - skin));
                 px[idx] = (p & 0xFF000000u) | (static_cast<uint32_t>(clampf(ro, 0, 255) + 0.5f) << 16)
                         | (static_cast<uint32_t>(clampf(go, 0, 255) + 0.5f) << 8) | static_cast<uint32_t>(clampf(bo, 0, 255) + 0.5f);
                 lum[idx] = 0.299f * ro + 0.587f * go + 0.114f * bo;

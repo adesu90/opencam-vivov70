@@ -369,8 +369,10 @@ public:
         uint32_t memTypeIndex = UINT32_MAX;
         bool coherent = true;
         if (hostVisible) {
-            // Prefer unified zero-copy LPDDR5X (DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT) on Adreno
-            memTypeIndex = findMemoryType(req.memoryTypeBits,
+            // Prefer unified zero-copy LPDDR5X on Adreno, cached by the CPU: results are read back several times faster
+            memTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                    | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+            if (memTypeIndex == UINT32_MAX) memTypeIndex = findMemoryType(req.memoryTypeBits,
                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
             if (memTypeIndex == UINT32_MAX) {
                 memTypeIndex = findMemoryType(req.memoryTypeBits,

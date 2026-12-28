@@ -34,9 +34,15 @@ Diimplementasikan pada `app/src/main/cpp/ultraraw/ultra_raw_merge.cpp`, `ultra_r
   - **Bukaan lebih lama**: sampai `2x` (mis. `0.03 -> 0.06 s`) dengan ISO turun setara (tidak di bawah 700), dibatasi goyangan giroskop.
   - **Tunggu fokus** (`STATE_WAITING_DIM_FOCUS`, juga untuk mode gelap): bila AF masih memindai saat tombol ditekan, bidikan ditahan paling lama 1 detik lagi. Bila fokus sudah terkunci, tidak ada jeda.
   - **Penyelarasan tahan bintik** (`robustMotion`, flag `0x800`): gerak tangan dihitung dari petak yang benar-benar berstruktur; petak polos mengikuti tetangganya. Pada data yang digelapkan 10x hasilnya masih sering meleset, jadi mode gelap tetap memakai cara lama.
-  - **Pembatas luberan warna** (`HalfResDenoise.colourBleed`): NAFNet boleh membersihkan bintik, tetapi rata-rata warna satu bidang hanya boleh bergeser `<= 6` tingkat. Tanpa ini, kuning masuk ke pita toska.
+  - **Pembatas luberan warna** (`colourBleed` di `ultra_raw_denoise.cpp`): NAFNet boleh membersihkan bintik, tetapi rata-rata warna satu bidang hanya boleh bergeser `<= 6` tingkat. Tanpa ini, kuning masuk ke pita toska.
   - **Tuning `LONGER_EXPOSURE`**: detail halus dipertahankan lebih banyak karena data masuknya lebih bersih.
 - **Koreksi Cahaya Campuran** (`ultra_raw_lamp.cpp`, `Vivid` belakang, bukan mode gelap): bila sebagian adegan disinari lampu hangat dan sebagian layar, keseimbangan putih digeser di RGB sensor hasil gabungan. Kekuatan `0` (bit-identik) untuk cahaya tunggal.
+- **Siang hari di luar ruangan** (`ultra_raw_daylight.cpp`): langit, awan, dan bayangan diseimbangkan di cahaya linear sebelum tone-map. Kekuatannya mengikuti cahaya adegan yang terukur (`daylight`); ruangan dengan pintu terbuka memakai `doorway`. Ruangan biasa bernilai `0`, jadi tidak ikut berubah.
+  - **Awan terlalu terang**: hijau sensor mentok lebih dulu sehingga awan menjadi ungu; hijau dikembalikan ke tengah merah dan biru.
+  - **Kulit dan kayu**: kulit (masker `selfie_multiclass`, hanya bila `>= 3%` foto) sedikit lebih merah dan lebih ringan; kayu di tempat teduh digeser ke jingga kemerahan, pada kecerahan yang sama.
+- **Pembersih bintik NAFNet** (`Vivid` belakang, ISO `>= 250`): dijalankan pada ukuran `1/4.2` (12 petak untuk 12MP). Perhitungan sebelum dan sesudah jaringan ada di kode asli (`ultra_raw_denoise.cpp`); Java hanya memotong petak. Masker kulit dihitung bersamaan dengan langkah ini.
+- **Waktu dari tombol sampai tersimpan** (V70, 28 Des 2026, satu foto per kondisi): luar ruangan `5.3 s`, ruangan redup `5.9 s` (ISO 445) dan `7.1 s` (ISO 643). Bila aplikasi ditinggalkan saat memproses, vivo memindahkannya ke inti prosesor 0-4 walaupun layanan latar depan aktif: `8.1 s`.
+- **Pencatat waktu** (hanya bila berkas `debug_time` ada di folder `files` aplikasi): lama tiap tahap ditulis ke `times.txt`.
 - **Rekaman uji** (hanya bila berkas `debug_rear` ada di folder `files` aplikasi): menyimpan semua bidikan RAW, masukan penggabungan, status fokus, dan hasil tiap tahap; `~350 MB` per foto, jadi matikan setelah selesai.
 - **Setelan Malam Redup di Vivid look** (`ultra_raw_vivid.cpp`, bukan untuk mode gelap):
   - Menyala menurut median luma adegan sebelum Vivid: penuh pada `<= 66`, mati pada `>= 82` (`kNightMedianFull/None`), dan tidak dipakai bila area gelap luas sedang dibuka (`shadowOpening`). Rentang yang lebih sempit membuat hasil berubah hanya karena bingkai bergeser.
@@ -86,6 +92,8 @@ Sensor kamera depan Vivo V70 mengemas `RAW_SENSOR` dalam MIPI RAW10 sehingga Ult
 | Tone Mapping, Vivid Shadow-Only Lift & Denoise | `app/src/main/cpp/ultraraw/ultra_raw_tone.cpp` |
 | Koreksi Cahaya Campuran (lampu + layar) | `app/src/main/cpp/ultraraw/ultra_raw_lamp.cpp` |
 | Layar TV/Laptop di Dalam Foto (`screenRoom`, `holdScreens`) | `app/src/main/cpp/ultraraw/ultra_raw_tone.cpp` |
+| Siang Hari: Langit, Awan & Bayangan | `app/src/main/cpp/ultraraw/ultra_raw_daylight.cpp` |
+| Perhitungan Pembersih Bintik | `app/src/main/cpp/ultraraw/ultra_raw_denoise.cpp`, `app/src/main/java/net/sourceforge/opencamera/ultraraw/HalfResDenoise.java` |
 | Penyelarasan Bidikan | `app/src/main/cpp/ultraraw/ultra_raw_align.cpp` |
 | Vivid Look: Warna, Tone Lokal & Setelan Malam Redup | `app/src/main/cpp/ultraraw/ultra_raw_vivid.cpp` |
 | Mode Gelap Otomatis (pemicu & lama bukaan) | `app/src/main/java/net/sourceforge/opencamera/ultraraw/DarkSceneExposure.java` |

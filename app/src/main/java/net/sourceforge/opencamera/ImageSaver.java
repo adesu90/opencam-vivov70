@@ -877,6 +877,7 @@ public class ImageSaver extends Thread {
                     }
 
                     final long tSaveStart = System.currentTimeMillis();
+                    long tDenoised = tSaveStart, tMasked = tSaveStart;
                     // Physically rotate bitmap upright (e.g., 4096x3072 -> 3072x4096 for portrait)
                     // and apply front-camera mirror if enabled, so every gallery, messenger,
                     // desktop viewer, and NPU masker sees the final upright orientation.
@@ -958,6 +959,10 @@ public class ImageSaver extends Thread {
                     final boolean isVividRear =
                             (colorProfile == net.sourceforge.opencamera.ultraraw.UltraRawProcessor.COLOR_PROFILE_VIVID);
                     final boolean neutralColorOnly = (isZeissRear || isVividRear);
+                    // Where skin is, found while the photo is being denoised
+                    final float[] skinInput = isVividRear ? net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.averagedInput(outputBitmap) : null;
+                    final java.util.concurrent.Future<net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks> skinMasksLater = skinInput == null ? null
+                            : npuInferPool.submit(() -> net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.analyze(appContext, skinInput));
                     if (!honorManualExposure && (isZeissRear || isVividRear)) {
                         try {
                             if (!outputBitmap.isMutable()) {
@@ -983,6 +988,7 @@ public class ImageSaver extends Thread {
                                 net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.denoiseNightIfNeeded(
                                         appContext, outputBitmap, meta.iso);
                             }
+                            tDenoised = System.currentTimeMillis();
                             net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.deblurIfNeeded(
                                     appContext, outputBitmap, totalCropFactor, meta.exposureTimeNs);
                             if (rearDbg) stageDebugDump("debug_rear", "rear_3_after_restoration", null, outputBitmap);
@@ -1119,9 +1125,12 @@ public class ImageSaver extends Thread {
                                 }
                             }
                             long tLook = System.nanoTime();
-                            boolean looked = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyVividLook(outputBitmap, meta.iso, meta.darkScene);
-                            Log.i(TAG, String.format(Locale.US, "VIVID_LOOK [applied=%b time=%.1fms]",
-                                    looked, (System.nanoTime() - tLook) / 1_000_000.0));
+                            final net.sourceforge.opencamera.ultraraw.NpuSemanticMasker.SemanticMasks skinMasks =
+                                    skinMasksLater == null ? null : skinMasksLater.get();
+                            tMasked = System.currentTimeMillis();
+                            boolean looked = net.sourceforge.opencamera.ultraraw.UltraRawProcessor.applyVividLook(outputBitmap, meta.iso, meta.darkScene, meta.daylight, skinMasks);
+                            Log.i(TAG, String.format(Locale.US, "VIVID_LOOK [applied=%b skin=%.1f%% time=%.1fms]",
+                                    looked, skinMasks == null ? -1f : skinMasks.skinCoverage * 100f, (System.nanoTime() - tLook) / 1_000_000.0));
                         } catch (Throwable lookErr) {
                             Log.w(TAG, "Vivid look skipped: " + lookErr.getMessage());
                         }
@@ -1143,6 +1152,7 @@ public class ImageSaver extends Thread {
                             }
                         }
                     }
+                    final long tJpegStart = System.currentTimeMillis();
                     tempJpeg = File.createTempFile("ultra_detail_", ".jpg", main_activity.getCacheDir());
                     try (FileOutputStream fos = new FileOutputStream(tempJpeg)) {
                         // Quality 96: visually identical to 100, ~45% smaller & ~2x faster JPEG encode/EXIF I/O
@@ -1346,9 +1356,17 @@ public class ImageSaver extends Thread {
                     final Bitmap finalThumb = thumb;
                     final long saveMs = System.currentTimeMillis() - tSaveStart;
                     final long wallMs = System.currentTimeMillis() - tStart;
+                    if (debugFlagExists("debug_time")) {
+                        // logcat drops this app's lines on some phones
+                        try (java.io.FileWriter times = new java.io.FileWriter(new File(main_activity.getExternalFilesDir(null), "times.txt"), true)) {
+                            times.write(String.format(Locale.US, "%s iso=%d capture=%d handover=%d | native=%.0f (ref %.0f align %.0f merge %.0f ca %.0f rl %.0f tone %.0f) copy=%d denoise=%d%s mask=%d vivid=%d jpeg+store=%d | wall=%d%n",
+                                    dt, meta.iso, meta.captureMs, tStart - current_date.getTime(), timingsMs[6], timingsMs[0], timingsMs[1], timingsMs[2], timingsMs[3], timingsMs[4], timingsMs[5],
+                                    tSaveStart - tStart - (long) timingsMs[6], tDenoised - tSaveStart, net.sourceforge.opencamera.ultraraw.NpuRestorationEngine.lastDenoiseTimes, tMasked - tDenoised, tJpegStart - tMasked, System.currentTimeMillis() - tJpegStart, wallMs));
+                        }
+                    }
                     Log.i(TAG, String.format(Locale.US,
-                            "ULTRA_RAW_SAVED wall=%dms native=%.1fms save=%dms %dx%d rot=%d",
-                            wallMs, timingsMs[6], saveMs, outW, outH, rotDeg));
+                            "ULTRA_RAW_SAVED wall=%dms native=%.1fms save=%dms jpeg+store=%dms %dx%d rot=%d",
+                            wallMs, timingsMs[6], saveMs, System.currentTimeMillis() - tJpegStart, outW, outH, rotDeg));
 
                     main_activity.runOnUiThread(new Runnable() {
                         @Override

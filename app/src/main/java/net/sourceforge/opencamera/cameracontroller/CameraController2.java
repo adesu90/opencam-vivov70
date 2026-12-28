@@ -498,6 +498,7 @@ public class CameraController2 extends CameraController {
                 if (ultra_detail_frames_received > 0 && ultra_detail_ref_meta != null) {
                     batchToDeliver = ultra_detail_native_batch;
                     metaToDeliver = ultra_detail_ref_meta;
+                    metaToDeliver.captureMs = captureMs;
                 } else {
                     net.sourceforge.opencamera.ultraraw.UltraRawProcessor.releaseBatch(ultra_detail_native_batch);
                 }

@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <vector>
+#include <atomic>
 #include <string>
 #include <algorithm>
 #include <thread>
@@ -125,6 +126,9 @@ struct PipelineConfig {
     // Burst taken with the longer dark-scene exposure: digital gain makes up for what is still missing.
     bool darkScene = false;
     bool balanceMixedLight = false; // rear Vivid only
+    float daylight = 0.0f;          // see daylightStrength(); rear Vivid with automatic exposure only
+    float doorway = 0.0f;           // see doorwayStrength(); daylight is at least this
+    float headroom = 1.0f; // how far above 1 the merged frames stay unclipped: exposure of the normal over the shortest frame
     bool grainProofAlign = false;   // dim scenes: see robustMotion()
     // Filmic highlight shoulder white point (linear scene radiance mapped to near-white).
     // Larger = longer shoulder so bright HDR skies keep gradation instead of flattening.
@@ -173,9 +177,9 @@ inline int cfaToRgbChannel(int cfaCh) {
 inline int clampNumThreads(int requested) {
     int hw = static_cast<int>(std::thread::hardware_concurrency());
     if (hw <= 0) hw = 4;
-    // Cap at 4 worker threads to prevent thermal saturation across all big/prime cores during burst queues
-    int target = requested > 0 ? requested : std::min(4, hw);
-    return std::max(1, std::min(4, target));
+    // All cores: a photo has to be saved within seconds, and parallelFor() hands the slow cores less work
+    int target = requested > 0 ? requested : hw;
+    return std::max(1, std::min(8, target));
 }
 
 // Lightweight parallel-for over [begin, end) using at most numThreads worker threads
@@ -187,20 +191,17 @@ inline void parallelFor(int begin, int end, int numThreads, const std::function<
         fn(begin, end);
         return;
     }
+    // Many small pieces, taken as each core gets free: the slow cores would hold up equal shares.
+    const int piece = std::max(1, count / (threads * 6));
+    std::atomic<int> next{begin};
+    const auto work = [&]() {
+        for (int b = next.fetch_add(piece); b < end; b = next.fetch_add(piece)) fn(b, std::min(end, b + piece));
+    };
     std::vector<std::thread> workers;
     workers.reserve(threads - 1);
-    const int chunk = (count + threads - 1) / threads;
-    for (int t = 1; t < threads; ++t) {
-        const int b = begin + t * chunk;
-        const int e = std::min(end, b + chunk);
-        if (b < e) {
-            workers.emplace_back([b, e, &fn]() { fn(b, e); });
-        }
-    }
-    fn(begin, std::min(end, begin + chunk));
-    for (auto& w : workers) {
-        if (w.joinable()) w.join();
-    }
+    for (int t = 1; t < threads; ++t) workers.emplace_back(work);
+    work();
+    for (auto& w : workers) w.join();
 }
 
 // Core pipeline stage declarations
@@ -215,8 +216,16 @@ int selectSharpestReferenceFrame(
         const std::vector<float>* frameGyroMotion = nullptr,
         int zoomSrScale = 1);
 
+// One frame prepared for alignment: green at full size and its 1/2, 1/4 and 1/8 pyramid.
+struct AlignPlanes {
+    std::vector<float> full;
+    std::vector<int16_t> half, quarter, eighth;
+};
+AlignPlanes buildAlignPlanes(const std::vector<uint16_t>& raw, int width, int height, int cfaPattern, int numThreads,
+        float evScale, float blackLevelG, float whiteLevel);
+
 void alignFrameCoarseToFine(
-        const std::vector<uint16_t>& refRaw,
+        const AlignPlanes& ref,
         const std::vector<uint16_t>& altRaw,
         int width,
         int height,

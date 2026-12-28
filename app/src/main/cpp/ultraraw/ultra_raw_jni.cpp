@@ -1,8 +1,11 @@
 #include "ultra_raw_types.h"
 #include "ultra_raw_vulkan.h"
 #include "ultra_raw_vivid.h"
+#include "ultra_raw_daylight.h"
+#include "ultra_raw_denoise.h"
 
 #include <jni.h>
+#include <android/bitmap.h>
 #include <android/log.h>
 #include <chrono>
 #include <cmath>
@@ -21,6 +24,49 @@ using Clock = std::chrono::steady_clock;
 double elapsedMs(const Clock::time_point& start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
+
+/** The pixels of an ARGB_8888 bitmap as 0xAARRGGBB; store() writes them back. */
+class BitmapPixels {
+public:
+    BitmapPixels(JNIEnv* env, jobject bitmap) : env_(env), bitmap_(bitmap) {
+        AndroidBitmapInfo info{};
+        if (bitmap == nullptr || AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS
+                || info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return;
+        width = static_cast<int>(info.width);
+        height = static_cast<int>(info.height);
+        stride_ = info.stride;
+        argb.resize(static_cast<size_t>(width) * height);
+        ok = copy(true);
+    }
+
+    bool store() { return ok && copy(false); }
+
+    std::vector<uint32_t> argb;
+    int width = 0, height = 0;
+    bool ok = false;
+
+private:
+    static uint32_t swapRedBlue(uint32_t p) { return (p & 0xFF00FF00u) | (p >> 16 & 0xFFu) | (p & 0xFFu) << 16; }
+
+    bool copy(bool load) {
+        void* base = nullptr;
+        if (AndroidBitmap_lockPixels(env_, bitmap_, &base) != ANDROID_BITMAP_RESULT_SUCCESS || base == nullptr) return false;
+        ultraraw::parallelFor(0, height, ultraraw::clampNumThreads(0), [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
+                uint32_t* theirs = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(base) + static_cast<size_t>(y) * stride_);
+                uint32_t* ours = &argb[static_cast<size_t>(y) * width];
+                if (load) for (int x = 0; x < width; ++x) ours[x] = swapRedBlue(theirs[x]);
+                else for (int x = 0; x < width; ++x) theirs[x] = swapRedBlue(ours[x]);
+            }
+        });
+        AndroidBitmap_unlockPixels(env_, bitmap_);
+        return true;
+    }
+
+    JNIEnv* env_;
+    jobject bitmap_;
+    size_t stride_ = 0;
+};
 
 struct NativeRawBatch {
     int width = 0;
@@ -46,6 +92,8 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeCreateBatch(
         LOGE("Invalid RAW dimensions: %dx%d", width, height);
         return 0;
     }
+    // Start the GPU while the camera is still delivering frames, so the first photo does not wait for it
+    std::thread([] { ultraraw::getVulkanGpuDeviceName(); }).detach();
     auto* batch = new NativeRawBatch();
     batch->width = width;
     batch->height = height;
@@ -172,6 +220,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
         jstring dateTimeStr,
         jfloat focalLengthMm,
         jfloat fNumber,
+        jfloatArray outDaylight,
         jdoubleArray outTimingsMs) {
     if (handle == 0) return nullptr;
     auto* batch = reinterpret_cast<NativeRawBatch*>(handle);
@@ -199,7 +248,7 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     meta.iso = iso;
     meta.exposureTimeNs = exposureTimeNs;
     meta.postRawSensitivityBoost = std::max(0.5f, std::min(8.0f, static_cast<float>(postRawSensitivityBoost)));
-    meta.numThreads = ultraraw::clampNumThreads(0); // 4-6 threads on Snapdragon 7 Gen 4
+    meta.numThreads = ultraraw::clampNumThreads(0); // 8 on Snapdragon 7 Gen 4
 
     if (blackLevelArr != nullptr && env->GetArrayLength(blackLevelArr) >= 4) {
         env->GetFloatArrayRegion(blackLevelArr, 0, 4, meta.blackLevel);
@@ -417,13 +466,26 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     tStage = Clock::now();
     std::vector<ultraraw::MotionField> motionFields(numFrames);
     const float blackG = 0.5f * (meta.blackLevel[1] + meta.blackLevel[2]);
-    for (size_t f = 0; f < numFrames; ++f) {
-        if (static_cast<int>(f) == refIdx || !frameAccepted[f]) continue;
-        ultraraw::alignFrameCoarseToFine(
-                batch->frames[refIdx], batch->frames[f],
-                meta.width, meta.height, meta.cfaPattern, meta.numThreads,
-                motionFields[f], frameEvScales[f], blackG, meta.whiteLevel, cfg.grainProofAlign);
-    }
+    // The sky is clipped in the reference: tile by tile, the short frames find false matches there, which bends and
+    // doubles wires. Rooms keep their alignment.
+    const bool daylightAlign = cfg.balanceMixedLight && naturalHdr && !honorManualExposure
+            && ultraraw::isDaylightRaw(batch->frames[refIdx], meta);
+    const ultraraw::AlignPlanes refPlanes = ultraraw::buildAlignPlanes(batch->frames[refIdx],
+            meta.width, meta.height, meta.cfaPattern, meta.numThreads, 1.0f, blackG, meta.whiteLevel);
+    std::vector<size_t> toAlign;
+    for (size_t f = 0; f < numFrames; ++f) if (static_cast<int>(f) != refIdx && frameAccepted[f]) toAlign.push_back(f);
+    // Several frames side by side: one frame is many tiny steps, and splitting those over all cores mostly waits.
+    // Five at a time need about 300 MB.
+    ultraraw::parallelFor(0, static_cast<int>(toAlign.size()), std::min(5, meta.numThreads), [&](int begin, int end) {
+        for (int k = begin; k < end; ++k) {
+            const size_t f = toAlign[k];
+            ultraraw::alignFrameCoarseToFine(
+                    refPlanes, batch->frames[f],
+                    meta.width, meta.height, meta.cfaPattern, 2,
+                    motionFields[f], frameEvScales[f], blackG, meta.whiteLevel,
+                    cfg.grainProofAlign || (daylightAlign && frameEvScales[f] >= 1.35f));
+        }
+    });
     timings.alignMs = elapsedMs(tStage);
 
     // 3. Strip-Based 2x Anisotropic EWA Super-Resolution + Dual-Exposure Linear RAW Fusion -> Lanczos2
@@ -497,9 +559,18 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeProcessBatch(
     //    (Hybrid: Vulkan 1.1 GPU Compute on Adreno 722 with transparent CPU fallback)
     tStage = Clock::now();
     const float mixedLight = cfg.balanceMixedLight ? ultraraw::balanceMixedLight(linearRgb, meta) : 0.0f;
+    // Needs the short frames of Natural HDR for the sky; manual exposure must keep matching the preview.
+    if (cfg.balanceMixedLight && naturalHdr && !honorManualExposure) {
+        cfg.doorway = ultraraw::doorwayStrength(linearRgb, meta);
+        cfg.daylight = std::max(cfg.doorway, ultraraw::daylightStrength(linearRgb, meta));
+        for (size_t f = 0; f < numFrames; ++f) {
+            if (frameAccepted[f]) cfg.headroom = std::max(cfg.headroom, frameEvScales[f]);
+        }
+    }
+    if (outDaylight != nullptr && env->GetArrayLength(outDaylight) >= 1) env->SetFloatArrayRegion(outDaylight, 0, 1, &cfg.daylight);
     if (ultraraw::g_debugCapture && !ultraraw::g_debugDir.empty()) {
         if (FILE* f = std::fopen((ultraraw::g_debugDir + "/rear_burst.txt").c_str(), "w")) {
-            std::fprintf(f, "mixedLight=%.2f darkScene=%d ref=%d merged=%d dropped=%d\n", mixedLight, cfg.darkScene ? 1 : 0,
+            std::fprintf(f, "mixedLight=%.2f daylight=%.2f doorway=%.2f darkScene=%d ref=%d merged=%d dropped=%d\n", mixedLight, cfg.daylight, cfg.doorway, cfg.darkScene ? 1 : 0,
                     refIdx, timings.mergedFrames, timings.rejectedBlurryFrames);
             for (size_t i = 0; i < batch->exposureNs.size(); ++i)
                 std::fprintf(f, "frame %zu exp=%.4f iso=%d gyro=%.4f used=%d sharp=%.4g\n", i, batch->exposureNs[i] * 1e-9,
@@ -2396,22 +2467,69 @@ Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyPortraitBo
     env->SetIntArrayRegion(argbPixelsArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(pixels.data()));
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyVividLook(
         JNIEnv* env,
         jclass /*clazz*/,
-        jintArray argbArr,
-        jint width,
-        jint height,
+        jobject bitmap,
         jint iso,
-        jboolean darkScene) {
-    if (argbArr == nullptr || width < 8 || height < 8) return;
-    const size_t N = static_cast<size_t>(width) * height;
-    if (static_cast<size_t>(env->GetArrayLength(argbArr)) < N) return;
-    std::vector<uint32_t> px(N);
-    env->GetIntArrayRegion(argbArr, 0, static_cast<jsize>(N), reinterpret_cast<jint*>(px.data()));
-    ultraraw::applyVividLook(px.data(), width, height, iso, darkScene == JNI_TRUE, ultraraw::clampNumThreads(0));
-    env->SetIntArrayRegion(argbArr, 0, static_cast<jsize>(N), reinterpret_cast<const jint*>(px.data()));
+        jboolean darkScene,
+        jfloat daylight,
+        jbyteArray skinArr,
+        jint skinW,
+        jint skinH) {
+    BitmapPixels px(env, bitmap);
+    if (!px.ok || px.width < 8 || px.height < 8) return JNI_FALSE;
+    std::vector<uint8_t> skin;
+    if (skinArr != nullptr && skinW > 1 && skinH > 1
+            && env->GetArrayLength(skinArr) >= static_cast<jsize>(skinW) * skinH) {
+        skin.resize(static_cast<size_t>(skinW) * skinH);
+        env->GetByteArrayRegion(skinArr, 0, static_cast<jsize>(skin.size()), reinterpret_cast<jbyte*>(skin.data()));
+    }
+    ultraraw::applyVividLook(px.argb.data(), px.width, px.height, iso, darkScene == JNI_TRUE, daylight,
+            skin.empty() ? nullptr : skin.data(), skinW, skinH, ultraraw::clampNumThreads(0));
+    return px.store() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeShrink(
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jobject bitmap,
+        jint w,
+        jint h) {
+    BitmapPixels px(env, bitmap);
+    if (!px.ok || w < 1 || h < 1 || w > px.width || h > px.height) return nullptr;
+    const std::vector<float> small = ultraraw::shrinkImage(px.argb.data(), px.width, px.height, w, h, ultraraw::clampNumThreads(0));
+    jfloatArray result = env->NewFloatArray(static_cast<jsize>(small.size()));
+    if (result != nullptr) env->SetFloatArrayRegion(result, 0, static_cast<jsize>(small.size()), small.data());
+    return result;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_net_sourceforge_opencamera_ultraraw_UltraRawProcessor_nativeApplyDenoised(
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jobject bitmap,
+        jfloatArray lowArr,
+        jfloatArray cleanArr,
+        jint w,
+        jint h,
+        jboolean darkScene,
+        jboolean longerExposure,
+        jboolean keepColour) {
+    if (lowArr == nullptr || cleanArr == nullptr || w < 1 || h < 1) return JNI_FALSE;
+    const jsize count = 3 * w * h;
+    if (env->GetArrayLength(lowArr) != count || env->GetArrayLength(cleanArr) != count) return JNI_FALSE;
+    BitmapPixels px(env, bitmap);
+    if (!px.ok) return JNI_FALSE;
+    std::vector<float> low(count), clean(count);
+    env->GetFloatArrayRegion(lowArr, 0, count, low.data());
+    env->GetFloatArrayRegion(cleanArr, 0, count, clean.data());
+    ultraraw::applyDenoised(px.argb.data(), px.width, px.height, w, h, low, clean,
+            darkScene == JNI_TRUE ? ultraraw::kDenoiseDark : longerExposure == JNI_TRUE ? ultraraw::kDenoiseLongerExposure
+                    : ultraraw::kDenoiseNormal, keepColour == JNI_TRUE, ultraraw::clampNumThreads(0));
+    return px.store() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL

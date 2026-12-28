@@ -38,12 +38,16 @@ public final class UltraRawMetadata {
     public final float digitalZoomCropFactor;
     /** Set when the burst used the longer {@link DarkSceneExposure}. */
     public volatile boolean darkScene;
+    /** How far the photo was rendered as daylight (0..1), set by the native processing. */
+    public volatile float daylight;
     /** Dim scene whose exposure was really lengthened (steady hands), at equal brightness. */
     public volatile boolean longerExposure;
     /** The preview was dim; frames are aligned with the grain-proof method. */
     public volatile boolean dimScene;
     /** Time the photo waited for the lens to stop searching (debug information). */
     public volatile long focusWaitMs;
+    /** Time from the shutter press being sent to the camera until the last frame was copied. */
+    public volatile long captureMs;
     /** Median luma of the preview when the picture was taken, -1 if unknown; for the debug dump. */
     public volatile int previewMedian = -1;
     /** Focus of the burst (dioptres = 1/metres, state, regions); for the debug dump. */

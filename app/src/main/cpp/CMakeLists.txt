@@ -232,6 +232,8 @@ add_library(ultraraw SHARED
     ultraraw/ultra_raw_tone.cpp
     ultraraw/ultra_raw_vivid.cpp
     ultraraw/ultra_raw_lamp.cpp
+    ultraraw/ultra_raw_daylight.cpp
+    ultraraw/ultra_raw_denoise.cpp
     ultraraw/ultra_raw_dng.cpp
     ultraraw/ultra_raw_vulkan.cpp
     ultraraw/ultra_raw_jni.cpp
@@ -260,6 +262,7 @@ target_compile_options(ultraraw PRIVATE
 
 target_link_libraries(ultraraw
     ${log-lib}
+    jnigraphics
     dl
 )
 
